@@ -9,6 +9,7 @@
 #include "../UI/Views/LibraryView.h"
 #include "../UI/Views/OpenSetView.h"
 #include "../UI/Views/SettingsView.h"
+#include "../UI/Widgets/AnchorWaveformComponent.h"
 #include "../UI/Widgets/BeatPlayheadComponent.h"
 #include "../UI/Widgets/OutputMeterComponent.h"
 #include "../UI/Widgets/TransportComponent.h"
@@ -1029,6 +1030,223 @@ void testMainComponentTabsShortcutsAndAnnouncements() {
             "playback stopped cleanly after 'Esc'");
 }
 
+void testBeatGridAnchorAudioAlignmentAndWaveformWidget() {
+    std::cout << "[Test] Beat-Grid Anchor: Sample-Accurate Playback Alignment, Preview & Waveform Widget..." << std::endl;
+
+    // 1. Timestamp format & parse helpers
+    require(tracks::AnchorWaveformComponent::formatTimestamp(0.0) == "0:00.000", "format 0s");
+    require(tracks::AnchorWaveformComponent::formatTimestamp(2.45) == "0:02.450", "format 2.45s");
+    require(tracks::AnchorWaveformComponent::formatTimestamp(65.125) == "1:05.125", "format 65.125s");
+    auto p1 = tracks::AnchorWaveformComponent::parseTimestamp("0:02.450");
+    require(p1.has_value() && std::abs(*p1 - 2.45) < 1e-6, "parse m:ss.mmm");
+    auto p2 = tracks::AnchorWaveformComponent::parseTimestamp("12.345");
+    require(p2.has_value() && std::abs(*p2 - 12.345) < 1e-6, "parse raw seconds");
+    require(!tracks::AnchorWaveformComponent::parseTimestamp("bad").has_value(), "reject invalid timestamp");
+
+    // 2. Create a 9.0-second stereo WAV @ 44.1kHz:
+    //    - Samples [0 .. 66149] (0.0s .. 1.5s): +0.25f pickup tone
+    //    - Samples [66150 .. 66200] (at 1.500s): +0.85f downbeat impulse
+    //    - Samples [264600 .. 264650] (at 6.000s): +0.85f late-intro impulse
+    const fs::path tmpDir = fs::temp_directory_path() / "tracks_anchor_integration_test";
+    std::error_code ec;
+    fs::remove_all(tmpDir, ec);
+    fs::create_directories(tmpDir, ec);
+
+    const fs::path wavPath = tmpDir / "Drums.wav";
+    {
+        juce::WavAudioFormat wavFmt;
+        juce::File f(wavPath.string());
+        std::unique_ptr<juce::FileOutputStream> fos(f.createOutputStream());
+        require(fos != nullptr && fos->openedOk(), "open anchor test wav");
+        std::unique_ptr<juce::AudioFormatWriter> writer(wavFmt.createWriterFor(fos.get(), 44100.0, 2, 16, {}, 0));
+        require(writer != nullptr, "create anchor wav writer");
+        fos.release();
+
+        const int total = 44100 * 9;
+        juce::AudioBuffer<float> buf(2, total);
+        buf.clear();
+        for (int i = 0; i < 66150; ++i) {
+            buf.setSample(0, i, 0.25f);
+            buf.setSample(1, i, 0.25f);
+        }
+        for (int i = 66150; i < 66200; ++i) {
+            buf.setSample(0, i, 0.85f);
+            buf.setSample(1, i, 0.85f);
+        }
+        for (int i = 264600; i < 264650; ++i) {
+            buf.setSample(0, i, 0.85f);
+            buf.setSample(1, i, 0.85f);
+        }
+        writer->writeFromAudioSampleBuffer(buf, 0, total);
+    }
+
+    tracks::AudioEngine engine(/*openAudioDevice=*/false);
+    engine.setClickGain(0.0f);
+    engine.setGuideGain(0.0f);
+    engine.setMasterGain(1.0f);
+
+    auto waitLoaded = [&](const std::string& label) {
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (engine.isLoadingTracks() && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        require(!engine.isLoadingTracks(), label);
+    };
+
+    // 3. Test Case A: Anchor at 1.500s -> Bar 1 Beat 1 (120 BPM 4/4, 2-bar count-in = 4.0s = 176400 frames).
+    //    Audio sample 0 enters at 4.0s - 1.5s = 2.5s (frame 110250), so pickup plays during count-in,
+    //    and the +0.85f impulse at WAV 1.5s lands EXACTLY on Bar 1 Beat 1 (frame 176400)!
+    {
+        tracks::Song song;
+        song.id = 901;
+        song.title = "Anchored Pickup";
+        song.tempo = 120;
+        song.key = "C";
+        song.timeSignature = "4/4";
+        tracks::SongArrangement arr;
+        arr.id = 9011;
+        arr.name = "Main";
+        arr.tempo = 120;
+        arr.key = "C";
+        arr.timeSignature = "4/4";
+        arr.audioAnchorSeconds = 1.5;
+        arr.audioAnchorBar = 1;
+        tracks::SongTrack tr;
+        tr.name = "Drums";
+        tr.filePath = wavPath.string();
+        tr.outputChannel = 0;
+        tr.stereoOutput = true;
+        tr.gain = 1.0f;
+        tr.numChannels = 2;
+        arr.tracks.push_back(tr);
+        song.arrangements.push_back(arr);
+        song.tracks = arr.tracks;
+        song.activeArrangementId = arr.id;
+        song.audioAnchorSeconds = arr.audioAnchorSeconds;
+        song.audioAnchorBar = arr.audioAnchorBar;
+
+        engine.loadSong(song);
+        waitLoaded("anchor song A loaded");
+        engine.setUseTracks(true);
+        engine.play();
+
+        std::vector<float> ch0;
+        ch0.reserve(177000);
+        juce::AudioBuffer<float> block(2, 512);
+        juce::AudioIODeviceCallbackContext ctx{};
+        while (static_cast<int>(ch0.size()) < 176800) {
+            block.clear();
+            float* outPtrs[2] = { block.getWritePointer(0), block.getWritePointer(1) };
+            engine.audioDeviceIOCallbackWithContext(nullptr, 0, outPtrs, 2, 512, ctx);
+            for (int i = 0; i < 512; ++i) ch0.push_back(block.getSample(0, i));
+            // Give the background chunked disk streamer time to read upcoming chunks (chunks 2..4)
+            if ((ch0.size() % 32768) == 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            }
+        }
+        engine.stop();
+
+        // Silence before audioStartFrame (110250)
+        require(std::abs(ch0[100000]) < 1e-4f, "silent before anchored audio start (frame 100000)");
+        // Pre-anchor pickup audio (+0.25f) plays during count-in (e.g. frame 140000)
+        require(std::abs(ch0[140000] - 0.25f) < 0.02f, "pre-anchor pickup plays during count-in");
+        // +0.85f impulse lands sample-accurately on Bar 1 Beat 1 (frame 176400)
+        require(std::abs(ch0[176400] - 0.85f) < 0.02f, "anchored downbeat impulse hits Bar 1 Beat 1 exactly");
+    }
+
+    // 4. Test Case B: Anchor at 6.000s -> Bar 1 Beat 1 (negative audioStartFrame = 176400 - 264600 = -88200).
+    //    Audio starts at WAV 2.0s during count-in, and the +0.85f impulse at WAV 6.0s STILL lands on frame 176400!
+    {
+        tracks::Song song;
+        song.id = 902;
+        song.title = "Anchored Late Intro";
+        song.tempo = 120;
+        song.key = "C";
+        song.timeSignature = "4/4";
+        tracks::SongArrangement arr;
+        arr.id = 9021;
+        arr.name = "Main";
+        arr.tempo = 120;
+        arr.key = "C";
+        arr.timeSignature = "4/4";
+        arr.audioAnchorSeconds = 6.0;
+        arr.audioAnchorBar = 1;
+        tracks::SongTrack tr;
+        tr.name = "Drums";
+        tr.filePath = wavPath.string();
+        tr.outputChannel = 0;
+        tr.stereoOutput = true;
+        tr.gain = 1.0f;
+        tr.numChannels = 2;
+        arr.tracks.push_back(tr);
+        song.arrangements.push_back(arr);
+        song.tracks = arr.tracks;
+        song.activeArrangementId = arr.id;
+        song.audioAnchorSeconds = arr.audioAnchorSeconds;
+        song.audioAnchorBar = arr.audioAnchorBar;
+
+        engine.loadSong(song);
+        waitLoaded("anchor song B loaded");
+        engine.setUseTracks(true);
+        engine.play();
+        // Give streamer a moment to load the prefetched chunk for negative audioStartFrame
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+
+        std::vector<float> ch0;
+        ch0.reserve(177000);
+        juce::AudioBuffer<float> block(2, 512);
+        juce::AudioIODeviceCallbackContext ctx{};
+        while (static_cast<int>(ch0.size()) < 176800) {
+            block.clear();
+            float* outPtrs[2] = { block.getWritePointer(0), block.getWritePointer(1) };
+            engine.audioDeviceIOCallbackWithContext(nullptr, 0, outPtrs, 2, 512, ctx);
+            for (int i = 0; i < 512; ++i) ch0.push_back(block.getSample(0, i));
+            // Give the background chunked disk streamer time to read upcoming chunks (chunks 2..4)
+            if ((ch0.size() % 32768) == 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            }
+        }
+        engine.stop();
+
+        require(std::abs(ch0[176400] - 0.85f) < 0.02f, "negative audioStartFrame anchor still lands on Bar 1 Beat 1");
+    }
+
+    // 5. AnchorWaveformComponent widget + click-synced AudioEngine preview test
+    {
+        tracks::AnchorWaveformComponent widget(engine);
+        widget.setBounds(0, 0, 620, 260);
+        widget.resized();
+        widget.setAudioFiles({ wavPath.string() });
+        widget.setMusicalContext(120, "4/4", { { std::nullopt, "Intro", 4, 0 }, { std::nullopt, "Verse 1", 8, 1 } });
+        widget.setAnchor(1.5, 5, false);
+        require(std::abs(widget.getDurationSeconds() - 9.0) < 0.05, "waveform loaded 9.0s duration");
+        require(std::abs(widget.getAnchorSeconds() - 1.5) < 1e-6 && widget.getAnchorBar() == 5, "anchor set cleanly");
+
+        widget.setZoomFactor(8.0, 1.5);
+        require(std::abs(widget.getZoomFactor() - 8.0) < 1e-4, "zoom factor applied");
+
+        // Start click-synced preview and verify audio callback renders non-zero audio & advances position
+        engine.setClickGain(0.8f);
+        require(engine.startAnchorPreview({ wavPath.string() }, 1.5, 1.5, 120, "4/4"), "anchor preview started");
+        require(engine.isAnchorPreviewPlaying(), "anchor preview active");
+        float previewPeak = 0.0f;
+        renderAudioBlocks(engine, 2048, 512, &previewPeak);
+        require(previewPeak > 0.2f, "anchor preview outputs non-zero audio + click");
+        require(engine.getAnchorPreviewPositionSeconds() > 1.53, "anchor preview playhead advances");
+
+        // Paint offscreen with zoomed waveform + floating anchor bar + active preview playhead
+        {
+            juce::Image img(juce::Image::ARGB, 620, 260, true);
+            juce::Graphics g(img);
+            widget.paintEntireComponent(g, false);
+        }
+        widget.stopPreview(true);
+        require(!engine.isAnchorPreviewPlaying(), "anchor preview stopped cleanly");
+    }
+
+    fs::remove_all(tmpDir, ec);
+}
+
 } // namespace
 
 int main() {
@@ -1044,6 +1262,7 @@ int main() {
         testTransportAndBeatPlayheadHeadlessUi();
         testLibraryViewSearchAutoSaveAndPaint();
         testMainComponentTabsShortcutsAndAnnouncements();
+        testBeatGridAnchorAudioAlignmentAndWaveformWidget();
         std::cout << "[Test] All AppIntegrationTests passed!" << std::endl;
         return 0;
     } catch (const std::exception& e) {

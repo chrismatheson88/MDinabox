@@ -15,9 +15,12 @@ void BeatPlayheadComponent::setWaveformData(std::vector<float> peaks) {
     repaint();
 }
 
-void BeatPlayheadComponent::setTimelineLayout(std::vector<double> barPositions, double waveformDurationFraction) {
+void BeatPlayheadComponent::setTimelineLayout(std::vector<double> barPositions,
+                                              double waveformDurationFraction,
+                                              double waveformStartFraction) {
     barPositions_ = std::move(barPositions);
-    waveformDurationFraction_ = std::clamp(waveformDurationFraction, 0.0, 1.0);
+    waveformDurationFraction_ = std::clamp(waveformDurationFraction, 0.0, 2.0);
+    waveformStartFraction_ = std::clamp(waveformStartFraction, -1.0, 1.0);
     ++waveformCacheRev_;
     repaint();
 }
@@ -637,7 +640,8 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
                 rebuildWaveformCache(logicalW, logicalH, scale, isExpanded, activeIsCount, durationFrac);
             }
 
-            const juce::Rectangle<float> waveDest(tracksX, waveTopY, static_cast<float>(logicalW), static_cast<float>(logicalH));
+            const float waveOffsetPx = static_cast<float>(waveformStartFraction_) * tracksW;
+            const juce::Rectangle<float> waveDest(tracksX + waveOffsetPx, waveTopY, static_cast<float>(logicalW), static_cast<float>(logicalH));
             const float splitX = (hasActivePosition && !inPrependedCountIn)
                                      ? std::clamp(playheadX, tracksX, tracksX + static_cast<float>(logicalW))
                                      : tracksX;

@@ -81,6 +81,10 @@ target_sources(Tracks PRIVATE
     Source/Services/LibraryBackupService.cpp
     Source/Services/ControlSurfaceService.h
     Source/Services/ControlSurfaceService.cpp
+    Source/Services/YouTubeStemService.h
+    Source/Services/YouTubeStemService.cpp
+    Source/UI/Widgets/AnchorWaveformComponent.h
+    Source/UI/Widgets/AnchorWaveformComponent.cpp
     Source/UI/Widgets/BeatPlayheadComponent.h
     Source/UI/Widgets/BeatPlayheadComponent.cpp
     Source/UI/Widgets/CalendarPopupComponent.h
@@ -149,6 +153,7 @@ add_executable(AudioEngineTests
     Source/Database/DatabaseService.cpp
     Source/Services/AudioAttachmentService.cpp
     Source/Services/LibraryBackupService.cpp
+    Source/Services/YouTubeStemService.cpp
 )
 target_include_directories(AudioEngineTests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty"
@@ -185,6 +190,8 @@ add_executable(AppIntegrationTests
     Source/Services/AudioAttachmentService.cpp
     Source/Services/LibraryBackupService.cpp
     Source/Services/ControlSurfaceService.cpp
+    Source/Services/YouTubeStemService.cpp
+    Source/UI/Widgets/AnchorWaveformComponent.cpp
     Source/UI/Widgets/BeatPlayheadComponent.cpp
     Source/UI/Widgets/OutputMeterComponent.cpp
     Source/UI/Widgets/TransportComponent.cpp

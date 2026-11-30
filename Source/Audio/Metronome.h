@@ -43,6 +43,9 @@ public:
     void setGuideChannel(int channel);
     int getClickChannel() const { return clickChannel_; }
     int getGuideChannel() const { return guideChannel_; }
+    float getClickGain() const { return clickGain_; }
+    const juce::AudioBuffer<float>& getQuarterClickBuffer() const { return quarterClick_; }
+    const juce::AudioBuffer<float>& getAccentClickBuffer() const { return accentClick_; }
 
     void loadClickSamples(const juce::AudioBuffer<float>& quarterClick,
                           const juce::AudioBuffer<float>& accentClick,

@@ -302,10 +302,19 @@ void DatabaseService::ensureSchema() {
         "  click_sixteenths INTEGER NOT NULL DEFAULT 0,"
         "  click_eighths_gain REAL NOT NULL DEFAULT 1.0,"
         "  click_sixteenths_gain REAL NOT NULL DEFAULT 1.0,"
+        "  audio_anchor_seconds REAL NOT NULL DEFAULT 0.0,"
+        "  audio_anchor_bar INTEGER NOT NULL DEFAULT 1,"
         "  order_index INTEGER NOT NULL DEFAULT 0,"
         "  FOREIGN KEY(song_id) REFERENCES songs(id) ON DELETE CASCADE"
         ");"
     );
+
+    if (!columnExists("arrangements", "audio_anchor_seconds")) {
+        executeSimple("ALTER TABLE arrangements ADD COLUMN audio_anchor_seconds REAL NOT NULL DEFAULT 0.0;");
+    }
+    if (!columnExists("arrangements", "audio_anchor_bar")) {
+        executeSimple("ALTER TABLE arrangements ADD COLUMN audio_anchor_bar INTEGER NOT NULL DEFAULT 1;");
+    }
 
     executeSimple(
         "CREATE TABLE IF NOT EXISTS tracks ("
@@ -633,6 +642,8 @@ Song DatabaseService::saveSong(Song song) {
             mainArr.clickSixteenths = song.clickSixteenths;
             mainArr.clickEighthsGain = song.clickEighthsGain;
             mainArr.clickSixteenthsGain = song.clickSixteenthsGain;
+            mainArr.audioAnchorSeconds = std::max(0.0, song.audioAnchorSeconds);
+            mainArr.audioAnchorBar = std::max(1, song.audioAnchorBar);
             mainArr.tracks = song.tracks;
             mainArr.sections = song.sections;
             mainArr.tempoPoints = song.tempoPoints;
@@ -642,12 +653,12 @@ Song DatabaseService::saveSong(Song song) {
         // Upsert arrangements while preserving existing IDs so setlist_items.arrangement_id stays intact
         std::set<int64_t> keptArrangementIds;
         sqlite3_stmt* insArrStmt = nullptr;
-        const char* insArrSql = "INSERT INTO arrangements (song_id, name, tempo, key, time_signature, click_eighths, click_sixteenths, click_eighths_gain, click_sixteenths_gain, order_index) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);";
+        const char* insArrSql = "INSERT INTO arrangements (song_id, name, tempo, key, time_signature, click_eighths, click_sixteenths, click_eighths_gain, click_sixteenths_gain, audio_anchor_seconds, audio_anchor_bar, order_index) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);";
         if (sqlite3_prepare_v2(db_, insArrSql, -1, &insArrStmt, nullptr) != SQLITE_OK)
             throw std::runtime_error("Prepare failed for INSERT INTO arrangements");
 
         sqlite3_stmt* updArrStmt = nullptr;
-        const char* updArrSql = "UPDATE arrangements SET name = ?, tempo = ?, key = ?, time_signature = ?, click_eighths = ?, click_sixteenths = ?, click_eighths_gain = ?, click_sixteenths_gain = ?, order_index = ? WHERE id = ? AND song_id = ?;";
+        const char* updArrSql = "UPDATE arrangements SET name = ?, tempo = ?, key = ?, time_signature = ?, click_eighths = ?, click_sixteenths = ?, click_eighths_gain = ?, click_sixteenths_gain = ?, audio_anchor_seconds = ?, audio_anchor_bar = ?, order_index = ? WHERE id = ? AND song_id = ?;";
         if (sqlite3_prepare_v2(db_, updArrSql, -1, &updArrStmt, nullptr) != SQLITE_OK) {
             sqlite3_finalize(insArrStmt);
             throw std::runtime_error("Prepare failed for UPDATE arrangements");
@@ -659,6 +670,8 @@ Song DatabaseService::saveSong(Song song) {
             std::string arrKey = arr.key.empty() ? (song.key.empty() ? "C" : song.key) : arr.key;
             std::string arrSig = arr.timeSignature.empty() ? (song.timeSignature.empty() ? "4/4" : song.timeSignature) : arr.timeSignature;
             int arrTempo = (arr.tempo > 0) ? arr.tempo : song.tempo;
+            arr.audioAnchorSeconds = std::max(0.0, arr.audioAnchorSeconds);
+            arr.audioAnchorBar = std::max(1, arr.audioAnchorBar);
 
             bool updatedExisting = false;
             if (arr.id.has_value()) {
@@ -671,9 +684,11 @@ Song DatabaseService::saveSong(Song song) {
                 sqlite3_bind_int(updArrStmt, 6, arr.clickSixteenths ? 1 : 0);
                 sqlite3_bind_double(updArrStmt, 7, static_cast<double>(arr.clickEighthsGain));
                 sqlite3_bind_double(updArrStmt, 8, static_cast<double>(arr.clickSixteenthsGain));
-                sqlite3_bind_int(updArrStmt, 9, static_cast<int>(i));
-                sqlite3_bind_int64(updArrStmt, 10, *arr.id);
-                sqlite3_bind_int64(updArrStmt, 11, *song.id);
+                sqlite3_bind_double(updArrStmt, 9, arr.audioAnchorSeconds);
+                sqlite3_bind_int(updArrStmt, 10, arr.audioAnchorBar);
+                sqlite3_bind_int(updArrStmt, 11, static_cast<int>(i));
+                sqlite3_bind_int64(updArrStmt, 12, *arr.id);
+                sqlite3_bind_int64(updArrStmt, 13, *song.id);
                 if (sqlite3_step(updArrStmt) == SQLITE_DONE && sqlite3_changes(db_) > 0) {
                     updatedExisting = true;
                     keptArrangementIds.insert(*arr.id);
@@ -691,7 +706,9 @@ Song DatabaseService::saveSong(Song song) {
                 sqlite3_bind_int(insArrStmt, 7, arr.clickSixteenths ? 1 : 0);
                 sqlite3_bind_double(insArrStmt, 8, static_cast<double>(arr.clickEighthsGain));
                 sqlite3_bind_double(insArrStmt, 9, static_cast<double>(arr.clickSixteenthsGain));
-                sqlite3_bind_int(insArrStmt, 10, static_cast<int>(i));
+                sqlite3_bind_double(insArrStmt, 10, arr.audioAnchorSeconds);
+                sqlite3_bind_int(insArrStmt, 11, arr.audioAnchorBar);
+                sqlite3_bind_int(insArrStmt, 12, static_cast<int>(i));
                 if (sqlite3_step(insArrStmt) == SQLITE_DONE) {
                     arr.id = sqlite3_last_insert_rowid(db_);
                     keptArrangementIds.insert(*arr.id);
@@ -809,10 +826,14 @@ Song DatabaseService::saveSong(Song song) {
             song.tracks = song.arrangements.front().tracks;
             song.sections = song.arrangements.front().sections;
             song.tempoPoints = song.arrangements.front().tempoPoints;
+            song.audioAnchorSeconds = song.arrangements.front().audioAnchorSeconds;
+            song.audioAnchorBar = song.arrangements.front().audioAnchorBar;
         } else {
             song.tracks.clear();
             song.sections.clear();
             song.tempoPoints.clear();
+            song.audioAnchorSeconds = 0.0;
+            song.audioAnchorBar = 1;
         }
 
         executeSimple("COMMIT;");
@@ -1081,7 +1102,7 @@ std::vector<Song> DatabaseService::listSongs() {
 
     std::unordered_map<int64_t, std::pair<size_t, size_t>> arrLocById;
     {
-        const char* arrSql = "SELECT id, song_id, name, tempo, key, time_signature, click_eighths, click_sixteenths, click_eighths_gain, click_sixteenths_gain FROM arrangements ORDER BY song_id ASC, order_index ASC, id ASC;";
+        const char* arrSql = "SELECT id, song_id, name, tempo, key, time_signature, click_eighths, click_sixteenths, click_eighths_gain, click_sixteenths_gain, audio_anchor_seconds, audio_anchor_bar FROM arrangements ORDER BY song_id ASC, order_index ASC, id ASC;";
         sqlite3_stmt* aStmt = nullptr;
         if (sqlite3_prepare_v2(db_, arrSql, -1, &aStmt, nullptr) == SQLITE_OK) {
             while (sqlite3_step(aStmt) == SQLITE_ROW) {
@@ -1102,6 +1123,8 @@ std::vector<Song> DatabaseService::listSongs() {
                 arr.clickSixteenths = sqlite3_column_int(aStmt, 7) != 0;
                 arr.clickEighthsGain = static_cast<float>(sqlite3_column_double(aStmt, 8));
                 arr.clickSixteenthsGain = static_cast<float>(sqlite3_column_double(aStmt, 9));
+                arr.audioAnchorSeconds = std::max(0.0, sqlite3_column_double(aStmt, 10));
+                arr.audioAnchorBar = std::max(1, sqlite3_column_int(aStmt, 11));
 
                 auto& song = songs[sIt->second];
                 size_t arrIdx = song.arrangements.size();
@@ -1220,6 +1243,8 @@ std::vector<Song> DatabaseService::listSongs() {
             s.tracks = s.arrangements.front().tracks;
             s.sections = s.arrangements.front().sections;
             s.tempoPoints = s.arrangements.front().tempoPoints;
+            s.audioAnchorSeconds = s.arrangements.front().audioAnchorSeconds;
+            s.audioAnchorBar = s.arrangements.front().audioAnchorBar;
         }
     }
 
@@ -1259,7 +1284,7 @@ std::optional<Song> DatabaseService::loadSong(int64_t songId) {
     sqlite3_finalize(stmt);
 
     // Fetch arrangements
-    const char* arrSql = "SELECT id, name, tempo, key, time_signature, click_eighths, click_sixteenths, click_eighths_gain, click_sixteenths_gain FROM arrangements WHERE song_id = ? ORDER BY order_index ASC, id ASC;";
+    const char* arrSql = "SELECT id, name, tempo, key, time_signature, click_eighths, click_sixteenths, click_eighths_gain, click_sixteenths_gain, audio_anchor_seconds, audio_anchor_bar FROM arrangements WHERE song_id = ? ORDER BY order_index ASC, id ASC;";
     sqlite3_stmt* aStmt = nullptr;
     if (sqlite3_prepare_v2(db_, arrSql, -1, &aStmt, nullptr) == SQLITE_OK) {
         sqlite3_bind_int64(aStmt, 1, songId);
@@ -1277,6 +1302,8 @@ std::optional<Song> DatabaseService::loadSong(int64_t songId) {
             arr.clickSixteenths = sqlite3_column_int(aStmt, 6) != 0;
             arr.clickEighthsGain = static_cast<float>(sqlite3_column_double(aStmt, 7));
             arr.clickSixteenthsGain = static_cast<float>(sqlite3_column_double(aStmt, 8));
+            arr.audioAnchorSeconds = std::max(0.0, sqlite3_column_double(aStmt, 9));
+            arr.audioAnchorBar = std::max(1, sqlite3_column_int(aStmt, 10));
             s.arrangements.push_back(std::move(arr));
         }
         sqlite3_finalize(aStmt);
@@ -1379,6 +1406,8 @@ std::optional<Song> DatabaseService::loadSong(int64_t songId) {
         s.tracks = s.arrangements.front().tracks;
         s.sections = s.arrangements.front().sections;
         s.tempoPoints = s.arrangements.front().tempoPoints;
+        s.audioAnchorSeconds = s.arrangements.front().audioAnchorSeconds;
+        s.audioAnchorBar = s.arrangements.front().audioAnchorBar;
     }
 
     return s;

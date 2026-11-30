@@ -1457,7 +1457,9 @@ void TransportComponent::syncTracksAvailability(std::optional<int64_t> songId,
     lastWaveformVersion_ = audioEngine_.getWaveformVersion();
     beatPlayhead_.setWaveformData(audioEngine_.getWaveformPeaks());
     auto layout = audioEngine_.getTimelineLayout();
-    beatPlayhead_.setTimelineLayout(std::move(layout.barPositions), layout.waveformDurationFraction);
+    beatPlayhead_.setTimelineLayout(std::move(layout.barPositions),
+                                    layout.waveformDurationFraction,
+                                    layout.waveformStartFraction);
 }
 
 void TransportComponent::rebuildTrackStrips() {
@@ -1637,7 +1639,9 @@ void TransportComponent::timerCallback() {
         lastWaveformVersion_ = wfVer;
         beatPlayhead_.setWaveformData(audioEngine_.getWaveformPeaks());
         auto layout = audioEngine_.getTimelineLayout();
-        beatPlayhead_.setTimelineLayout(std::move(layout.barPositions), layout.waveformDurationFraction);
+        beatPlayhead_.setTimelineLayout(std::move(layout.barPositions),
+                                    layout.waveformDurationFraction,
+                                    layout.waveformStartFraction);
     }
 
     bool showWaveform = audioEngine_.isStructuredTimelineMode();

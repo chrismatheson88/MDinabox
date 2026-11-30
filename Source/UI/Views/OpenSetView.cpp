@@ -623,6 +623,8 @@ Song OpenSetView::buildEffectiveSongForEntry(const SetlistEntry& entry) const {
         effectiveSong.tracks = arr->tracks;
         effectiveSong.sections = arr->sections;
         effectiveSong.tempoPoints = arr->tempoPoints;
+        effectiveSong.audioAnchorSeconds = arr->audioAnchorSeconds;
+        effectiveSong.audioAnchorBar = arr->audioAnchorBar;
     } else {
         effectiveSong.activeArrangementId = std::nullopt;
         effectiveSong.tempo = entry.overrideTempo.value_or(effectiveSong.tempo);
@@ -631,6 +633,8 @@ Song OpenSetView::buildEffectiveSongForEntry(const SetlistEntry& entry) const {
         effectiveSong.tracks.clear();
         effectiveSong.sections.clear();
         effectiveSong.tempoPoints.clear();
+        effectiveSong.audioAnchorSeconds = 0.0;
+        effectiveSong.audioAnchorBar = 1;
     }
     return effectiveSong;
 }

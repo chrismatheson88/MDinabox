@@ -67,6 +67,8 @@ struct SongArrangement {
     bool clickSixteenths = false;
     float clickEighthsGain = 1.0f;
     float clickSixteenthsGain = 1.0f;
+    double audioAnchorSeconds = 0.0; // Timestamp in WAV (at original tempo) aligned to audioAnchorBar Beat 1
+    int audioAnchorBar = 1;          // 1-indexed musical bar aligned to audioAnchorSeconds
     std::vector<SongTrack> tracks;
     std::vector<SongSection> sections;
     std::vector<TempoPoint> tempoPoints;
@@ -92,6 +94,8 @@ struct Song {
     bool clickSixteenths = false;
     float clickEighthsGain = 1.0f;
     float clickSixteenthsGain = 1.0f;
+    double audioAnchorSeconds = 0.0; // Timestamp in WAV (at original tempo) aligned to audioAnchorBar Beat 1
+    int audioAnchorBar = 1;          // 1-indexed musical bar aligned to audioAnchorSeconds
     std::vector<SongTrack> tracks;
     std::vector<SongSection> sections;
     std::vector<TempoPoint> tempoPoints;

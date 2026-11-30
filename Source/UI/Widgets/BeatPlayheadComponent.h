@@ -16,7 +16,9 @@ public:
     std::function<void(int)> onSectionClicked;
 
     void setWaveformData(std::vector<float> peaks);
-    void setTimelineLayout(std::vector<double> barPositions, double waveformDurationFraction);
+    void setTimelineLayout(std::vector<double> barPositions,
+                           double waveformDurationFraction,
+                           double waveformStartFraction = 0.0);
     void setSections(std::vector<SongSection> sections);
 
     void updatePlayhead(double totalBarsElapsed,
@@ -70,6 +72,7 @@ private:
     int trackBarCount_ = 0;
     std::vector<float> waveformPeaks_;
     std::vector<double> barPositions_;
+    double waveformStartFraction_ = 0.0;
     double waveformDurationFraction_ = 1.0;
     std::vector<SongSection> sections_;
     std::vector<SectionHitRect> sectionHitRects_;

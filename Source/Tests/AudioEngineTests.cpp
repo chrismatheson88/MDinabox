@@ -10,11 +10,14 @@
 #include "../Database/DatabaseService.h"
 #include "../Services/AudioAttachmentService.h"
 #include "../Services/LibraryBackupService.h"
+#include "../Services/YouTubeStemService.h"
 #include <signalsmith-stretch.h>
 #include <cassert>
+#include <condition_variable>
 #include <fstream>
 #include <iostream>
 #include <cmath>
+#include <mutex>
 
 void testMetronomeCalculations() {
     std::cout << "[Test] Metronome 4/4 Timing..." << std::endl;
@@ -1516,6 +1519,149 @@ void testClickLoopBackToStart() {
     require(!ctrl.restartQueued && ctrl.loopEnabled && ctrl.stopBar == -1, "loop reactivated after restart");
 }
 
+void testYouTubeStemServiceAndPitchExclusion() {
+    std::cout << "[Test] YouTubeStemService URL/Protocol Parsing, Pitch Exclusion & End-to-End Local Extraction..." << std::endl;
+    auto require = [](bool cond, const char* msg) {
+        if (!cond) {
+            throw std::runtime_error(std::string("YouTubeStemService test failed: ") + msg);
+        }
+    };
+
+    // 1. URL validation
+    require(tracks::YouTubeStemService::isValidYouTubeUrl("https://www.youtube.com/watch?v=dQw4w9WgXcQ"), "standard watch URL");
+    require(tracks::YouTubeStemService::isValidYouTubeUrl("https://youtu.be/dQw4w9WgXcQ?t=10"), "short youtu.be URL");
+    require(tracks::YouTubeStemService::isValidYouTubeUrl("https://music.youtube.com/watch?v=abc123&list=PL1"), "YouTube Music URL");
+    require(tracks::YouTubeStemService::isValidYouTubeUrl("https://youtube.com/shorts/abc123"), "YouTube Shorts URL");
+    require(!tracks::YouTubeStemService::isValidYouTubeUrl(""), "empty URL rejected");
+    require(!tracks::YouTubeStemService::isValidYouTubeUrl("https://vimeo.com/123456"), "non-YouTube host rejected");
+    require(!tracks::YouTubeStemService::isValidYouTubeUrl("https://youtube.com/watch"), "missing video id rejected");
+    require(!tracks::YouTubeStemService::isValidYouTubeUrl("https://evil-youtube.com/watch?v=abc"), "spoofed domain rejected");
+
+    // 2. Protocol line parser
+    {
+        auto ev = tracks::YouTubeStemService::parseProtocolLine("TITLE My Song - Live\n");
+        require(ev.type == tracks::StemProtocolEvent::Type::Title && ev.text == "My Song - Live", "parse TITLE");
+    }
+    {
+        auto ev = tracks::YouTubeStemService::parseProtocolLine("PROGRESS 67 Separating Drums & Instruments (50%)...");
+        require(ev.type == tracks::StemProtocolEvent::Type::Progress && ev.percent == 67 &&
+                ev.text == "Separating Drums & Instruments (50%)...", "parse PROGRESS");
+    }
+    {
+        auto ev = tracks::YouTubeStemService::parseProtocolLine("DONE /tmp/stems_out");
+        require(ev.type == tracks::StemProtocolEvent::Type::Done && ev.text == "/tmp/stems_out", "parse DONE");
+    }
+    {
+        auto ev = tracks::YouTubeStemService::parseProtocolLine("ERR Download failed");
+        require(ev.type == tracks::StemProtocolEvent::Type::Error && ev.text == "Download failed", "parse ERR");
+    }
+
+    // 3. Pitch-shift routing contract for the three extracted stems
+    require(tracks::shouldExcludeFromPitchShift("Drums"), "Drums.wav excluded from pitch shifting");
+    require(!tracks::shouldExcludeFromPitchShift("Instruments"), "Instruments.wav included in pitch shifting");
+    require(!tracks::shouldExcludeFromPitchShift("Vocals"), "Vocals.wav included in pitch shifting");
+
+    // 4. Staging directory creation + cleanup
+    namespace fs = std::filesystem;
+    std::string stageDir = tracks::YouTubeStemService::createStagingDirectory();
+    require(!stageDir.empty() && fs::exists(stageDir), "staging dir created");
+    tracks::YouTubeStemService::cleanupStagingDirectory(stageDir);
+    require(!fs::exists(stageDir), "staging dir cleaned up");
+
+    // 5. End-to-end local audio file extraction through YouTubeStemService (if .venv + script present)
+    if (tracks::YouTubeStemService::isExtractorAvailable()) {
+        std::string runStage = tracks::YouTubeStemService::createStagingDirectory();
+        fs::path srcWav = fs::temp_directory_path() / "tracks_yt_service_test_src.wav";
+        {
+            juce::WavAudioFormat wavFmt;
+            juce::File f(srcWav.string());
+            f.deleteFile();
+            std::unique_ptr<juce::FileOutputStream> fos(f.createOutputStream());
+            require(fos != nullptr && fos->openedOk(), "open test source wav");
+            std::unique_ptr<juce::AudioFormatWriter> writer(
+                wavFmt.createWriterFor(fos.get(), 44100.0, 2, 16, {}, 0));
+            require(writer != nullptr, "create wav writer");
+            fos.release();
+
+            const int numSamples = 44100; // 1.0s stereo test clip
+            juce::AudioBuffer<float> buf(2, numSamples);
+            for (int i = 0; i < numSamples; ++i) {
+                float t = static_cast<float>(i) / 44100.0f;
+                float v = 0.25f * std::sin(2.0f * juce::MathConstants<float>::pi * 220.0f * t) +
+                          0.20f * std::sin(2.0f * juce::MathConstants<float>::pi * 65.0f * t);
+                buf.setSample(0, i, v);
+                buf.setSample(1, i, v);
+            }
+            writer->writeFromAudioSampleBuffer(buf, 0, numSamples);
+        }
+
+        std::mutex mtx;
+        std::condition_variable cv;
+        bool done = false;
+        int progressCount = 0;
+        std::string gotTitle;
+        tracks::StemExtractionResult gotResult;
+        tracks::YouTubeStemService svc;
+
+        bool started = svc.startFileExtraction(
+            srcWav.string(),
+            runStage,
+            [&](const tracks::StemExtractionProgress& p) {
+                std::lock_guard<std::mutex> lk(mtx);
+                if (p.percent >= 0 && p.percent <= 100) ++progressCount;
+            },
+            [&](const std::string& title) {
+                std::lock_guard<std::mutex> lk(mtx);
+                gotTitle = title;
+            },
+            [&](const tracks::StemExtractionResult& r) {
+                {
+                    std::lock_guard<std::mutex> lk(mtx);
+                    gotResult = r;
+                    done = true;
+                }
+                cv.notify_one();
+            });
+
+        require(started, "startFileExtraction started");
+        {
+            std::unique_lock<std::mutex> lk(mtx);
+            require(cv.wait_for(lk, std::chrono::seconds(180), [&]() { return done; }),
+                    "file extraction finished within timeout");
+        }
+
+        std::error_code ec;
+        fs::remove(srcWav, ec);
+
+        require(gotResult.success, ("extraction succeeded: " + gotResult.error).c_str());
+        require(!gotResult.cancelled, "not cancelled");
+        require(progressCount > 0, "received progress updates");
+        require(!gotTitle.empty(), "received title");
+
+        auto insp = tracks::AudioAttachmentService::inspectAudioDirectory(gotResult.outputDir);
+        require(!insp.error.has_value(), "inspectAudioDirectory succeeded on extracted stems");
+        require(insp.mismatches.empty(), "Drums.wav, Instruments.wav, and Vocals.wav have exact matching duration");
+        require(insp.tracks.size() == 3, "exactly 3 extracted stereo stems");
+        bool sawDrums = false, sawInst = false, sawVocals = false;
+        for (const auto& t : insp.tracks) {
+            require(t.numChannels == 2, "each extracted stem is stereo");
+            if (t.name == "Drums") {
+                sawDrums = true;
+                require(tracks::shouldExcludeFromPitchShift(t.name), "Drums excluded from pitch shift");
+            } else if (t.name == "Instruments") {
+                sawInst = true;
+                require(!tracks::shouldExcludeFromPitchShift(t.name), "Instruments pitch shifted");
+            } else if (t.name == "Vocals") {
+                sawVocals = true;
+                require(!tracks::shouldExcludeFromPitchShift(t.name), "Vocals pitch shifted");
+            }
+        }
+        require(sawDrums && sawInst && sawVocals, "found Drums, Instruments, and Vocals tracks");
+
+        tracks::YouTubeStemService::cleanupStagingDirectory(runStage);
+    }
+}
+
 int main() {
     try {
         testMetronomeCalculations();
@@ -1529,6 +1675,7 @@ int main() {
         testDirectSectionJumpLogic();
         testMidiBindingSerializationAndMatching();
         testClickLoopBackToStart();
+        testYouTubeStemServiceAndPitchExclusion();
         std::cout << "[Test] All AudioEngine tests passed!" << std::endl;
         return 0;
     } catch (const std::exception& e) {

@@ -156,9 +156,21 @@ public:
     }
     std::function<void(TransitionTrigger)> onSongTransitionTriggered;
 
+    // Beat-grid anchor preview (plays selected arrangement audio mixed with click locked to anchorSeconds)
+    bool startAnchorPreview(const std::vector<std::string>& trackPaths,
+                            double startSeconds,
+                            double anchorSeconds,
+                            int tempoBpm,
+                            const std::string& timeSignature);
+    void updateAnchorPreviewGrid(double anchorSeconds, int tempoBpm, const std::string& timeSignature);
+    void stopAnchorPreview(bool clearCache = false);
+    bool isAnchorPreviewPlaying() const { return anchorPreviewActive_.load(std::memory_order_acquire); }
+    double getAnchorPreviewPositionSeconds() const { return anchorPreviewPosSeconds_.load(std::memory_order_relaxed); }
+
     // Waveform & timeline query
     struct TimelineLayoutSnapshot {
         std::vector<double> barPositions;       // Normalized [0..1] X positions for audio bars 0..trackBarCount (empty = uniform)
+        double waveformStartFraction = 0.0;     // Normalized horizontal start offset of WAV sample 0 relative to audio Bar 1
         double waveformDurationFraction = 1.0;  // Normalized [0..1] fraction of track area occupied by audio file
     };
 
@@ -279,6 +291,8 @@ private:
     std::atomic<bool> hasTempoAutomation_{false};
 
     std::vector<TempoPoint> activeTempoPoints_;
+    double activeAudioAnchorSeconds_ = 0.0;
+    int activeAudioAnchorBar_ = 1;
     std::vector<SectionSpan> sectionSpans_;
     int queuedSectionIndex_ = -1;
     int queuedJumpBoundaryBar_ = -1;
@@ -370,6 +384,7 @@ private:
     void preparePitchShiftersLocked();
     void rebuildSectionSpansLocked(const std::vector<SongSection>& sections);
     void updateTimelineMetricsLocked();
+    int64_t getAudioStartFrameLocked() const;
     void clearQueuedSectionLocked();
     void clearSelectedStartSectionLocked();
     void renderSegmentLocked(int scratchOffset,
@@ -377,6 +392,31 @@ private:
                              int numOutputChannels,
                              bool playTracks,
                              int64_t audioStartFrame);
+
+    // Beat-grid anchor preview state (audio-thread safe under anchorPreviewMutex_)
+    struct AnchorPreviewState {
+        std::shared_ptr<const juce::AudioBuffer<float>> audio;
+        int64_t currentSample = 0;
+        int64_t anchorSample = 0;
+        double sampleRate = 44100.0;
+        double samplesPerPulse = 22050.0;
+        int pulsesPerBar = 4;
+        bool isCompound68 = false;
+        bool isCompound128 = false;
+        int64_t lastTriggeredPulseIndex = -9223372036854775807LL;
+        juce::AudioBuffer<float> quarterClick;
+        juce::AudioBuffer<float> accentClick;
+        bool activeClickIsAccent = false;
+        bool activeClickPlaying = false;
+        int activeClickPos = 0;
+    };
+    std::atomic<bool> anchorPreviewActive_{false};
+    std::atomic<double> anchorPreviewPosSeconds_{0.0};
+    std::mutex anchorPreviewMutex_;
+    AnchorPreviewState anchorPreview_;
+    std::vector<std::string> anchorPreviewCachePaths_;
+    double anchorPreviewCacheSampleRate_ = 0.0;
+    std::shared_ptr<const juce::AudioBuffer<float>> anchorPreviewCacheAudio_;
 
     void loadEmbeddedAssets();
     void loadEmbeddedClicksLocked();

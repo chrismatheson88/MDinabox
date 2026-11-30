@@ -84,6 +84,7 @@ AudioEngine::~AudioEngine() {
     if (ttsThread_.joinable()) {
         ttsThread_.join();
     }
+    stopAnchorPreview(true);
     deviceManager_.removeAudioCallback(this);
 }
 
@@ -738,6 +739,10 @@ void AudioEngine::applyCachedAudio(const std::shared_ptr<CachedSongAudio>& cache
             activeTempoPoints_ = (activeArr && !activeArr->tempoPoints.empty())
                                      ? activeArr->tempoPoints
                                      : overrideSettings->tempoPoints;
+            activeAudioAnchorSeconds_ = std::max(0.0, activeArr ? activeArr->audioAnchorSeconds
+                                                                : overrideSettings->audioAnchorSeconds);
+            activeAudioAnchorBar_ = std::max(1, activeArr ? activeArr->audioAnchorBar
+                                                          : overrideSettings->audioAnchorBar);
             const bool hasTracksNow = !loadedTracks_.empty();
             const bool hasSections = !overrideSettings->sections.empty();
             const bool applySections = hasTracksNow ? useTracks_.load(std::memory_order_relaxed) : hasSections;
@@ -916,10 +921,7 @@ void AudioEngine::updateSectionPrefetchLocked(int targetSectionIndex) {
     }
 
     const auto& targetSpan = sectionSpans_[static_cast<size_t>(targetSectionIndex)];
-    const bool structuredTimeline = isStructuredTimelineMode();
-    const int64_t audioStartFrame = (structuredTimeline && hasLeadingCountSection_.load(std::memory_order_relaxed))
-                                        ? 0
-                                        : metronome_.getTotalCountInFrames();
+    const int64_t audioStartFrame = getAudioStartFrameLocked();
     const int64_t targetTimelineFrame = metronome_.getFrameForBar(static_cast<double>(targetSpan.startBar));
     const int64_t targetOutTrackFrame = std::max<int64_t>(0, targetTimelineFrame - audioStartFrame);
 
@@ -1187,6 +1189,10 @@ void AudioEngine::loadSong(const Song& song) {
             activeTempoPoints_ = (activeArr && !activeArr->tempoPoints.empty())
                                      ? activeArr->tempoPoints
                                      : song.tempoPoints;
+            activeAudioAnchorSeconds_ = std::max(0.0, activeArr ? activeArr->audioAnchorSeconds
+                                                                : song.audioAnchorSeconds);
+            activeAudioAnchorBar_ = std::max(1, activeArr ? activeArr->audioAnchorBar
+                                                          : song.audioAnchorBar);
             const bool hasTracksNow = hasTracks_.load(std::memory_order_relaxed);
             const bool hasSections = !song.sections.empty();
             const bool applySections = hasTracksNow ? useTracks_.load(std::memory_order_relaxed) : hasSections;
@@ -1262,6 +1268,10 @@ void AudioEngine::loadSong(const Song& song) {
         activeTempoPoints_ = (activeArr && !activeArr->tempoPoints.empty())
                                  ? activeArr->tempoPoints
                                  : song.tempoPoints;
+        activeAudioAnchorSeconds_ = std::max(0.0, activeArr ? activeArr->audioAnchorSeconds
+                                                            : song.audioAnchorSeconds);
+        activeAudioAnchorBar_ = std::max(1, activeArr ? activeArr->audioAnchorBar
+                                                      : song.audioAnchorBar);
         const bool applyTrackMap = useTracks_.load(std::memory_order_relaxed);
         metronome_.setTempo(song.tempo);
         metronome_.setTimeSignature(song.timeSignature);
@@ -1512,43 +1522,95 @@ AudioEngine::TimelineLayoutSnapshot AudioEngine::getTimelineLayout() {
     return timelineLayout_;
 }
 
+int64_t AudioEngine::getAudioStartFrameLocked() const {
+    const bool structuredTimeline = isStructuredTimelineMode();
+    const bool leadingCount = hasLeadingCountSection_.load(std::memory_order_relaxed);
+    const int prependedCountBars = (structuredTimeline && leadingCount) ? 0 : 2;
+    const double anchorSec = std::max(0.0, activeAudioAnchorSeconds_);
+    const int anchorBar = std::max(1, activeAudioAnchorBar_);
+
+    if (anchorSec <= 1e-6 && anchorBar <= 1) {
+        return (structuredTimeline && leadingCount) ? 0 : metronome_.getTotalCountInFrames();
+    }
+
+    const double anchorTimelineBar = static_cast<double>(prependedCountBars + (anchorBar - 1));
+    const int64_t anchorTimelineFrame = metronome_.getFrameForBar(anchorTimelineBar);
+
+    const double sr = currentSampleRate_.load(std::memory_order_relaxed);
+    const double effSr = (sr > 0.0) ? sr : 44100.0;
+    const int origTempo = originalTrackTempo_.load(std::memory_order_relaxed);
+    const int playTempo = metronome_.getPlaybackTempo();
+    const double rawRate = (origTempo > 0 && playTempo > 0)
+                               ? (static_cast<double>(playTempo) / static_cast<double>(origTempo))
+                               : 1.0;
+    const double exactRate = std::clamp(rawRate, kEngineMinSpeedRatio, kEngineMaxSpeedRatio);
+
+    const double anchorSrcFrames = anchorSec * effSr;
+    const int64_t anchorOutFrames = static_cast<int64_t>(std::llround(anchorSrcFrames / exactRate));
+    return anchorTimelineFrame - anchorOutFrames;
+}
+
 void AudioEngine::updateTimelineMetricsLocked() {
     const bool hasMap = metronome_.hasTempoAutomation();
     hasTempoAutomation_.store(hasMap, std::memory_order_relaxed);
 
+    const double sr = currentSampleRate_.load(std::memory_order_relaxed);
+    const double effSr = (sr > 0.0) ? sr : 44100.0;
+    const int origTempo = originalTrackTempo_.load(std::memory_order_relaxed);
+    const int64_t origFpb = (origTempo > 0) ? metronome_.getFramesPerBarForTempo(origTempo)
+                                            : metronome_.getFramesPerBar();
+    const double anchorSec = std::max(0.0, activeAudioAnchorSeconds_);
+    const int anchorBar = std::max(1, activeAudioAnchorBar_);
+    const double anchorSrcFrames = anchorSec * effSr;
+
+    // Offset (in original-tempo frames) of WAV sample 0 relative to Audio Bar 1 Beat 1
+    double origAudioStartOffsetFrames = 0.0;
+    if (anchorSec > 1e-6 || anchorBar > 1) {
+        const double anchorBarOrigFrames = hasMap
+                                               ? metronome_.getOriginalAudioBarFrameOffset(static_cast<double>(anchorBar - 1))
+                                               : (static_cast<double>(anchorBar - 1) * static_cast<double>(std::max<int64_t>(1, origFpb)));
+        origAudioStartOffsetFrames = anchorBarOrigFrames - anchorSrcFrames;
+    }
+
     const int64_t maxFrames = maxSongLengthFrames_;
     double durationBars = 0.0;
+    double rawAudioDurationBars = 0.0;
     if (maxFrames > 0) {
+        const double audioEndOrigFrames = std::max(0.0, origAudioStartOffsetFrames + static_cast<double>(maxFrames));
         if (hasMap) {
-            durationBars = metronome_.getAudioDurationBarsForOriginalFrames(maxFrames);
-        } else {
-            const int origTempo = originalTrackTempo_.load(std::memory_order_relaxed);
-            const int64_t fpb = (origTempo > 0) ? metronome_.getFramesPerBarForTempo(origTempo)
-                                                : metronome_.getFramesPerBar();
-            if (fpb > 0) {
-                durationBars = static_cast<double>(maxFrames) / static_cast<double>(fpb);
-            }
+            durationBars = metronome_.getAudioDurationBarsForOriginalFrames(static_cast<int64_t>(std::llround(audioEndOrigFrames)));
+            rawAudioDurationBars = metronome_.getAudioDurationBarsForOriginalFrames(maxFrames);
+        } else if (origFpb > 0) {
+            durationBars = audioEndOrigFrames / static_cast<double>(origFpb);
+            rawAudioDurationBars = static_cast<double>(maxFrames) / static_cast<double>(origFpb);
         }
     }
     cachedTrackDurationBars_.store(std::max(0.0, durationBars), std::memory_order_relaxed);
 
     TimelineLayoutSnapshot snap;
     const int secBars = sectionTotalBars_.load(std::memory_order_relaxed);
-    if (hasMap && (maxFrames > 0 || secBars > 0)) {
-        const int audioBars = (maxFrames > 0) ? std::max(1, static_cast<int>(std::ceil(durationBars))) : 0;
-        const int trackBars = std::max(audioBars, secBars);
-        const double totalBarEndFrames = std::max(static_cast<double>(maxFrames),
+    const int audioBars = (maxFrames > 0) ? std::max(1, static_cast<int>(std::ceil(durationBars))) : 0;
+    const int trackBars = std::max(audioBars, secBars);
+
+    if (hasMap && (maxFrames > 0 || secBars > 0) && trackBars > 0) {
+        const double audioEndOrigFrames = std::max(0.0, origAudioStartOffsetFrames + static_cast<double>(maxFrames));
+        const double totalBarEndFrames = std::max(audioEndOrigFrames,
                                                   metronome_.getOriginalAudioBarFrameOffset(static_cast<double>(trackBars)));
-        if (totalBarEndFrames > 0.0 && trackBars > 0) {
+        if (totalBarEndFrames > 0.0) {
             snap.barPositions.resize(static_cast<size_t>(trackBars + 1), 0.0);
             for (int b = 0; b <= trackBars; ++b) {
                 double f = metronome_.getOriginalAudioBarFrameOffset(static_cast<double>(b));
                 snap.barPositions[static_cast<size_t>(b)] = std::clamp(f / totalBarEndFrames, 0.0, 1.0);
             }
+            snap.waveformStartFraction = std::clamp(origAudioStartOffsetFrames / totalBarEndFrames, -1.0, 1.0);
             snap.waveformDurationFraction = (maxFrames > 0)
-                                                ? std::clamp(static_cast<double>(maxFrames) / totalBarEndFrames, 0.0, 1.0)
+                                                ? std::clamp(static_cast<double>(maxFrames) / totalBarEndFrames, 0.0, 2.0)
                                                 : 1.0;
         }
+    } else if (maxFrames > 0 && trackBars > 0 && origFpb > 0) {
+        const double totalGridFrames = static_cast<double>(trackBars) * static_cast<double>(origFpb);
+        snap.waveformStartFraction = std::clamp(origAudioStartOffsetFrames / totalGridFrames, -1.0, 1.0);
+        snap.waveformDurationFraction = std::clamp(rawAudioDurationBars / static_cast<double>(trackBars), 0.0, 2.0);
     }
 
     std::lock_guard<std::mutex> wfLock(waveformMutex_);
@@ -1642,6 +1704,7 @@ void AudioEngine::setPitchSemitones(int semitones) {
 }
 
 void AudioEngine::play() {
+    stopAnchorPreview(false);
     fadeOutActive_.store(false, std::memory_order_relaxed);
     pendingFadeStopCleanup_.store(false, std::memory_order_relaxed);
     {
@@ -1686,9 +1749,7 @@ void AudioEngine::play() {
                 metronome_.jumpToFrame(sectionStartFrame);
                 trackJumpFadeSamplesRemaining_ = kTrackJumpFadeSamples;
             }
-            const int64_t audioStartFrame = hasLeadingCountSection_.load(std::memory_order_relaxed)
-                                                ? 0
-                                                : metronome_.getTotalCountInFrames();
+            const int64_t audioStartFrame = getAudioStartFrameLocked();
             const int64_t sectionFrame = metronome_.getFrameForBar(static_cast<double>(targetSpan.startBar));
             const int64_t startTrackFrame = std::max<int64_t>(0, sectionFrame - audioStartFrame);
             const int origTempo = originalTrackTempo_.load(std::memory_order_relaxed);
@@ -1703,6 +1764,24 @@ void AudioEngine::play() {
                     t.stream->setPlayheadFrame(startSrcFrame);
                     t.stream->setPrefetchFrame(startSrcFrame);
                 }
+            }
+        } else if (structuredTimeline) {
+            const int64_t audioStartFrame = getAudioStartFrameLocked();
+            if (audioStartFrame < 0) {
+                const int origTempo = originalTrackTempo_.load(std::memory_order_relaxed);
+                const int playTempo = metronome_.getPlaybackTempo();
+                const double rawRate = (origTempo > 0 && playTempo > 0)
+                                           ? (static_cast<double>(playTempo) / static_cast<double>(origTempo))
+                                           : 1.0;
+                const double exactRate = std::clamp(rawRate, kEngineMinSpeedRatio, kEngineMaxSpeedRatio);
+                const int64_t startSrcFrame = static_cast<int64_t>(std::llround(static_cast<double>(-audioStartFrame) * exactRate));
+                for (auto& t : loadedTracks_) {
+                    if (t.stream) {
+                        t.stream->setPlayheadFrame(startSrcFrame);
+                        t.stream->setPrefetchFrame(startSrcFrame);
+                    }
+                }
+                trackJumpFadeSamplesRemaining_ = kTrackJumpFadeSamples;
             }
         }
         syncActiveStreamsLocked(false);
@@ -1724,6 +1803,7 @@ void AudioEngine::resume() {
 void AudioEngine::stop() {
     const bool wasPlaying = isPlaying_.exchange(false);
     isPaused_.store(false);
+    stopAnchorPreview(false);
     fadeOutActive_.store(false, std::memory_order_relaxed);
     pendingFadeStopCleanup_.store(false, std::memory_order_relaxed);
     stopGuideAnnouncement();
@@ -1767,6 +1847,189 @@ void AudioEngine::stop() {
     notifyStreamer(!keepStartPrefetch);
     for (auto& p : outputPeaksAtomic_) {
         p.store(0.0f, std::memory_order_relaxed);
+    }
+}
+
+bool AudioEngine::startAnchorPreview(const std::vector<std::string>& trackPaths,
+                                     double startSeconds,
+                                     double anchorSeconds,
+                                     int tempoBpm,
+                                     const std::string& timeSignature) {
+    if (trackPaths.empty()) {
+        return false;
+    }
+
+    if (isPlaying_.load()) {
+        stop();
+    }
+
+    const double sr = currentSampleRate_.load(std::memory_order_relaxed);
+    const double targetSr = (sr > 0.0) ? sr : 44100.0;
+
+    std::shared_ptr<const juce::AudioBuffer<float>> mixAudio;
+    {
+        std::lock_guard<std::mutex> pLock(anchorPreviewMutex_);
+        if (anchorPreviewCacheAudio_ &&
+            anchorPreviewCachePaths_ == trackPaths &&
+            std::abs(anchorPreviewCacheSampleRate_ - targetSr) <= 1.0) {
+            mixAudio = anchorPreviewCacheAudio_;
+        }
+    }
+
+    if (!mixAudio) {
+        juce::AudioFormatManager fm;
+        fm.registerBasicFormats();
+
+        struct DecodedFile {
+            juce::AudioBuffer<float> buf;
+            double sr = 44100.0;
+        };
+        std::vector<DecodedFile> decoded;
+        int64_t maxTargetFrames = 0;
+
+        for (const auto& path : trackPaths) {
+            juce::File f(path);
+            if (!f.existsAsFile()) continue;
+            std::unique_ptr<juce::AudioFormatReader> reader(fm.createReaderFor(f));
+            if (!reader || reader->lengthInSamples <= 0 || reader->sampleRate <= 0.0) continue;
+
+            const int numCh = std::min(2, static_cast<int>(reader->numChannels));
+            const int srcLen = static_cast<int>(std::min<int64_t>(reader->lengthInSamples, 44100LL * 60LL * 25LL));
+            if (numCh <= 0 || srcLen <= 0) continue;
+
+            DecodedFile df;
+            df.sr = reader->sampleRate;
+            df.buf.setSize(2, srcLen);
+            df.buf.clear();
+            reader->read(&df.buf, 0, srcLen, 0, true, numCh >= 2);
+            if (numCh == 1) {
+                df.buf.copyFrom(1, 0, df.buf, 0, 0, srcLen);
+            }
+
+            const int64_t outLen = (std::abs(df.sr - targetSr) <= 1.0)
+                                       ? static_cast<int64_t>(srcLen)
+                                       : static_cast<int64_t>(std::llround(static_cast<double>(srcLen) * (targetSr / df.sr)));
+            maxTargetFrames = std::max(maxTargetFrames, outLen);
+            decoded.push_back(std::move(df));
+        }
+
+        if (decoded.empty() || maxTargetFrames <= 0) {
+            return false;
+        }
+
+        auto mixed = std::make_shared<juce::AudioBuffer<float>>(2, static_cast<int>(maxTargetFrames));
+        mixed->clear();
+
+        for (const auto& df : decoded) {
+            const int srcLen = df.buf.getNumSamples();
+            if (std::abs(df.sr - targetSr) <= 1.0) {
+                const int n = std::min(srcLen, mixed->getNumSamples());
+                mixed->addFrom(0, 0, df.buf, 0, 0, n);
+                mixed->addFrom(1, 0, df.buf, 1, 0, n);
+            } else {
+                const double ratio = df.sr / targetSr;
+                const int outLen = std::min(mixed->getNumSamples(),
+                                            static_cast<int>(std::llround(static_cast<double>(srcLen) / ratio)));
+                const float* sL = df.buf.getReadPointer(0);
+                const float* sR = df.buf.getReadPointer(1);
+                float* dL = mixed->getWritePointer(0);
+                float* dR = mixed->getWritePointer(1);
+                for (int i = 0; i < outLen; ++i) {
+                    const double srcPos = static_cast<double>(i) * ratio;
+                    const int i0 = std::clamp(static_cast<int>(std::floor(srcPos)), 0, srcLen - 1);
+                    const int i1 = std::min(srcLen - 1, i0 + 1);
+                    const float frac = static_cast<float>(srcPos - static_cast<double>(i0));
+                    dL[i] += sL[i0] + (sL[i1] - sL[i0]) * frac;
+                    dR[i] += sR[i0] + (sR[i1] - sR[i0]) * frac;
+                }
+            }
+        }
+
+        // Keep multi-stem preview headroom clean so click stays clearly audible
+        const float peak = mixed->getMagnitude(0, mixed->getNumSamples());
+        if (peak > 0.75f) {
+            mixed->applyGain(0.75f / peak);
+        }
+        mixAudio = mixed;
+    }
+
+    // Copy active click pack samples once under audioMutex_
+    juce::AudioBuffer<float> qClick;
+    juce::AudioBuffer<float> aClick;
+    {
+        std::lock_guard<std::mutex> aLock(audioMutex_);
+        qClick.makeCopyOf(metronome_.getQuarterClickBuffer());
+        aClick.makeCopyOf(metronome_.getAccentClickBuffer());
+    }
+
+    int bpb = 4, div = 4, pulsesPerBar = 4;
+    bool isComp = false;
+    TempoMap::parseTimeSignature(timeSignature.empty() ? "4/4" : timeSignature, bpb, div, isComp, pulsesPerBar);
+    const int clampedTempo = std::clamp(tempoBpm > 0 ? tempoBpm : 120, 20, 300);
+    const double secondsPerPulse = isComp
+                                       ? (60.0 / (static_cast<double>(clampedTempo) * 3.0))
+                                       : (60.0 / static_cast<double>(clampedTempo));
+
+    {
+        std::lock_guard<std::mutex> pLock(anchorPreviewMutex_);
+        anchorPreviewCachePaths_ = trackPaths;
+        anchorPreviewCacheSampleRate_ = targetSr;
+        anchorPreviewCacheAudio_ = mixAudio;
+
+        anchorPreview_.audio = mixAudio;
+        anchorPreview_.sampleRate = targetSr;
+        anchorPreview_.anchorSample = static_cast<int64_t>(std::llround(std::max(0.0, anchorSeconds) * targetSr));
+        const int64_t clampedStart = std::clamp<int64_t>(
+            static_cast<int64_t>(std::llround(std::max(0.0, startSeconds) * targetSr)),
+            0,
+            std::max<int64_t>(0, mixAudio->getNumSamples() - 1));
+        anchorPreview_.currentSample = clampedStart;
+        anchorPreview_.samplesPerPulse = std::max(1.0, secondsPerPulse * targetSr);
+        anchorPreview_.pulsesPerBar = std::max(1, pulsesPerBar);
+        anchorPreview_.isCompound68 = (isComp && pulsesPerBar == 6);
+        anchorPreview_.isCompound128 = (isComp && pulsesPerBar == 12);
+        anchorPreview_.lastTriggeredPulseIndex = -9223372036854775807LL;
+        anchorPreview_.quarterClick = std::move(qClick);
+        anchorPreview_.accentClick = std::move(aClick);
+        anchorPreview_.activeClickPlaying = false;
+        anchorPreview_.activeClickPos = 0;
+
+        anchorPreviewPosSeconds_.store(static_cast<double>(clampedStart) / targetSr, std::memory_order_relaxed);
+    }
+
+    anchorPreviewActive_.store(true, std::memory_order_release);
+    return true;
+}
+
+void AudioEngine::updateAnchorPreviewGrid(double anchorSeconds, int tempoBpm, const std::string& timeSignature) {
+    int bpb = 4, div = 4, pulsesPerBar = 4;
+    bool isComp = false;
+    TempoMap::parseTimeSignature(timeSignature.empty() ? "4/4" : timeSignature, bpb, div, isComp, pulsesPerBar);
+    const int clampedTempo = std::clamp(tempoBpm > 0 ? tempoBpm : 120, 20, 300);
+    const double secondsPerPulse = isComp
+                                       ? (60.0 / (static_cast<double>(clampedTempo) * 3.0))
+                                       : (60.0 / static_cast<double>(clampedTempo));
+
+    std::lock_guard<std::mutex> pLock(anchorPreviewMutex_);
+    const double sr = (anchorPreview_.sampleRate > 0.0) ? anchorPreview_.sampleRate : 44100.0;
+    anchorPreview_.anchorSample = static_cast<int64_t>(std::llround(std::max(0.0, anchorSeconds) * sr));
+    anchorPreview_.samplesPerPulse = std::max(1.0, secondsPerPulse * sr);
+    anchorPreview_.pulsesPerBar = std::max(1, pulsesPerBar);
+    anchorPreview_.isCompound68 = (isComp && pulsesPerBar == 6);
+    anchorPreview_.isCompound128 = (isComp && pulsesPerBar == 12);
+    anchorPreview_.lastTriggeredPulseIndex = -9223372036854775807LL;
+}
+
+void AudioEngine::stopAnchorPreview(bool clearCache) {
+    anchorPreviewActive_.store(false, std::memory_order_release);
+    std::lock_guard<std::mutex> pLock(anchorPreviewMutex_);
+    anchorPreview_.activeClickPlaying = false;
+    anchorPreview_.activeClickPos = 0;
+    if (clearCache) {
+        anchorPreview_.audio.reset();
+        anchorPreviewCacheAudio_.reset();
+        anchorPreviewCachePaths_.clear();
+        anchorPreviewCacheSampleRate_ = 0.0;
     }
 }
 
@@ -3060,6 +3323,106 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const*,
     if (!isPlaying_.load() || isPaused_.load()) {
         float guidePeak = 0.0f;
         const int guideCh = std::clamp(metronome_.getGuideChannel(), 0, std::max(0, numOutputChannels - 1));
+        if (anchorPreviewActive_.load(std::memory_order_acquire)) {
+            std::unique_lock<std::mutex> pLock(anchorPreviewMutex_, std::try_to_lock);
+            if (pLock.owns_lock() && anchorPreview_.audio && anchorPreview_.audio->getNumSamples() > 0) {
+                const auto& buf = *anchorPreview_.audio;
+                const int64_t totalSamples = buf.getNumSamples();
+                const int64_t pos = anchorPreview_.currentSample;
+                const int toRender = static_cast<int>(std::min<int64_t>(numSamples, std::max<int64_t>(0, totalSamples - pos)));
+                const float mGain = masterGain_.load(std::memory_order_relaxed);
+                const float cGain = metronome_.getClickGain() * mGain;
+                const int clickCh = std::clamp(metronome_.getClickChannel(), 0, std::max(0, numOutputChannels - 1));
+
+                if (toRender > 0) {
+                    const float* srcL = buf.getReadPointer(0) + pos;
+                    const float* srcR = (buf.getNumChannels() > 1) ? (buf.getReadPointer(1) + pos) : srcL;
+
+                    if (numOutputChannels >= 2 && outputChannelData[0] && outputChannelData[1]) {
+                        for (int i = 0; i < toRender; ++i) {
+                            outputChannelData[0][i] += srcL[i] * mGain;
+                            outputChannelData[1][i] += srcR[i] * mGain;
+                        }
+                    } else if (numOutputChannels >= 1 && outputChannelData[0]) {
+                        for (int i = 0; i < toRender; ++i) {
+                            outputChannelData[0][i] += 0.5f * (srcL[i] + srcR[i]) * mGain;
+                        }
+                    }
+
+                    // Render beat-grid click pulses locked to anchorSample
+                    const double spp = std::max(1.0, anchorPreview_.samplesPerPulse);
+                    const int ppb = std::max(1, anchorPreview_.pulsesPerBar);
+                    for (int i = 0; i < toRender; ++i) {
+                        const int64_t sampleIdx = pos + i;
+                        const double rel = static_cast<double>(sampleIdx - anchorPreview_.anchorSample);
+                        const int64_t pulseIdx = static_cast<int64_t>(std::floor(rel / spp));
+                        const int64_t pulseStartSample = anchorPreview_.anchorSample +
+                                                         static_cast<int64_t>(std::llround(static_cast<double>(pulseIdx) * spp));
+
+                        if (sampleIdx >= pulseStartSample && pulseIdx != anchorPreview_.lastTriggeredPulseIndex) {
+                            anchorPreview_.lastTriggeredPulseIndex = pulseIdx;
+                            int beatInBar = static_cast<int>(pulseIdx % ppb);
+                            if (beatInBar < 0) beatInBar += ppb;
+
+                            bool isAccent = false;
+                            bool shouldPlay = true;
+                            if (anchorPreview_.isCompound68) {
+                                isAccent = (beatInBar == 0);
+                                shouldPlay = (beatInBar == 0 || beatInBar == 3);
+                            } else if (anchorPreview_.isCompound128) {
+                                isAccent = (beatInBar % 3 == 0);
+                                shouldPlay = (beatInBar % 3 == 0);
+                            } else {
+                                isAccent = (beatInBar == 0);
+                            }
+
+                            if (shouldPlay) {
+                                anchorPreview_.activeClickIsAccent = isAccent;
+                                anchorPreview_.activeClickPlaying = true;
+                                anchorPreview_.activeClickPos = 0;
+                            }
+                        }
+
+                        if (anchorPreview_.activeClickPlaying) {
+                            const auto& cBuf = anchorPreview_.activeClickIsAccent
+                                                   ? anchorPreview_.accentClick
+                                                   : anchorPreview_.quarterClick;
+                            if (cBuf.getNumChannels() > 0 && anchorPreview_.activeClickPos < cBuf.getNumSamples()) {
+                                const float cs = cBuf.getSample(0, anchorPreview_.activeClickPos) * cGain;
+                                if (outputChannelData[clickCh]) {
+                                    outputChannelData[clickCh][i] += cs;
+                                }
+                                // In stereo desktop setups where clickCh == 0, also mirror lightly on Ch 1 for balanced headphones preview
+                                if (clickCh == 0 && numOutputChannels >= 2 && outputChannelData[1]) {
+                                    outputChannelData[1][i] += cs;
+                                }
+                                ++anchorPreview_.activeClickPos;
+                                if (anchorPreview_.activeClickPos >= cBuf.getNumSamples()) {
+                                    anchorPreview_.activeClickPlaying = false;
+                                }
+                            } else {
+                                anchorPreview_.activeClickPlaying = false;
+                            }
+                        }
+                    }
+
+                    for (int ch = 0; ch < numOutputChannels; ++ch) {
+                        if (outputChannelData[ch]) {
+                            juce::FloatVectorOperations::clip(outputChannelData[ch], outputChannelData[ch], -0.95f, 0.95f, toRender);
+                        }
+                    }
+
+                    anchorPreview_.currentSample = pos + toRender;
+                    anchorPreviewPosSeconds_.store(
+                        static_cast<double>(anchorPreview_.currentSample) / std::max(1.0, anchorPreview_.sampleRate),
+                        std::memory_order_relaxed);
+                }
+
+                if (anchorPreview_.currentSample >= totalSamples) {
+                    anchorPreviewActive_.store(false, std::memory_order_release);
+                }
+            }
+        }
         if (guideAnnouncementActive_.load(std::memory_order_acquire)) {
             std::unique_lock<std::mutex> gLock(guideAnnouncementMutex_, std::try_to_lock);
             if (gLock.owns_lock() && guideAnnouncementBuffer_ && guideAnnouncementBuffer_->getNumSamples() > 0) {
@@ -3114,9 +3477,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const*,
     {
         std::unique_lock<std::mutex> lock(audioMutex_, std::try_to_lock);
         if (lock.owns_lock()) {
-            const int64_t audioStartFrame = (structuredTimeline && hasLeadingCountSection_.load(std::memory_order_relaxed))
-                                                ? 0
-                                                : metronome_.getTotalCountInFrames();
+            const int64_t audioStartFrame = getAudioStartFrameLocked();
 
             int crossfadeRenderStart = 0;
             bool shouldTriggerAsync = false;

@@ -2,6 +2,8 @@
 #include "../../Common/AppTheme.h"
 #include "../../Models/AvailableSections.h"
 #include "../../Audio/MidiTempoImporter.h"
+#include "../../Services/YouTubeStemService.h"
+#include "../Widgets/AnchorWaveformComponent.h"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -530,6 +532,8 @@ void LibraryView::loadSongToEditor(const Song& song) {
         fallback.tracks = song.tracks;
         fallback.sections = song.sections;
         fallback.tempoPoints = song.tempoPoints;
+        fallback.audioAnchorSeconds = song.audioAnchorSeconds;
+        fallback.audioAnchorBar = song.audioAnchorBar;
         pendingArrangements_.push_back(std::move(fallback));
     }
     removedArrangementIds_.clear();
@@ -616,6 +620,10 @@ void LibraryView::updateAttachmentStatusAndButtons() {
     if (!arr.tempoPoints.empty()) {
         status += "  |  " + juce::String(arr.tempoPoints.size()) +
                   (arr.tempoPoints.size() == 1 ? " tempo change" : " tempo changes");
+    }
+    if (arr.audioAnchorSeconds > 1e-4 || arr.audioAnchorBar > 1) {
+        status += "  |  Anchor: Bar " + juce::String(std::max(1, arr.audioAnchorBar)) +
+                  " @ " + juce::String(AnchorWaveformComponent::formatTimestamp(arr.audioAnchorSeconds));
     }
     attachmentStatusLabel_.setText(status, juce::dontSendNotification);
 }
@@ -708,17 +716,30 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                             *editIndex >= 0 &&
                             *editIndex < static_cast<int>(pendingArrangements_.size());
 
+    struct SectionCopySource {
+        std::string displayLabel;
+        std::string shortName;
+        bool isSameSong = true;
+        std::vector<SongSection> sections;
+    };
+
     class ArrangementDialogContent : public juce::Component {
     public:
-        ArrangementDialogContent(bool editMode,
+        ArrangementDialogContent(AudioEngine& audioEngine,
+                                 bool editMode,
                                  const SongArrangement& initialArr,
                                  const juce::String& initialDir,
+                                 std::vector<SectionCopySource> copySources,
                                  std::function<void(SongArrangement, bool, const juce::String&)> onConfirm)
-            : isEditMode_(editMode),
+            : audioEngine_(audioEngine),
+              isEditMode_(editMode),
               originalArr_(initialArr),
               initialDir_(initialDir),
+              copySources_(std::move(copySources)),
               sections_(initialArr.sections),
               tempoPoints_(initialArr.tempoPoints),
+              audioAnchorSeconds_(std::max(0.0, initialArr.audioAnchorSeconds)),
+              audioAnchorBar_(std::max(1, initialArr.audioAnchorBar)),
               onConfirm_(std::move(onConfirm)) {
             sortAndReindexTempoPoints();
             auto setupLbl = [this](juce::Label& l) {
@@ -767,14 +788,35 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                 clearDirButton_.setEnabled(false);
                 confirmButton_.setEnabled(true);
                 setStatusMessage("Audio tracks cleared (click/guide-only arrangement)", AppTheme::textMuted, false);
+                syncAnchorWaveformAudioFiles({});
             };
             addAndMakeVisible(clearDirButton_);
+
+            setupLbl(ytLabel_);
+            ytUrlEditor_.setJustification(juce::Justification::centredLeft);
+            ytUrlEditor_.setTextToShowWhenEmpty(
+                "Paste YouTube URL to extract Drums, Instruments & Vocals...",
+                AppTheme::textMuted.withAlpha(0.6f));
+            ytUrlEditor_.onReturnKey = [this]() {
+                if (stemService_ && !stemService_->isRunning() && ytUrlEditor_.getText().trim().isNotEmpty()) {
+                    handleYouTubeExtractClick();
+                }
+            };
+            addAndMakeVisible(ytUrlEditor_);
+
+            extractYtButton_.setColour(juce::TextButton::buttonColourId, AppTheme::tabLiveAccent);
+            extractYtButton_.setTooltip("Download audio from YouTube and separate into Drums.wav, Instruments.wav, and Vocals.wav");
+            extractYtButton_.onClick = [this]() { handleYouTubeExtractClick(); };
+            addAndMakeVisible(extractYtButton_);
 
             setupLbl(tempoLabel_);
             tempoEditor_.setJustification(juce::Justification::centred);
             tempoEditor_.setInputRestrictions(3, "0123456789");
             tempoEditor_.setText(juce::String(initialArr.tempo > 0 ? initialArr.tempo : 120), false);
-            tempoEditor_.onTextChange = [this]() { updateSummary(); };
+            tempoEditor_.onTextChange = [this]() {
+                updateSummary();
+                syncAnchorWaveformMusicalContext();
+            };
             addAndMakeVisible(tempoEditor_);
 
             setupLbl(keyLabel_);
@@ -802,6 +844,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             } else {
                 timeSigBox_.setSelectedId(1, juce::dontSendNotification);
             }
+            timeSigBox_.onChange = [this]() { syncAnchorWaveformMusicalContext(); };
             addAndMakeVisible(timeSigBox_);
 
             statusBox_.setMultiLine(true, true);
@@ -820,12 +863,15 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                                  false);
             }
 
-            // Tab buttons: Track Sections | Tempo Map
+            // Tab buttons: Track Sections | Tempo Map | Beat Grid
             sectionsTabButton_.onClick = [this]() { setActiveTab(0); };
             addAndMakeVisible(sectionsTabButton_);
 
             tempoTabButton_.onClick = [this]() { setActiveTab(1); };
             addAndMakeVisible(tempoTabButton_);
+
+            anchorTabButton_.onClick = [this]() { setActiveTab(2); };
+            addAndMakeVisible(anchorTabButton_);
 
             summaryLabel_.setFont(juce::Font(11.5f, juce::Font::bold));
             summaryLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
@@ -863,6 +909,19 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             tempoViewport_.setScrollBarsShown(true, false);
             tempoViewport_.setScrollBarThickness(8);
             addAndMakeVisible(tempoViewport_);
+
+            anchorWaveform_ = std::make_unique<AnchorWaveformComponent>(audioEngine_);
+            anchorWaveform_->onAnchorChanged = [this](double sec, int bar) {
+                audioAnchorSeconds_ = std::max(0.0, sec);
+                audioAnchorBar_ = std::max(1, bar);
+                updateSummary();
+            };
+            addAndMakeVisible(anchorWaveform_.get());
+
+            anchorHintLabel_.setFont(juce::Font(10.5f, juce::Font::italic));
+            anchorHintLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted.withAlpha(0.85f));
+            anchorHintLabel_.setJustificationType(juce::Justification::centredLeft);
+            addAndMakeVisible(anchorHintLabel_);
 
             sectionErrorLabel_.setFont(juce::Font(11.0f, juce::Font::plain));
             sectionErrorLabel_.setColour(juce::Label::textColourId, AppTheme::dangerRed);
@@ -908,6 +967,14 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                 updateSummary();
             };
             addAndMakeVisible(removeSectionButton_);
+
+            copySectionsButton_.setColour(juce::TextButton::buttonColourId, AppTheme::primaryBlue.withAlpha(0.85f));
+            copySectionsButton_.setEnabled(!copySources_.empty());
+            copySectionsButton_.setTooltip(copySources_.empty()
+                                               ? "No other arrangements with track sections to copy from"
+                                               : "Copy track sections from another arrangement");
+            copySectionsButton_.onClick = [this]() { openCopySectionsMenu(); };
+            addAndMakeVisible(copySectionsButton_);
 
             sectionHintLabel_.setFont(juce::Font(11.0f, juce::Font::italic));
             sectionHintLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted.withAlpha(0.8f));
@@ -963,14 +1030,54 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             addChildComponent(dropdownOverlay_.get());
 
             setActiveTab(0);
+            syncAnchorWaveformMusicalContext();
+            {
+                std::vector<std::string> initPaths;
+                for (const auto& t : initialArr.tracks) {
+                    if (!t.filePath.empty()) initPaths.push_back(t.filePath);
+                }
+                if (initPaths.empty() && initialDir.isNotEmpty()) {
+                    auto insp = AudioAttachmentService::inspectAudioDirectory(initialDir.toStdString());
+                    if (!insp.error.has_value()) {
+                        for (const auto& t : insp.tracks) initPaths.push_back(t.filePath);
+                    }
+                }
+                syncAnchorWaveformAudioFiles(initPaths);
+            }
+            if (anchorWaveform_) {
+                anchorWaveform_->setAnchor(audioAnchorSeconds_, audioAnchorBar_, false);
+            }
             updateSummary();
-            setSize(620, 630);
+            setSize(660, 685);
             refreshRowsLayout(true);
             refreshTempoRowsLayout(true);
         }
 
+        ~ArrangementDialogContent() override {
+            if (anchorWaveform_) {
+                anchorWaveform_->stopPreview(true);
+            }
+            // Destroy service first so any running extraction cancels & joins before deleting staging folders.
+            stemService_.reset();
+            for (const auto& dir : stagingDirs_) {
+                YouTubeStemService::cleanupStagingDirectory(dir);
+            }
+        }
+
         void paint(juce::Graphics& g) override {
             g.fillAll(AppTheme::bgDark);
+
+            if (extractionActive_ && !progressBarBounds_.isEmpty()) {
+                auto pb = progressBarBounds_.toFloat();
+                g.setColour(AppTheme::bgInput);
+                g.fillRoundedRectangle(pb, 3.0f);
+                g.setColour(AppTheme::borderCol);
+                g.drawRoundedRectangle(pb, 3.0f, 1.0f);
+
+                const float fillW = std::max(6.0f, pb.getWidth() * static_cast<float>(std::clamp(extractionProgress_, 0.0, 1.0)));
+                g.setColour(AppTheme::tabLiveAccent);
+                g.fillRoundedRectangle(pb.withWidth(fillW), 3.0f);
+            }
 
             if (dividerY_ > 0) {
                 g.setColour(AppTheme::borderCol);
@@ -1007,6 +1114,14 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             row1.removeFromRight(8);
             dirEditor_.setBounds(row1);
 
+            area.removeFromTop(8);
+
+            auto rowYt = area.removeFromTop(28);
+            ytLabel_.setBounds(rowYt.removeFromLeft(96));
+            extractYtButton_.setBounds(rowYt.removeFromRight(148));
+            rowYt.removeFromRight(8);
+            ytUrlEditor_.setBounds(rowYt);
+
             area.removeFromTop(10);
 
             auto row2 = area.removeFromTop(28);
@@ -1020,39 +1135,29 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             timeSigBox_.setBounds(row2);
 
             area.removeFromTop(6);
+            if (extractionActive_) {
+                progressBarBounds_ = area.removeFromTop(8);
+                area.removeFromTop(4);
+            } else {
+                progressBarBounds_ = {};
+            }
             statusBox_.setBounds(area.removeFromTop(statusExpanded_ ? 96 : 24));
 
             area.removeFromTop(10);
             dividerY_ = area.getY();
             area.removeFromTop(10);
 
-            // Tabs row (Track Sections | Tempo Map) + right-aligned summary
+            // Tabs row (Track Sections | Tempo Map | Beat Grid) + right-aligned summary
             auto tabRow = area.removeFromTop(26);
-            sectionsTabButton_.setBounds(tabRow.removeFromLeft(142));
-            tabRow.removeFromLeft(6);
-            tempoTabButton_.setBounds(tabRow.removeFromLeft(134));
+            sectionsTabButton_.setBounds(tabRow.removeFromLeft(130));
+            tabRow.removeFromLeft(5);
+            tempoTabButton_.setBounds(tabRow.removeFromLeft(118));
+            tabRow.removeFromLeft(5);
+            anchorTabButton_.setBounds(tabRow.removeFromLeft(140));
             tabRow.removeFromLeft(8);
             summaryLabel_.setBounds(tabRow);
 
             area.removeFromTop(6);
-
-            auto colRow = area.removeFromTop(18);
-            {
-                auto secCols = colRow;
-                colNumLabel_.setBounds(secCols.removeFromLeft(34));
-                auto barsHdrArea = secCols.removeFromRight(180);
-                colBarsLabel_.setBounds(barsHdrArea.withTrimmedRight(10));
-                colNameLabel_.setBounds(secCols);
-            }
-            {
-                auto tpCols = colRow;
-                tempoColNumLabel_.setBounds(tpCols.removeFromLeft(34));
-                tempoColPosLabel_.setBounds(tpCols.removeFromLeft(152));
-                tempoColBpmLabel_.setBounds(tpCols.removeFromLeft(116));
-                tempoColTransLabel_.setBounds(tpCols.withTrimmedRight(10));
-            }
-
-            area.removeFromTop(4);
 
             // Bottom action buttons
             auto bottomRow = area.removeFromBottom(32);
@@ -1060,40 +1165,70 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             bottomRow.removeFromRight(8);
             cancelButton_.setBounds(bottomRow.removeFromRight(84));
 
-            area.removeFromBottom(12);
+            area.removeFromBottom(10);
 
-            // Per-tab toolbar row
-            auto editRow = area.removeFromBottom(26);
-            {
-                auto secTools = editRow;
-                moveUpButton_.setBounds(secTools.removeFromLeft(82));
-                secTools.removeFromLeft(6);
-                moveDownButton_.setBounds(secTools.removeFromLeft(90));
-                secTools.removeFromLeft(6);
-                removeSectionButton_.setBounds(secTools.removeFromLeft(78));
-                sectionHintLabel_.setBounds(secTools);
+            if (activeTab_ == 2) {
+                auto hintRow = area.removeFromBottom(16);
+                anchorHintLabel_.setBounds(hintRow);
+                area.removeFromBottom(4);
+                listFrameBounds_ = area;
+                if (anchorWaveform_) {
+                    anchorWaveform_->setBounds(area.reduced(1));
+                }
+            } else {
+                auto colRow = area.removeFromTop(18);
+                {
+                    auto secCols = colRow;
+                    colNumLabel_.setBounds(secCols.removeFromLeft(34));
+                    auto barsHdrArea = secCols.removeFromRight(180);
+                    colBarsLabel_.setBounds(barsHdrArea.withTrimmedRight(10));
+                    colNameLabel_.setBounds(secCols);
+                }
+                {
+                    auto tpCols = colRow;
+                    tempoColNumLabel_.setBounds(tpCols.removeFromLeft(34));
+                    tempoColPosLabel_.setBounds(tpCols.removeFromLeft(152));
+                    tempoColBpmLabel_.setBounds(tpCols.removeFromLeft(116));
+                    tempoColTransLabel_.setBounds(tpCols.withTrimmedRight(10));
+                }
+
+                area.removeFromTop(4);
+
+                // Per-tab toolbar row
+                auto editRow = area.removeFromBottom(26);
+                {
+                    auto secTools = editRow;
+                    moveUpButton_.setBounds(secTools.removeFromLeft(78));
+                    secTools.removeFromLeft(6);
+                    moveDownButton_.setBounds(secTools.removeFromLeft(86));
+                    secTools.removeFromLeft(6);
+                    removeSectionButton_.setBounds(secTools.removeFromLeft(72));
+                    secTools.removeFromLeft(6);
+                    copySectionsButton_.setBounds(secTools.removeFromLeft(102));
+                    sectionHintLabel_.setBounds(secTools);
+                }
+                {
+                    auto tpTools = editRow;
+                    importMidiButton_.setBounds(tpTools.removeFromLeft(118));
+                    tpTools.removeFromLeft(6);
+                    removeTempoButton_.setBounds(tpTools.removeFromLeft(76));
+                    tpTools.removeFromLeft(6);
+                    clearTempoButton_.setBounds(tpTools.removeFromLeft(76));
+                    tempoHintLabel_.setBounds(tpTools);
+                }
+
+                area.removeFromBottom(4);
+                auto errRow = area.removeFromBottom(16);
+                sectionErrorLabel_.setBounds(errRow);
+                tempoStatusLabel_.setBounds(errRow);
+                area.removeFromBottom(6);
+
+                listFrameBounds_ = area;
+                viewport_.setBounds(area.reduced(1));
+                tempoViewport_.setBounds(area.reduced(1));
+                refreshRowsLayout(false);
+                refreshTempoRowsLayout(false);
             }
-            {
-                auto tpTools = editRow;
-                importMidiButton_.setBounds(tpTools.removeFromLeft(118));
-                tpTools.removeFromLeft(6);
-                removeTempoButton_.setBounds(tpTools.removeFromLeft(76));
-                tpTools.removeFromLeft(6);
-                clearTempoButton_.setBounds(tpTools.removeFromLeft(76));
-                tempoHintLabel_.setBounds(tpTools);
-            }
-
-            area.removeFromBottom(4);
-            auto errRow = area.removeFromBottom(16);
-            sectionErrorLabel_.setBounds(errRow);
-            tempoStatusLabel_.setBounds(errRow);
-            area.removeFromBottom(6);
-
-            listFrameBounds_ = area;
-            viewport_.setBounds(area.reduced(1));
-            tempoViewport_.setBounds(area.reduced(1));
-            refreshRowsLayout(false);
-            refreshTempoRowsLayout(false);
             if (dropdownOverlay_ && dropdownOverlay_->isVisible()) {
                 positionDropdown();
             }
@@ -1776,12 +1911,16 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             juce::TextButton addBtn_{"Add"};
         };
 
+        AudioEngine& audioEngine_;
         bool isEditMode_ = false;
         SongArrangement originalArr_;
         juce::String initialDir_;
+        std::vector<SectionCopySource> copySources_;
         std::vector<SongSection> sections_;
         std::vector<TempoPoint> tempoPoints_;
-        int activeTab_ = 0; // 0 = Track Sections, 1 = Tempo Map
+        double audioAnchorSeconds_ = 0.0;
+        int audioAnchorBar_ = 1;
+        int activeTab_ = 0; // 0 = Track Sections, 1 = Tempo Map, 2 = Beat Grid / Anchor
         int selectedRow_ = -1;
         int editingRow_ = -1;
         int selectedTempoRow_ = -1;
@@ -1798,6 +1937,15 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
         juce::TextButton clearDirButton_{"Clear"};
         bool tracksCleared_ = false;
 
+        juce::Label ytLabel_{{}, "YouTube URL:"};
+        juce::TextEditor ytUrlEditor_;
+        juce::TextButton extractYtButton_{"Extract Stems"};
+        bool extractionActive_ = false;
+        double extractionProgress_ = 0.0;
+        juce::Rectangle<int> progressBarBounds_;
+        std::unique_ptr<YouTubeStemService> stemService_ = std::make_unique<YouTubeStemService>();
+        std::vector<std::string> stagingDirs_;
+
         juce::Label tempoLabel_{{}, "Tempo (BPM):"};
         juce::TextEditor tempoEditor_;
 
@@ -1812,6 +1960,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
 
         juce::TextButton sectionsTabButton_{"Track Sections"};
         juce::TextButton tempoTabButton_{"Tempo Map"};
+        juce::TextButton anchorTabButton_{"Beat Grid"};
         juce::Label summaryLabel_;
 
         juce::Label colNumLabel_{{}, "#"};
@@ -1830,10 +1979,14 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
         juce::Viewport tempoViewport_;
         std::unique_ptr<TempoRowsContainer> tempoRowsContent_;
 
+        std::unique_ptr<AnchorWaveformComponent> anchorWaveform_;
+        juce::Label anchorHintLabel_{{}, "Click/drag bar to place Beat 1  |  Scroll to zoom  |  Shift+drag to pan  |  Shift+click +/-10ms for 1ms"};
+
         juce::Label sectionErrorLabel_;
         juce::TextButton moveUpButton_{"Move Up"};
         juce::TextButton moveDownButton_{"Move Down"};
         juce::TextButton removeSectionButton_{"Remove"};
+        juce::TextButton copySectionsButton_{"Copy From..."};
         juce::Label sectionHintLabel_{{}, "Click any section to edit"};
 
         juce::Label tempoStatusLabel_;
@@ -1849,19 +2002,38 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
         std::unique_ptr<juce::FileChooser> midiChooser_;
         std::function<void(SongArrangement, bool, const juce::String&)> onConfirm_;
 
+        void syncAnchorWaveformMusicalContext() {
+            if (!anchorWaveform_) return;
+            int bpm = tempoEditor_.getText().trim().getIntValue();
+            if (bpm <= 0) bpm = 120;
+            anchorWaveform_->setMusicalContext(bpm, timeSigBox_.getText().toStdString(), sections_);
+        }
+
+        void syncAnchorWaveformAudioFiles(const std::vector<std::string>& paths) {
+            if (!anchorWaveform_) return;
+            anchorWaveform_->setAudioFiles(paths);
+        }
+
         void setActiveTab(int tab) {
             if (tab != activeTab_) {
                 hideDropdown();
                 commitActiveEditIfValid();
                 commitTempoEditIfValid();
+                if (activeTab_ == 2 && anchorWaveform_) {
+                    anchorWaveform_->stopPreview(false);
+                }
             }
             activeTab_ = tab;
             const bool showSections = (activeTab_ == 0);
+            const bool showTempo = (activeTab_ == 1);
+            const bool showAnchor = (activeTab_ == 2);
 
             sectionsTabButton_.setColour(juce::TextButton::buttonColourId,
                                          showSections ? AppTheme::primaryBlue : AppTheme::bgPanel);
             tempoTabButton_.setColour(juce::TextButton::buttonColourId,
-                                      !showSections ? AppTheme::primaryBlue : AppTheme::bgPanel);
+                                      showTempo ? AppTheme::primaryBlue : AppTheme::bgPanel);
+            anchorTabButton_.setColour(juce::TextButton::buttonColourId,
+                                       showAnchor ? AppTheme::warningAmber.darker(0.25f) : AppTheme::bgPanel);
 
             colNumLabel_.setVisible(showSections);
             colNameLabel_.setVisible(showSections);
@@ -1871,22 +2043,31 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             moveUpButton_.setVisible(showSections);
             moveDownButton_.setVisible(showSections);
             removeSectionButton_.setVisible(showSections);
+            copySectionsButton_.setVisible(showSections);
             sectionHintLabel_.setVisible(showSections);
 
-            tempoColNumLabel_.setVisible(!showSections);
-            tempoColPosLabel_.setVisible(!showSections);
-            tempoColBpmLabel_.setVisible(!showSections);
-            tempoColTransLabel_.setVisible(!showSections);
-            tempoViewport_.setVisible(!showSections);
-            tempoStatusLabel_.setVisible(!showSections);
-            importMidiButton_.setVisible(!showSections);
-            removeTempoButton_.setVisible(!showSections);
-            clearTempoButton_.setVisible(!showSections);
-            tempoHintLabel_.setVisible(!showSections);
+            tempoColNumLabel_.setVisible(showTempo);
+            tempoColPosLabel_.setVisible(showTempo);
+            tempoColBpmLabel_.setVisible(showTempo);
+            tempoColTransLabel_.setVisible(showTempo);
+            tempoViewport_.setVisible(showTempo);
+            tempoStatusLabel_.setVisible(showTempo);
+            importMidiButton_.setVisible(showTempo);
+            removeTempoButton_.setVisible(showTempo);
+            clearTempoButton_.setVisible(showTempo);
+            tempoHintLabel_.setVisible(showTempo);
 
+            if (anchorWaveform_) anchorWaveform_->setVisible(showAnchor);
+            anchorHintLabel_.setVisible(showAnchor);
+
+            if (showAnchor) {
+                syncAnchorWaveformMusicalContext();
+            }
+
+            resized();
             updateSummary();
             if (showSections) refreshRowsLayout(false);
-            else refreshTempoRowsLayout(false);
+            else if (showTempo) refreshTempoRowsLayout(false);
         }
 
         bool isDropdownVisible() const {
@@ -2033,12 +2214,14 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             int bars = rowsContent_->getBarsValue();
 
             if (secName.empty()) {
+                sectionErrorLabel_.setColour(juce::Label::textColourId, AppTheme::dangerRed);
                 sectionErrorLabel_.setText("Select a valid section from the filtered list.", juce::dontSendNotification);
                 openDropdownForCurrentText(false);
                 rowsContent_->focusFilterEditor(false);
                 return;
             }
             if (bars <= 0) {
+                sectionErrorLabel_.setColour(juce::Label::textColourId, AppTheme::dangerRed);
                 sectionErrorLabel_.setText("Enter a section length of at least 1 bar.", juce::dontSendNotification);
                 rowsContent_->focusBarsEditorAndSelectAll();
                 return;
@@ -2088,6 +2271,10 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                 tempoPoints_.empty()
                     ? "Tempo Map"
                     : ("Tempo Map (" + juce::String(tempoPoints_.size()) + ")"));
+            anchorTabButton_.setButtonText(
+                (audioAnchorSeconds_ > 1e-4 || audioAnchorBar_ > 1)
+                    ? ("Beat Grid (" + juce::String(AnchorWaveformComponent::formatTimestamp(audioAnchorSeconds_)) + ")")
+                    : "Beat Grid");
 
             if (activeTab_ == 0) {
                 int totalBars = 0;
@@ -2099,7 +2286,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                                           "  -  Total: " + juce::String(totalBars) +
                                           (totalBars == 1 ? " bar" : " bars"),
                                       juce::dontSendNotification);
-            } else {
+            } else if (activeTab_ == 1) {
                 int baseTempo = tempoEditor_.getText().trim().getIntValue();
                 if (baseTempo <= 0) baseTempo = 120;
                 juce::String txt = "Base: " + juce::String(baseTempo) + " BPM  -  ";
@@ -2109,6 +2296,10 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                     txt += juce::String(tempoPoints_.size()) +
                            (tempoPoints_.size() == 1 ? " change" : " changes");
                 }
+                summaryLabel_.setText(txt, juce::dontSendNotification);
+            } else {
+                juce::String txt = "Bar " + juce::String(std::max(1, audioAnchorBar_)) + " @ " +
+                                   juce::String(AnchorWaveformComponent::formatTimestamp(audioAnchorSeconds_));
                 summaryLabel_.setText(txt, juce::dontSendNotification);
             }
         }
@@ -2258,6 +2449,93 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             tempoRowsContent_->focusField(0);
         }
 
+        void applyCopiedSections(const SectionCopySource& src) {
+            hideDropdown();
+            cancelInlineEdit(false);
+            sections_.clear();
+            sections_.reserve(src.sections.size());
+            for (const auto& s : src.sections) {
+                SongSection copy = s;
+                copy.id = std::nullopt;
+                sections_.push_back(std::move(copy));
+            }
+            reindexSections();
+            selectedRow_ = -1;
+            refreshRowsLayout(false);
+            updateSummary();
+            syncAnchorWaveformMusicalContext();
+            sectionErrorLabel_.setColour(juce::Label::textColourId, AppTheme::accentGreen);
+            sectionErrorLabel_.setText(
+                "Copied " + juce::String(sections_.size()) +
+                    (sections_.size() == 1 ? " section from \"" : " sections from \"") +
+                    juce::String::fromUTF8(src.shortName.c_str()) + "\".",
+                juce::dontSendNotification);
+        }
+
+        void openCopySectionsMenu() {
+            hideDropdown();
+            commitActiveEditIfValid();
+            if (copySources_.empty()) return;
+
+            juce::PopupMenu menu;
+            juce::PopupMenu otherSongsMenu;
+            bool hasSameSong = false;
+            bool hasOtherSongs = false;
+
+            for (size_t i = 0; i < copySources_.size(); ++i) {
+                const int itemId = static_cast<int>(i) + 1;
+                juce::String label = juce::String::fromUTF8(copySources_[i].displayLabel.c_str());
+                if (copySources_[i].isSameSong) {
+                    if (!hasSameSong) {
+                        menu.addSectionHeader("This Song");
+                        hasSameSong = true;
+                    }
+                    menu.addItem(itemId, label);
+                } else {
+                    otherSongsMenu.addItem(itemId, label);
+                    hasOtherSongs = true;
+                }
+            }
+
+            if (hasOtherSongs) {
+                if (hasSameSong) menu.addSeparator();
+                menu.addSubMenu("Other Songs", otherSongsMenu);
+            }
+
+            juce::Component::SafePointer<ArrangementDialogContent> safeThis(this);
+            menu.showMenuAsync(
+                juce::PopupMenu::Options().withTargetComponent(&copySectionsButton_),
+                [safeThis](int chosenId) {
+                    if (safeThis == nullptr || chosenId <= 0) return;
+                    const size_t idx = static_cast<size_t>(chosenId - 1);
+                    if (idx >= safeThis->copySources_.size()) return;
+                    const auto src = safeThis->copySources_[idx];
+
+                    if (safeThis->sections_.empty()) {
+                        safeThis->applyCopiedSections(src);
+                        return;
+                    }
+
+                    juce::String msg = "Replace the " + juce::String(safeThis->sections_.size()) +
+                                       (safeThis->sections_.size() == 1 ? " existing section" : " existing sections") +
+                                       " with " + juce::String(src.sections.size()) +
+                                       (src.sections.size() == 1 ? " section" : " sections") +
+                                       " from \"" + juce::String::fromUTF8(src.shortName.c_str()) + "\"?";
+
+                    juce::AlertWindow::showOkCancelBox(
+                        juce::MessageBoxIconType::QuestionIcon,
+                        "Replace Track Sections",
+                        msg,
+                        "Replace",
+                        "Cancel",
+                        safeThis.getComponent(),
+                        juce::ModalCallbackFunction::create([safeThis, src](int res) {
+                            if (safeThis == nullptr || res == 0) return;
+                            safeThis->applyCopiedSections(src);
+                        }));
+                });
+        }
+
         void openMidiTempoChooser() {
             midiChooser_ = std::make_unique<juce::FileChooser>(
                 "Import MIDI Tempo Map",
@@ -2325,6 +2603,130 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             return out;
         }
 
+        void setExtractionUiRunning(bool running) {
+            extractionActive_ = running;
+            dirEditor_.setEnabled(!running);
+            browseButton_.setEnabled(!running);
+            clearDirButton_.setEnabled(!running && (dirEditor_.getText().trim().isNotEmpty() ||
+                                                    (!tracksCleared_ && !originalArr_.tracks.empty())));
+            ytUrlEditor_.setEnabled(!running);
+            confirmButton_.setEnabled(!running);
+            extractYtButton_.setButtonText(running ? "Cancel Extract" : "Extract Stems");
+            extractYtButton_.setColour(juce::TextButton::buttonColourId,
+                                       running ? AppTheme::dangerRed : AppTheme::tabLiveAccent);
+            resized();
+            repaint();
+        }
+
+        void handleYouTubeExtractClick() {
+            hideDropdown();
+            if (!stemService_) return;
+
+            if (stemService_->isRunning()) {
+                setStatusMessage("Cancelling stem extraction...", AppTheme::warningAmber, false);
+                stemService_->cancel();
+                return;
+            }
+
+            const std::string url = ytUrlEditor_.getText().trim().toStdString();
+            if (!YouTubeStemService::isValidYouTubeUrl(url)) {
+                setStatusMessage("Please paste a valid YouTube link (youtube.com or youtu.be).",
+                                 AppTheme::dangerRed, false);
+                ytUrlEditor_.grabKeyboardFocus();
+                return;
+            }
+
+            if (!YouTubeStemService::isExtractorAvailable()) {
+                setStatusMessage("Stem extractor unavailable (.venv/bin/python3 or scripts/youtube_stem_extractor.py missing).",
+                                 AppTheme::dangerRed, true);
+                return;
+            }
+
+            const std::string stagingDir = YouTubeStemService::createStagingDirectory();
+            stagingDirs_.push_back(stagingDir);
+
+            extractionProgress_ = 0.02;
+            setExtractionUiRunning(true);
+            setStatusMessage("Starting YouTube stem extraction...", AppTheme::tabLiveAccent.brighter(0.25f), false);
+
+            juce::Component::SafePointer<ArrangementDialogContent> safeThis(this);
+            const bool started = stemService_->startUrlExtraction(
+                url,
+                stagingDir,
+                [safeThis](const StemExtractionProgress& p) {
+                    juce::MessageManager::callAsync([safeThis, p]() {
+                        if (safeThis == nullptr) return;
+                        safeThis->extractionProgress_ = std::clamp(p.percent, 0, 100) / 100.0;
+                        juce::String msg = juce::String(p.percent) + "% - " + juce::String::fromUTF8(p.message.c_str());
+                        safeThis->setStatusMessage(msg, AppTheme::tabLiveAccent.brighter(0.25f), false);
+                        safeThis->repaint(safeThis->progressBarBounds_);
+                    });
+                },
+                [safeThis](const std::string& title) {
+                    juce::MessageManager::callAsync([safeThis, title]() {
+                        if (safeThis == nullptr || title.empty()) return;
+                        if (safeThis->nameEditor_.getText().trim().isEmpty()) {
+                            safeThis->nameEditor_.setText(juce::String::fromUTF8(title.c_str()), false);
+                        }
+                    });
+                },
+                [safeThis, stagingDir](const StemExtractionResult& res) {
+                    juce::MessageManager::callAsync([safeThis, stagingDir, res]() {
+                        if (safeThis == nullptr) return;
+                        safeThis->extractionProgress_ = res.success ? 1.0 : 0.0;
+                        safeThis->setExtractionUiRunning(false);
+
+                        if (res.cancelled) {
+                            YouTubeStemService::cleanupStagingDirectory(stagingDir);
+                            safeThis->setStatusMessage("Stem extraction cancelled.", AppTheme::textMuted, false);
+                            return;
+                        }
+
+                        if (!res.success) {
+                            YouTubeStemService::cleanupStagingDirectory(stagingDir);
+                            juce::String errMsg = res.error.empty()
+                                                      ? "Stem extraction failed."
+                                                      : juce::String::fromUTF8(res.error.c_str());
+                            safeThis->setStatusMessage(errMsg, AppTheme::dangerRed, errMsg.length() > 75);
+                            return;
+                        }
+
+                        safeThis->tracksCleared_ = false;
+                        safeThis->dirEditor_.setText(juce::String::fromUTF8(res.outputDir.c_str()), false);
+                        safeThis->clearDirButton_.setEnabled(true);
+
+                        auto insp = AudioAttachmentService::inspectAudioDirectory(res.outputDir);
+                        if (insp.error.has_value()) {
+                            safeThis->setStatusMessage(juce::String::fromUTF8(insp.error->c_str()),
+                                                       AppTheme::dangerRed, true);
+                            safeThis->confirmButton_.setEnabled(false);
+                            return;
+                        }
+
+                        juce::String msg = "Extracted " + juce::String(insp.tracks.size()) +
+                                           " stereo stems (Drums.wav, Instruments.wav, Vocals.wav)";
+                        if (!res.title.empty()) {
+                            msg += " from \"" + juce::String::fromUTF8(res.title.c_str()) + "\"";
+                        }
+                        if (!insp.mismatches.empty()) {
+                            msg += "\n" + formatAllMismatches(insp.mismatches);
+                            safeThis->setStatusMessage(msg, AppTheme::warningAmber, true);
+                        } else {
+                            safeThis->setStatusMessage(msg, AppTheme::accentGreen, false);
+                        }
+                        std::vector<std::string> extractedPaths;
+                        for (const auto& t : insp.tracks) extractedPaths.push_back(t.filePath);
+                        safeThis->syncAnchorWaveformAudioFiles(extractedPaths);
+                        safeThis->confirmButton_.setEnabled(true);
+                    });
+                });
+
+            if (!started) {
+                setExtractionUiRunning(false);
+                YouTubeStemService::cleanupStagingDirectory(stagingDir);
+            }
+        }
+
         void openFolderChooser() {
             hideDropdown();
             auto startDir = dirEditor_.getText().trim().isNotEmpty()
@@ -2371,6 +2773,9 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                     } else {
                         safeThis->setStatusMessage(msg, AppTheme::accentGreen, false);
                     }
+                    std::vector<std::string> chosenPaths;
+                    for (const auto& t : insp.tracks) chosenPaths.push_back(t.filePath);
+                    safeThis->syncAnchorWaveformAudioFiles(chosenPaths);
                     safeThis->confirmButton_.setEnabled(true);
                 }
             });
@@ -2466,7 +2871,12 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             }
             sortAndReindexTempoPoints();
             arr.tempoPoints = tempoPoints_;
+            arr.audioAnchorSeconds = std::max(0.0, audioAnchorSeconds_);
+            arr.audioAnchorBar = std::max(1, audioAnchorBar_);
 
+            if (anchorWaveform_) {
+                anchorWaveform_->stopPreview(true);
+            }
             if (onConfirm_) {
                 onConfirm_(std::move(arr), filesReplacedOrRenamed, warningStatus);
             }
@@ -2474,6 +2884,12 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
         }
 
         void closeDialog() {
+            if (anchorWaveform_) {
+                anchorWaveform_->stopPreview(true);
+            }
+            if (stemService_) {
+                stemService_->cancel();
+            }
             if (auto* dw = findParentComponentOfClass<juce::DialogWindow>()) {
                 dw->exitModalState(0);
             }
@@ -2499,11 +2915,52 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
         if (initialArr.timeSignature.empty()) initialArr.timeSignature = "4/4";
     }
 
+    auto formatSectionCopyLabel = [](const std::string& prefix, const std::vector<SongSection>& secs) -> std::string {
+        int totalBars = 0;
+        for (const auto& s : secs) totalBars += std::max(1, s.lengthBars);
+        return prefix + " (" + std::to_string(secs.size()) +
+               (secs.size() == 1 ? " section, " : " sections, ") +
+               std::to_string(totalBars) + (totalBars == 1 ? " bar)" : " bars)");
+    };
+
+    std::vector<SectionCopySource> copySources;
+    for (size_t i = 0; i < pendingArrangements_.size(); ++i) {
+        if (isEditMode && static_cast<int>(i) == *editIndex) continue;
+        const auto& arr = pendingArrangements_[i];
+        if (arr.sections.empty()) continue;
+        std::string arrName = arr.name.empty() ? "Main" : arr.name;
+        copySources.push_back({
+            formatSectionCopyLabel(arrName, arr.sections),
+            arrName,
+            true,
+            arr.sections
+        });
+    }
+
+    const int64_t curSongId = (currentSong_ && currentSong_->id.has_value()) ? *currentSong_->id : -1;
+    for (const auto& otherSong : allSongs_) {
+        if (otherSong.id.has_value() && *otherSong.id == curSongId) continue;
+        std::string songTitle = otherSong.title.empty() ? "Untitled Song" : otherSong.title;
+        for (const auto& arr : otherSong.arrangements) {
+            if (arr.sections.empty()) continue;
+            std::string arrName = arr.name.empty() ? "Main" : arr.name;
+            std::string shortName = songTitle + " - " + arrName;
+            copySources.push_back({
+                formatSectionCopyLabel(shortName, arr.sections),
+                shortName,
+                false,
+                arr.sections
+            });
+        }
+    }
+
     juce::Component::SafePointer<LibraryView> safeView(this);
     auto* content = new ArrangementDialogContent(
+        audioEngine_,
         isEditMode,
         initialArr,
         initialDir,
+        std::move(copySources),
         [safeView, editIndex, isEditMode](SongArrangement updatedArr, bool filesChanged, const juce::String& warningStatus) {
             if (safeView == nullptr) return;
             if (isEditMode && *editIndex >= 0 && *editIndex < static_cast<int>(safeView->pendingArrangements_.size())) {

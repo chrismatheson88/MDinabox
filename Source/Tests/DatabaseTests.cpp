@@ -154,6 +154,8 @@ void runDatabaseTests() {
     quietArr.sections.push_back({ std::nullopt, "Soft Intro", 2, 0 });
     quietArr.tempoPoints.push_back({ std::nullopt, 5, 1.0, 64.0, 2.0, 0 }); // Ritardando from Bar 5 over 2 bars
     quietArr.tempoPoints.push_back({ std::nullopt, 9, 1.0, 72.0, 0.0, 1 }); // Instant step at Bar 9
+    quietArr.audioAnchorSeconds = 2.45;
+    quietArr.audioAnchorBar = 3;
 
     multiSong.arrangements.push_back(loudArr);
     multiSong.arrangements.push_back(quietArr);
@@ -200,10 +202,14 @@ void runDatabaseTests() {
            std::abs(pickedArr->tempoPoints[0].rampBars - 2.0) < 1e-4);
     assert(pickedArr->tempoPoints[1].bar == 9 && std::abs(pickedArr->tempoPoints[1].bpm - 72.0) < 1e-4 &&
            std::abs(pickedArr->tempoPoints[1].rampBars - 0.0) < 1e-4);
+    assert(std::abs(pickedArr->audioAnchorSeconds - 2.45) < 1e-6);
+    assert(pickedArr->audioAnchorBar == 3);
 
     // Re-saving the song preserves existing arrangement IDs so setlist_items.arrangement_id stays linked
     auto loadedMulti = db.loadSong(*savedMulti.id);
     assert(loadedMulti.has_value());
+    assert(std::abs(loadedMulti->arrangements[1].audioAnchorSeconds - 2.45) < 1e-6);
+    assert(loadedMulti->arrangements[1].audioAnchorBar == 3);
     loadedMulti->notes = "Updated notes";
     auto resavedMulti = db.saveSong(*loadedMulti);
     assert(*resavedMulti.arrangements[0].id == loudId);
