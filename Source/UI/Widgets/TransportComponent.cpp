@@ -674,6 +674,13 @@ TransportComponent::TransportComponent(AudioEngine& audioEngine)
     crossfadeBarsLabel_.setJustificationType(juce::Justification::centredLeft);
     addChildComponent(crossfadeBarsLabel_);
 
+    // Docked bar header label ("CURRENT LIVE SET")
+    dockedHeaderLabel_.setFont(juce::Font(10.5f, juce::Font::bold));
+    dockedHeaderLabel_.setColour(juce::Label::textColourId, AppTheme::tabLiveAccent.brighter(0.32f));
+    dockedHeaderLabel_.setJustificationType(juce::Justification::centredLeft);
+    dockedHeaderLabel_.setBorderSize(juce::BorderSize<int>(0));
+    addChildComponent(dockedHeaderLabel_);
+
     // Song info labels
     songTitleLabel_.setFont(juce::Font(15.0f, juce::Font::bold));
     songTitleLabel_.setColour(juce::Label::textColourId, AppTheme::textLight);
@@ -682,8 +689,20 @@ TransportComponent::TransportComponent(AudioEngine& audioEngine)
 
     songArtistLabel_.setFont(juce::Font(12.0f, juce::Font::plain));
     songArtistLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
-    songArtistLabel_.setText("Select a song from library or set", juce::dontSendNotification);
+    songArtistLabel_.setText("Select a song from Live set", juce::dontSendNotification);
     addAndMakeVisible(songArtistLabel_);
+
+    resetToDefaultsButton_.setWantsKeyboardFocus(false);
+    resetToDefaultsButton_.setEnabled(false);
+    resetToDefaultsButton_.setColour(juce::TextButton::buttonColourId, AppTheme::bgPanel);
+    resetToDefaultsButton_.setColour(juce::TextButton::textColourOffId, AppTheme::textMuted);
+    resetToDefaultsButton_.setTooltip("Song is already at its Library defaults");
+    resetToDefaultsButton_.onClick = [this]() {
+        if (onResetToDefaultsClicked) {
+            onResetToDefaultsClicked();
+        }
+    };
+    addChildComponent(resetToDefaultsButton_);
 
     saveToLibraryButton_.setWantsKeyboardFocus(false);
     saveToLibraryButton_.setEnabled(false);
@@ -1550,6 +1569,14 @@ void TransportComponent::setSongNavigationState(bool canGoPrev, bool canGoNext) 
     if (nextSongButton_) nextSongButton_->setEnabled(canGoNext);
 }
 
+void TransportComponent::setCurrentSetName(const std::string& setName) {
+    juce::String text = "CURRENT LIVE SET";
+    if (!setName.empty()) {
+        text += " - " + juce::String(setName);
+    }
+    dockedHeaderLabel_.setText(text, juce::dontSendNotification);
+}
+
 void TransportComponent::setSaveToLibraryState(bool enabled, const std::string& tooltip) {
     saveToLibraryButton_.setEnabled(enabled);
     if (enabled) {
@@ -1564,6 +1591,22 @@ void TransportComponent::setSaveToLibraryState(bool enabled, const std::string& 
                                                    : "No unsaved Live changes for this song")
                                         : juce::String(tooltip));
     saveToLibraryButton_.repaint();
+}
+
+void TransportComponent::setResetToDefaultsState(bool enabled, const std::string& tooltip) {
+    resetToDefaultsButton_.setEnabled(enabled);
+    if (enabled) {
+        resetToDefaultsButton_.setColour(juce::TextButton::buttonColourId, AppTheme::warningAmber.darker(0.35f));
+        resetToDefaultsButton_.setColour(juce::TextButton::textColourOffId, juce::Colours::white);
+    } else {
+        resetToDefaultsButton_.setColour(juce::TextButton::buttonColourId, AppTheme::bgPanel);
+        resetToDefaultsButton_.setColour(juce::TextButton::textColourOffId, AppTheme::textMuted);
+    }
+    resetToDefaultsButton_.setTooltip(tooltip.empty()
+                                          ? (enabled ? "Reset live BPM, Key, and Time Signature edits back to Library defaults"
+                                                     : "Song is already at its Library defaults")
+                                          : juce::String(tooltip));
+    resetToDefaultsButton_.repaint();
 }
 
 void TransportComponent::setTransitionConfig(SongTransitionMode mode, int crossfadeBars) {
@@ -1796,13 +1839,19 @@ void TransportComponent::resized() {
     if (layoutMode_ == LayoutMode::ExpandedPanel) {
         auto area = getLocalBounds().reduced(16);
 
-        // Top row: Song title, artist, Save changes to library button (top right), and editable BPM/Key/Time Signature + click/track toggles
+        // Top row: Song title, artist, Reset + Save buttons (top right), and editable BPM/Key/Time Signature + click/track toggles
+        dockedHeaderLabel_.setVisible(false);
         auto headerRow = area.removeFromTop(74);
         auto titleBlock = headerRow.removeFromTop(42);
+        resetToDefaultsButton_.setVisible(true);
         saveToLibraryButton_.setVisible(true);
-        const int saveBtnW = std::min(168, std::max(120, titleBlock.getWidth() / 3));
+        const int saveBtnW = std::min(168, std::max(120, titleBlock.getWidth() / 4));
+        const int resetBtnW = std::min(126, std::max(96, titleBlock.getWidth() / 5));
         auto saveBtnArea = titleBlock.removeFromRight(saveBtnW);
         saveToLibraryButton_.setBounds(saveBtnArea.withHeight(28));
+        titleBlock.removeFromRight(6);
+        auto resetBtnArea = titleBlock.removeFromRight(resetBtnW);
+        resetToDefaultsButton_.setBounds(resetBtnArea.withHeight(28));
         titleBlock.removeFromRight(10);
         songTitleLabel_.setBounds(titleBlock.removeFromTop(24));
         songArtistLabel_.setBounds(titleBlock.removeFromTop(18));
@@ -1993,10 +2042,12 @@ void TransportComponent::resized() {
     }
 
     faderStripBounds_.clear();
+    dockedHeaderLabel_.setVisible(true);
+    resetToDefaultsButton_.setVisible(false);
     saveToLibraryButton_.setVisible(false);
     if (backToStartButton_) backToStartButton_->setVisible(false);
-    prevSongButton_->setVisible(false);
-    nextSongButton_->setVisible(false);
+    prevSongButton_->setVisible(true);
+    nextSongButton_->setVisible(true);
     transitionHeadingLabel_.setVisible(false);
     transitionBox_.setVisible(false);
     if (crossfadeBarsStepper_) crossfadeBarsStepper_->setVisible(false);
@@ -2013,44 +2064,50 @@ void TransportComponent::resized() {
     trackStripsViewport_.setVisible(false);
     updateSubdivisionFaderVisibility();
 
-    auto area = getLocalBounds().reduced(12, 8);
+    auto area = getLocalBounds().reduced(12, 6);
+    dockedHeaderLabel_.setBounds(area.removeFromTop(14));
+    area.removeFromTop(4);
 
-    // Left controls: Skip Back | Play/Pause | Stop | Fade Out | Repeat Section | Skip Forward icon buttons
-    auto btnArea = area.removeFromLeft(206).withSizeKeepingCentre(206, 38);
-    skipBackButton_->setBounds(btnArea.removeFromLeft(28));
+    // Left controls: Prev Song | Skip Back | Play/Pause | Stop | Fade Out | Repeat Section | Skip Forward | Next Song
+    auto btnArea = area.removeFromLeft(266).withSizeKeepingCentre(266, 36);
+    prevSongButton_->setBounds(btnArea.removeFromLeft(26));
     btnArea.removeFromLeft(4);
-    playPauseButton_->setBounds(btnArea.removeFromLeft(42));
+    skipBackButton_->setBounds(btnArea.removeFromLeft(26));
     btnArea.removeFromLeft(4);
-    stopButton_->setBounds(btnArea.removeFromLeft(30));
+    playPauseButton_->setBounds(btnArea.removeFromLeft(40));
     btnArea.removeFromLeft(4);
-    fadeOutButton_->setBounds(btnArea.removeFromLeft(30));
+    stopButton_->setBounds(btnArea.removeFromLeft(28));
     btnArea.removeFromLeft(4);
-    repeatSectionButton_->setBounds(btnArea.removeFromLeft(28));
+    fadeOutButton_->setBounds(btnArea.removeFromLeft(28));
     btnArea.removeFromLeft(4);
-    skipForwardButton_->setBounds(btnArea);
+    repeatSectionButton_->setBounds(btnArea.removeFromLeft(26));
+    btnArea.removeFromLeft(4);
+    skipForwardButton_->setBounds(btnArea.removeFromLeft(26));
+    btnArea.removeFromLeft(4);
+    nextSongButton_->setBounds(btnArea);
 
     area.removeFromLeft(8);
 
     // Song info column
-    auto infoArea = area.removeFromLeft(408);
+    auto infoArea = area.removeFromLeft(388);
     songTitleLabel_.setBounds(infoArea.removeFromTop(20));
-    songArtistLabel_.setBounds(infoArea.removeFromTop(16));
-    infoArea.removeFromTop(6);
+    songArtistLabel_.setBounds(infoArea.removeFromTop(15));
+    infoArea.removeFromTop(5);
     auto badgeRow = infoArea.removeFromTop(22);
     keyPrefixLabel_.setVisible(false);
-    tempoEditor_.setBounds(badgeRow.removeFromLeft(38));
+    tempoEditor_.setBounds(badgeRow.removeFromLeft(36));
     badgeRow.removeFromLeft(2);
-    bpmSuffixLabel_.setBounds(badgeRow.removeFromLeft(28));
+    bpmSuffixLabel_.setBounds(badgeRow.removeFromLeft(26));
     badgeRow.removeFromLeft(4);
-    keyBox_.setBounds(badgeRow.removeFromLeft(54));
+    keyBox_.setBounds(badgeRow.removeFromLeft(52));
     badgeRow.removeFromLeft(4);
-    timeSigBox_.setBounds(badgeRow.removeFromLeft(54));
+    timeSigBox_.setBounds(badgeRow.removeFromLeft(52));
     badgeRow.removeFromLeft(6);
-    arrangementBox_.setBounds(badgeRow.removeFromLeft(104));
+    arrangementBox_.setBounds(badgeRow.removeFromLeft(96));
     badgeRow.removeFromLeft(2);
-    eighthsToggle_.setBounds(badgeRow.removeFromLeft(54));
+    eighthsToggle_.setBounds(badgeRow.removeFromLeft(52));
     badgeRow.removeFromLeft(2);
-    sixteenthsToggle_.setBounds(badgeRow.removeFromLeft(56));
+    sixteenthsToggle_.setBounds(badgeRow.removeFromLeft(54));
 
     area.removeFromLeft(8);
 

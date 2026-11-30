@@ -19,6 +19,9 @@ public:
     void selectNextSong();
     bool canSelectPreviousSong() const;
     bool canSelectNextSong() const;
+    int getSelectedEntryIndex() const { return selectedEntryIndex_; }
+    std::string getCurrentSetlistName() const;
+    void addSongToCurrentSet(int64_t songId);
     SongTransitionMode getCurrentSongTransitionMode() const;
     int getCurrentSongCrossfadeBars() const;
     void setCurrentSongTransition(SongTransitionMode mode, int crossfadeBars);
@@ -26,7 +29,9 @@ public:
     void selectArrangementForCurrentSong(std::optional<int64_t> arrangementId);
     void applySongParameters(int tempo, const std::string& key, const std::string& timeSignature);
     bool saveCurrentSongChangesToLibrary();
+    bool resetCurrentSongToDefaults();
     std::pair<bool, std::string> getSaveToLibraryState() const;
+    std::pair<bool, std::string> getResetToDefaultsState() const;
     void syncSongClickSubdivisions(int64_t songId,
                                    std::optional<int64_t> arrangementId,
                                    bool clickEighths,
@@ -36,8 +41,11 @@ public:
     std::optional<Song> getClickOnlyBaselineForCurrentSong() const;
 
     std::function<void(const Song&)> onSongSelectedForPlayback;
+    std::function<void(const Song&)> onSongResetToDefaults;
     std::function<void(bool, bool)> onSongNavigationStateChanged;
     std::function<void(bool, const std::string&)> onSaveLibraryStateChanged;
+    std::function<void(bool, const std::string&)> onResetToDefaultsStateChanged;
+    std::function<void(const std::string&)> onCurrentSetlistNameChanged;
 
     // ListBoxModel
     int getNumRows() override;
@@ -108,7 +116,6 @@ private:
     void hideAddSongDropdown();
     void positionAddSongDropdown();
     void updateFilteredAddSongList();
-    void addSongToCurrentSet(int64_t songId);
     void showCalendarPopup();
     void showTimePopup();
 };

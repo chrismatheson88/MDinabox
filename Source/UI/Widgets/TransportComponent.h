@@ -53,7 +53,9 @@ public:
     void setPlayingState(bool isPlaying, bool isPaused);
     void setSongNavigationState(bool canGoPrev, bool canGoNext);
     void setTransitionConfig(SongTransitionMode mode, int crossfadeBars);
+    void setCurrentSetName(const std::string& setName);
     void setSaveToLibraryState(bool enabled, const std::string& tooltip = "");
+    void setResetToDefaultsState(bool enabled, const std::string& tooltip = "");
 
     // Callbacks
     std::function<void()> onPlayClicked;
@@ -62,6 +64,7 @@ public:
     std::function<void()> onPreviousSongClicked;
     std::function<void()> onNextSongClicked;
     std::function<void()> onSaveChangesToLibraryClicked;
+    std::function<void()> onResetToDefaultsClicked;
     std::function<void(SongTransitionMode, int)> onTransitionChanged;
     std::function<void(float)> onMasterGainChanged;
     std::function<void(float)> onClickGainChanged;
@@ -96,8 +99,10 @@ private:
     juce::Label crossfadeBarsLabel_{{}, "bar"};
     int currentCrossfadeBars_ = 1;
 
+    juce::Label dockedHeaderLabel_{{}, "CURRENT LIVE SET"};
     juce::Label songTitleLabel_;
     juce::Label songArtistLabel_;
+    juce::TextButton resetToDefaultsButton_{"Reset to defaults"};
     juce::TextButton saveToLibraryButton_{"Save changes to library"};
 
     juce::TextButton tempoDownButton_{"-"};

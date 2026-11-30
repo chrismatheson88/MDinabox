@@ -24,13 +24,15 @@ namespace fs = std::filesystem;
 
 namespace tracks {
 
-AudioEngine::AudioEngine() {
+AudioEngine::AudioEngine(bool openAudioDevice) {
     formatManager_.registerBasicFormats();
 
-    deviceManager_.initialiseWithDefaultDevices(0, 32);
-    deviceManager_.addAudioCallback(this);
+    if (openAudioDevice) {
+        deviceManager_.initialiseWithDefaultDevices(0, 32);
+        deviceManager_.addAudioCallback(this);
+    }
 
-    auto* curDev = deviceManager_.getCurrentAudioDevice();
+    auto* curDev = openAudioDevice ? deviceManager_.getCurrentAudioDevice() : nullptr;
     const double initialSr = (curDev && curDev->getCurrentSampleRate() > 1.0) ? curDev->getCurrentSampleRate() : 44100.0;
     currentSampleRate_.store(initialSr, std::memory_order_relaxed);
     int chCount = curDev ? curDev->getActiveOutputChannels().countNumberOfSetBits() : 2;
@@ -40,6 +42,8 @@ AudioEngine::AudioEngine() {
     activePeakChannels_.store(std::min(chCount, kMaxMeterChannels), std::memory_order_relaxed);
     for (auto& p : outputPeaksAtomic_) p.store(0.0f, std::memory_order_relaxed);
     metronome_.prepare(initialSr);
+    renderScratchBuffer_.setSize(chCount, 2048);
+    crossfadeScratchBuffer_.setSize(chCount, 2048);
     pitchInScratch_.setSize(2, 8192);
     pitchOutScratch_.setSize(2, 4096);
     pitchPrimeInScratch_.setSize(2, 32768);
@@ -206,11 +210,13 @@ std::string matchCountInWordFromFilename(const std::string& fileStem) {
     static const std::pair<const char*, const char*> wordMap[] = {
         { "1", "one" }, { "2", "two" }, { "3", "three" }, { "4", "four" },
         { "5", "five" }, { "6", "six" }, { "7", "seven" }, { "8", "eight" },
+        { "9", "nine" }, { "10", "ten" }, { "11", "eleven" }, { "12", "twelve" },
         { "one", "one" }, { "two", "two" }, { "three", "three" }, { "four", "four" },
-        { "five", "five" }, { "six", "six" }, { "seven", "seven" }, { "eight", "eight" }
+        { "five", "five" }, { "six", "six" }, { "seven", "seven" }, { "eight", "eight" },
+        { "nine", "nine" }, { "ten", "ten" }, { "eleven", "eleven" }, { "twelve", "twelve" }
     };
 
-    // Tokenize on non-alphanumeric delimiters so "count-1", "guidecue-count-en-female-3", etc. match cleanly
+    // Tokenize on non-alphanumeric delimiters so "count-1", "guidecue-count-en-female-12", etc. match cleanly
     std::vector<std::string> tokens;
     std::string current;
     for (unsigned char ch : lower) {
@@ -229,10 +235,15 @@ std::string matchCountInWordFromFilename(const std::string& fileStem) {
         }
     }
 
-    // Also handle compact forms like "count1".."count8"
+    // Also handle compact forms like "count1".."count12"
     for (const auto& tok : tokens) {
-        if (tok.rfind("count", 0) == 0 && tok.size() == 6 && tok[5] >= '1' && tok[5] <= '8') {
-            return wordMap[tok[5] - '1'].second;
+        if (tok.rfind("count", 0) == 0 && tok.size() > 5) {
+            std::string numPart = tok.substr(5);
+            for (int i = 0; i < 12; ++i) {
+                if (numPart == wordMap[i].first) {
+                    return wordMap[i].second;
+                }
+            }
         }
     }
 
@@ -310,6 +321,16 @@ std::vector<std::string> AudioEngine::getAvailableVoicePacks() const {
         result.push_back("female");
     }
     return result;
+}
+
+std::string AudioEngine::getActiveClickPack() const {
+    std::lock_guard<std::mutex> gLock(guideAssetsMutex_);
+    return activeClickPack_;
+}
+
+std::string AudioEngine::getActiveVoicePack() const {
+    std::lock_guard<std::mutex> gLock(guideAssetsMutex_);
+    return activeVoicePack_;
 }
 
 bool AudioEngine::selectClickPack(const std::string& packName) {
@@ -544,6 +565,16 @@ std::vector<AudioDeviceInfo> AudioEngine::getAvailableOutputDevices() {
 }
 
 bool AudioEngine::selectOutputDevice(const std::string& deviceName, int preferredChannels) {
+    if (auto* curDev = deviceManager_.getCurrentAudioDevice();
+        curDev != nullptr && curDev->getName().toStdString() == deviceName) {
+        int activeCh = curDev->getActiveOutputChannels().countNumberOfSetBits();
+        if (activeCh <= 0) {
+            activeCh = curDev->getOutputChannelNames().size();
+        }
+        currentOutputChannels_.store(std::max(1, activeCh), std::memory_order_relaxed);
+        return true;
+    }
+
     juce::AudioDeviceManager::AudioDeviceSetup setup;
     deviceManager_.getAudioDeviceSetup(setup);
     setup.outputDeviceName = deviceName;
@@ -2436,11 +2467,13 @@ void AudioEngine::audioDeviceAboutToStart(juce::AudioIODevice* device) {
     }
     const bool sampleRateChanged = std::abs(newSampleRate - prevSampleRate) > 1.0;
 
-    metronome_.prepare(currentSampleRate_.load(std::memory_order_relaxed));
     renderScratchBuffer_.setSize(chCount, 2048);
     crossfadeScratchBuffer_.setSize(chCount, 2048);
     {
         std::lock_guard<std::mutex> aLock(audioMutex_);
+        if (sampleRateChanged || !isPlaying_.load()) {
+            metronome_.prepare(currentSampleRate_.load(std::memory_order_relaxed));
+        }
         stretchBuses_.clear(); // Recreate stretchers cleanly for the new sample rate / channel count
         preparePitchShiftersLocked();
         updateTimelineMetricsLocked();

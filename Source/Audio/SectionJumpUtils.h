@@ -307,9 +307,9 @@ struct ClickLoopController {
     void onRestartExecuted() {
         restartQueued = false;
         restartBoundaryBar = -1;
-        loopEnabled = restoreLoopAfterRestart;
+        loopEnabled = true; // Always reinstate looping after restarting from the beginning
         restoreLoopAfterRestart = true;
-        stopBar = loopEnabled ? -1 : 3;
+        stopBar = -1;
     }
 };
 

@@ -213,7 +213,10 @@ void Metronome::clearQueuedAnnouncementOverride() {
 }
 
 std::string Metronome::getScheduledGuideCueForBeat(int bar, int beatInBar) const {
-    static const char* countWords[8] = { "one", "two", "three", "four", "five", "six", "seven", "eight" };
+    static const char* countWords[12] = {
+        "one", "two", "three", "four", "five", "six",
+        "seven", "eight", "nine", "ten", "eleven", "twelve"
+    };
 
     if (useSectionCountIn_ && overrideAnnouncementBar_ >= 0 && bar == overrideAnnouncementBar_) {
         if (overrideAnnouncementKey_.empty()) {
@@ -223,7 +226,7 @@ std::string Metronome::getScheduledGuideCueForBeat(int bar, int beatInBar) const
         if (beatInBar == 0) {
             return "section:" + overrideAnnouncementKey_;
         }
-        if (beatInBar >= 1 && beatInBar < 8) {
+        if (beatInBar >= 1 && beatInBar < 12) {
             return countWords[beatInBar];
         }
         return "";
@@ -235,7 +238,7 @@ std::string Metronome::getScheduledGuideCueForBeat(int bar, int beatInBar) const
                 if (beatInBar == 0) {
                     return "section:" + ann.normalizedKey;
                 }
-                if (beatInBar >= 1 && beatInBar < 8) {
+                if (beatInBar >= 1 && beatInBar < 12) {
                     return countWords[beatInBar];
                 }
                 return "";
@@ -291,8 +294,35 @@ std::string Metronome::getCountInVoiceWordForBeat(int bar, int beatInBar) const 
             return "";
         }
 
-        const char* words[8] = { "one", "two", "three", "four", "five", "six", "seven", "eight" };
-        return (curBeatInBar >= 0 && curBeatInBar < 8) ? words[curBeatInBar] : "";
+        if (isCompound_ && pulseCountPerBar_ == 12) {
+            if (w.lengthBars == 1) {
+                const char* oneBar[12] = {
+                    "one", "two", "three", "four", "five", "six",
+                    "seven", "eight", "nine", "ten", "eleven", "twelve"
+                };
+                return (curBeatInBar >= 0 && curBeatInBar < 12) ? oneBar[curBeatInBar] : "";
+            }
+            // For 12/8 2-bar (or final 2 bars of longer) count sections:
+            // Bar 1: one, -, -, two, -, -, three, -, -, four, -, -
+            // Bar 2: one, two, three, four, five, six, seven, eight, nine, ten, eleven, twelve
+            int offsetFromEnd = w.lengthBars - 2;
+            if (localBar >= offsetFromEnd) {
+                int twoBarIdx = (localBar - offsetFromEnd) * 12 + curBeatInBar;
+                const char* pattern[24] = {
+                    "one", "", "", "two", "", "", "three", "", "", "four", "", "",
+                    "one", "two", "three", "four", "five", "six",
+                    "seven", "eight", "nine", "ten", "eleven", "twelve"
+                };
+                return (twoBarIdx >= 0 && twoBarIdx < 24) ? pattern[twoBarIdx] : "";
+            }
+            return "";
+        }
+
+        const char* words[12] = {
+            "one", "two", "three", "four", "five", "six",
+            "seven", "eight", "nine", "ten", "eleven", "twelve"
+        };
+        return (curBeatInBar >= 0 && curBeatInBar < 12) ? words[curBeatInBar] : "";
     };
 
     if (useSectionCountIn_ && !sectionCountWindows_.empty()) {

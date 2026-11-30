@@ -414,7 +414,7 @@ SettingsView::~SettingsView() {
 }
 
 void SettingsView::populateDevices() {
-    deviceBox_.clear();
+    deviceBox_.clear(juce::dontSendNotification);
     auto devices = audioEngine_.getAvailableOutputDevices();
     int selId = 1;
     for (size_t i = 0; i < devices.size(); ++i) {
@@ -543,7 +543,10 @@ void SettingsView::refreshSettings() {
     }
     if (!clickPacks.empty()) {
         clickSoundBox_.setSelectedId(selectedClickId, juce::dontSendNotification);
-        audioEngine_.selectClickPack(clickPacks[static_cast<size_t>(selectedClickId - 1)]);
+        const auto& targetClick = clickPacks[static_cast<size_t>(selectedClickId - 1)];
+        if (audioEngine_.getActiveClickPack() != targetClick) {
+            audioEngine_.selectClickPack(targetClick);
+        }
     }
 
     // Populate Guide Voice packs from assets/guide/<directory> (supports WAV, MP3, M4A)
@@ -559,7 +562,10 @@ void SettingsView::refreshSettings() {
     }
     if (!voicePacks.empty()) {
         voiceBox_.setSelectedId(selectedVoiceId, juce::dontSendNotification);
-        audioEngine_.selectVoicePack(voicePacks[static_cast<size_t>(selectedVoiceId - 1)]);
+        const auto& targetVoice = voicePacks[static_cast<size_t>(selectedVoiceId - 1)];
+        if (audioEngine_.getActiveVoicePack() != targetVoice) {
+            audioEngine_.selectVoicePack(targetVoice);
+        }
     }
 
     const std::string announceVal = db_.getAppSetting("audio.announce_song_name", "1");

@@ -127,11 +127,26 @@ void testMetronomeCalculations() {
         requireMet(met.getScheduledGuideCueForBeat(6, b) == expected68Bar1[b], "6/8 1-bar count beats 2..6 mismatch");
     }
 
-    std::cout << "[Test] Metronome 12/8 Compound Timing..." << std::endl;
+    std::cout << "[Test] Metronome 12/8 Compound Timing, Accent & Count-In..." << std::endl;
     met.setUseSectionCountIn(false);
     met.setClickSubdivisions(false, false);
     met.setTimeSignature("12/8");
     requireMet(met.getBeatsPerBar() == 12, "12/8 beatsPerBar should be 12");
+
+    // 12/8 2-bar count-in pattern: 1,-,-,2,-,-,3,-,-,4,-,-,1,2,3,4,5,6,7,8,9,10,11,12
+    const char* expected128Bar0[12] = {
+        "one", "", "", "two", "", "", "three", "", "", "four", "", ""
+    };
+    const char* expected128Bar1[12] = {
+        "one", "two", "three", "four", "five", "six",
+        "seven", "eight", "nine", "ten", "eleven", "twelve"
+    };
+    for (int b = 0; b < 12; ++b) {
+        requireMet(met.getScheduledGuideCueForBeat(0, b) == expected128Bar0[b], "12/8 bar 0 count-in mismatch");
+        requireMet(met.getScheduledGuideCueForBeat(1, b) == expected128Bar1[b], "12/8 bar 1 count-in mismatch");
+        requireMet(met.getScheduledGuideCueForBeat(2, b).empty(), "12/8 bar 2 should have no count-in");
+    }
+
     met.reset();
     const int bar128 = pulse68 * 12;
     juce::AudioBuffer<float> buf128(2, bar128);
@@ -140,7 +155,7 @@ void testMetronomeCalculations() {
     for (int b = 0; b < 12; ++b) {
         const float expected = (b % 3 == 0) ? 0.90f : 0.40f;
         requireMet(std::abs(buf128.getSample(0, b * pulse68) - expected) < 1e-5f,
-                   "12/8 should accent every 3 pulses");
+                   "12/8 should accent every 3 pulses (beats 1, 4, 7, 10)");
     }
 
     std::cout << "[Test] Metronome Section Count-In Alignment..." << std::endl;
@@ -271,16 +286,20 @@ void testMetronomeCalculations() {
     }
 
     // Beat 1 (start of bar): accent (0.90), e = 16th (0.15), & = 8th (0.40), a = 16th (0.15)
+    // Note: TempoMap::pulseToFrame uses std::llround (22050 * 0.25 = 5512.5 -> 5513)
+    const int subE = static_cast<int>(std::llround(static_cast<double>(beatFrames) * 0.25));
+    const int subAnd = static_cast<int>(std::llround(static_cast<double>(beatFrames) * 0.50));
+    const int subA = static_cast<int>(std::llround(static_cast<double>(beatFrames) * 0.75));
     assert(std::abs(subBuf.getSample(0, 0) - 0.90f) < 1e-5f);
-    assert(std::abs(subBuf.getSample(0, beatFrames / 4) - 0.15f) < 1e-5f);
-    assert(std::abs(subBuf.getSample(0, beatFrames / 2) - 0.40f) < 1e-5f);
-    assert(std::abs(subBuf.getSample(0, (beatFrames * 3) / 4) - 0.15f) < 1e-5f);
+    assert(std::abs(subBuf.getSample(0, subE) - 0.15f) < 1e-5f);
+    assert(std::abs(subBuf.getSample(0, subAnd) - 0.40f) < 1e-5f);
+    assert(std::abs(subBuf.getSample(0, subA) - 0.15f) < 1e-5f);
 
     // Beat 2: quarter (0.40), e = 16th (0.15), & = 8th (0.40), a = 16th (0.15)
     assert(std::abs(subBuf.getSample(0, beatFrames) - 0.40f) < 1e-5f);
-    assert(std::abs(subBuf.getSample(0, beatFrames + beatFrames / 4) - 0.15f) < 1e-5f);
-    assert(std::abs(subBuf.getSample(0, beatFrames + beatFrames / 2) - 0.40f) < 1e-5f);
-    assert(std::abs(subBuf.getSample(0, beatFrames + (beatFrames * 3) / 4) - 0.15f) < 1e-5f);
+    assert(std::abs(subBuf.getSample(0, beatFrames + subE) - 0.15f) < 1e-5f);
+    assert(std::abs(subBuf.getSample(0, beatFrames + subAnd) - 0.40f) < 1e-5f);
+    assert(std::abs(subBuf.getSample(0, beatFrames + subA) - 0.15f) < 1e-5f);
 
     // Eighths OFF, Sixteenths ON -> steady 16ths on e, &, a (no gap on &)
     met.reset();
@@ -291,9 +310,9 @@ void testMetronomeCalculations() {
         met.renderBlock(subBuf, pos, n);
     }
     assert(std::abs(subBuf.getSample(0, 0) - 0.90f) < 1e-5f);
-    assert(std::abs(subBuf.getSample(0, beatFrames / 4) - 0.15f) < 1e-5f);
-    assert(std::abs(subBuf.getSample(0, beatFrames / 2) - 0.15f) < 1e-5f);
-    assert(std::abs(subBuf.getSample(0, (beatFrames * 3) / 4) - 0.15f) < 1e-5f);
+    assert(std::abs(subBuf.getSample(0, subE) - 0.15f) < 1e-5f);
+    assert(std::abs(subBuf.getSample(0, subAnd) - 0.15f) < 1e-5f);
+    assert(std::abs(subBuf.getSample(0, subA) - 0.15f) < 1e-5f);
 }
 
 void testStereoRoutingLogic() {
@@ -823,21 +842,30 @@ void testQueuedSectionSkipLogic() {
 
     // Pre-play start section selection (stopped mode):
     // With leading Count: [0: Count, 1: Intro, 2: Verse 1, 3: Chorus 1, 4: Bridge, 5: Chorus 2]
-    assert(tracks::getDefaultStartSectionIndex(spans) == 1);
-    assert(!tracks::canStepStartSection(spans, -1, -1));
-    assert(tracks::canStepStartSection(spans, -1, 1));
-    int startSel = tracks::computeNextStartSection(spans, -1, 1);
+    std::vector<tracks::SongSection> leadSecs = {
+        { std::nullopt, "Count", 2, 0 },
+        { std::nullopt, "Intro", 4, 1 },
+        { std::nullopt, "Verse 1", 8, 2 },
+        { std::nullopt, "Chorus 1", 8, 3 },
+        { std::nullopt, "Bridge", 8, 4 },
+        { std::nullopt, "Chorus 2", 8, 5 }
+    };
+    auto leadSpans = tracks::buildSectionSpans(leadSecs, true);
+    assert(tracks::getDefaultStartSectionIndex(leadSpans) == 1);
+    assert(!tracks::canStepStartSection(leadSpans, -1, -1));
+    assert(tracks::canStepStartSection(leadSpans, -1, 1));
+    int startSel = tracks::computeNextStartSection(leadSpans, -1, 1);
     assert(startSel == 2); // Verse 1
-    startSel = tracks::computeNextStartSection(spans, startSel, 1);
+    startSel = tracks::computeNextStartSection(leadSpans, startSel, 1);
     assert(startSel == 3); // Chorus 1
-    startSel = tracks::computeNextStartSection(spans, startSel, 1);
+    startSel = tracks::computeNextStartSection(leadSpans, startSel, 1);
     assert(startSel == 4); // Bridge
-    startSel = tracks::computeNextStartSection(spans, startSel, 1);
+    startSel = tracks::computeNextStartSection(leadSpans, startSel, 1);
     assert(startSel == 5); // Chorus 2 (last)
-    assert(!tracks::canStepStartSection(spans, startSel, 1));
-    assert(tracks::canStepStartSection(spans, startSel, -1));
+    assert(!tracks::canStepStartSection(leadSpans, startSel, 1));
+    assert(tracks::canStepStartSection(leadSpans, startSel, -1));
     // Step back down to default (-1 = start from beginning)
-    startSel = tracks::computeNextStartSection(spans, 2, -1);
+    startSel = tracks::computeNextStartSection(leadSpans, 2, -1);
     assert(startSel == -1);
 
     // Without leading Count: [0: Intro, 1: Verse 1, 2: Outro]
@@ -1479,13 +1507,13 @@ void testClickLoopBackToStart() {
     ctrl.setLoopEnabled(true, true, 6);
     require(!ctrl.restartQueued && ctrl.loopEnabled && ctrl.stopBar == -1, "setLoopEnabled cancels restart");
 
-    // When loop was already OFF, restart executes and preserves loop OFF (stopBar = 3)
+    // When loop was already OFF, Back to Start restarts from count-in and REACTIVATES loop ON
     ctrl.setLoopEnabled(false, true, 4);
     require(!ctrl.loopEnabled && ctrl.stopBar == 5, "loop off schedules stop at bar 5");
     require(ctrl.toggleBackToStart(true, false, false, 4), "queues restart while loop off");
     require(ctrl.stopBar == -1 && ctrl.restartBoundaryBar == 5, "restart overrides stop");
     ctrl.onRestartExecuted();
-    require(!ctrl.restartQueued && !ctrl.loopEnabled && ctrl.stopBar == 3, "loop-off preserved after restart");
+    require(!ctrl.restartQueued && ctrl.loopEnabled && ctrl.stopBar == -1, "loop reactivated after restart");
 }
 
 int main() {

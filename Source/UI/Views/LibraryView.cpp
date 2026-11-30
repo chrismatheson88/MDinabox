@@ -403,6 +403,31 @@ void LibraryView::flushPendingAutoSave() {
     }
 }
 
+void LibraryView::setSearchQuery(const std::string& query) {
+    searchEditor_.setText(query, false);
+    const bool hasText = searchEditor_.getText().isNotEmpty();
+    if (searchClearButton_.isVisible() != hasText) {
+        searchClearButton_.setVisible(hasText);
+        resized();
+    }
+    applySongFilter(false);
+}
+
+void LibraryView::selectSong(int64_t songId) {
+    for (size_t i = 0; i < songs_.size(); ++i) {
+        if (songs_[i].id.has_value() && *songs_[i].id == songId) {
+            songListBox_.selectRow(static_cast<int>(i), false, true);
+            selectedRowsChanged(static_cast<int>(i));
+            return;
+        }
+    }
+}
+
+void LibraryView::applyTitleEdit(const std::string& newTitle) {
+    titleEditor_.setText(newTitle, false);
+    scheduleAutoSave();
+}
+
 void LibraryView::timerCallback() {
     stopTimer();
     if (hasPendingAutoSave_) {

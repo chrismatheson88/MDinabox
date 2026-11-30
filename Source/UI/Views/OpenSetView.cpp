@@ -737,6 +737,9 @@ void OpenSetView::refreshSetlists() {
         dateEditor_.setText("", false);
         timeEditor_.setText("", false);
         entryListBox_.updateContent();
+        if (onCurrentSetlistNameChanged) {
+            onCurrentSetlistNameChanged("");
+        }
         notifySongNavigationState();
     }
 }
@@ -763,14 +766,15 @@ void OpenSetView::loadSetlistToUI(const Setlist& setlist, bool preserveSelection
     if (!preserveSelection || selectedEntryIndex_ >= static_cast<int>(setlist.entries.size())) {
         selectedEntryIndex_ = -1;
     }
-    if (isVisible() && selectedEntryIndex_ < 0 && !setlist.entries.empty()) {
+    if (selectedEntryIndex_ < 0 && !setlist.entries.empty()) {
         selectedEntryIndex_ = 0;
     }
 
     entryListBox_.updateContent();
     if (selectedEntryIndex_ >= 0 && selectedEntryIndex_ < static_cast<int>(setlist.entries.size())) {
         entryListBox_.selectRow(selectedEntryIndex_, false, false);
-        if (isVisible()) {
+        const bool skipReloadWhilePlaying = preserveSelection && audioEngine_.isPlaying();
+        if (!skipReloadWhilePlaying) {
             const auto& entry = setlist.entries[static_cast<size_t>(selectedEntryIndex_)];
             if (entry.song.has_value() && onSongSelectedForPlayback) {
                 onSongSelectedForPlayback(buildEffectiveSongForEntry(entry));
@@ -780,6 +784,9 @@ void OpenSetView::loadSetlistToUI(const Setlist& setlist, bool preserveSelection
         entryListBox_.deselectAllRows();
     }
     entryListBox_.repaint();
+    if (onCurrentSetlistNameChanged) {
+        onCurrentSetlistNameChanged(getCurrentSetlistName());
+    }
     notifySongNavigationState();
 }
 
@@ -988,6 +995,10 @@ void OpenSetView::selectNextSong() {
     }
 }
 
+std::string OpenSetView::getCurrentSetlistName() const {
+    return currentSetlist_.has_value() ? currentSetlist_->name : "";
+}
+
 void OpenSetView::notifySongNavigationState() {
     audioEngine_.setTransitionConfig(getCurrentSongTransitionMode(), getCurrentSongCrossfadeBars(), canSelectNextSong());
     if (onSongNavigationStateChanged) {
@@ -1012,7 +1023,7 @@ std::pair<bool, std::string> OpenSetView::getSaveToLibraryState() const {
 
     const auto* arr = entry.getSelectedArrangement();
     if (arr != nullptr && !arr->tracks.empty()) {
-        return { false, "Live tempo/key shifts on audio track arrangements stay setlist-only so original stems remain in sync" };
+        return { false, "Audio track arrangements keep their recorded Library defaults (use Reset to defaults to revert Live edits)" };
     }
 
     return { true, arr != nullptr
@@ -1020,10 +1031,31 @@ std::pair<bool, std::string> OpenSetView::getSaveToLibraryState() const {
                        : "Save tempo, key, and time signature changes to this song in the Library" };
 }
 
+std::pair<bool, std::string> OpenSetView::getResetToDefaultsState() const {
+    if (!currentSetlist_ || selectedEntryIndex_ < 0 ||
+        selectedEntryIndex_ >= static_cast<int>(currentSetlist_->entries.size())) {
+        return { false, "No song selected" };
+    }
+
+    const auto& entry = currentSetlist_->entries[static_cast<size_t>(selectedEntryIndex_)];
+    const bool hasOverride = entry.overrideTempo.has_value() ||
+                             entry.overrideKey.has_value() ||
+                             entry.overrideTimeSignature.has_value();
+    if (!hasOverride) {
+        return { false, "Song is already at its Library defaults" };
+    }
+
+    return { true, "Reset live BPM, Key, and Time Signature edits back to Library defaults" };
+}
+
 void OpenSetView::notifySaveLibraryState() {
     if (onSaveLibraryStateChanged) {
         auto [canSave, tip] = getSaveToLibraryState();
         onSaveLibraryStateChanged(canSave, tip);
+    }
+    if (onResetToDefaultsStateChanged) {
+        auto [canReset, tip] = getResetToDefaultsState();
+        onResetToDefaultsStateChanged(canReset, tip);
     }
 }
 
@@ -1164,6 +1196,33 @@ bool OpenSetView::saveCurrentSongChangesToLibrary() {
     saveCurrentSetlist();
     entryListBox_.repaint();
     notifySaveLibraryState();
+    return true;
+}
+
+bool OpenSetView::resetCurrentSongToDefaults() {
+    if (!currentSetlist_ || selectedEntryIndex_ < 0 ||
+        selectedEntryIndex_ >= static_cast<int>(currentSetlist_->entries.size())) {
+        return false;
+    }
+
+    auto& entry = currentSetlist_->entries[static_cast<size_t>(selectedEntryIndex_)];
+    const bool hasOverride = entry.overrideTempo.has_value() ||
+                             entry.overrideKey.has_value() ||
+                             entry.overrideTimeSignature.has_value();
+    if (!hasOverride) {
+        return false;
+    }
+
+    entry.overrideTempo = std::nullopt;
+    entry.overrideKey = std::nullopt;
+    entry.overrideTimeSignature = std::nullopt;
+    saveCurrentSetlist();
+    entryListBox_.repaintRow(selectedEntryIndex_);
+    notifySaveLibraryState();
+
+    if (entry.song.has_value() && onSongResetToDefaults) {
+        onSongResetToDefaults(buildEffectiveSongForEntry(entry));
+    }
     return true;
 }
 

@@ -42,7 +42,7 @@ public:
         CrossfadeNext = 3
     };
 
-    AudioEngine();
+    explicit AudioEngine(bool openAudioDevice = true);
     ~AudioEngine() override;
 
     // Device Management
@@ -95,6 +95,8 @@ public:
     // Click & guide asset packs (supports WAV, MP3, M4A)
     std::vector<std::string> getAvailableClickPacks() const;
     std::vector<std::string> getAvailableVoicePacks() const;
+    std::string getActiveClickPack() const;
+    std::string getActiveVoicePack() const;
     bool selectClickPack(const std::string& packName);
     bool selectVoicePack(const std::string& packName);
 
@@ -386,7 +388,7 @@ private:
     std::map<std::string, std::string> sectionCueFilePaths_;
     std::map<std::string, juce::AudioBuffer<float>> sectionCueCache_;
     std::vector<SongSection> activeSections_;
-    std::mutex guideAssetsMutex_;
+    mutable std::mutex guideAssetsMutex_;
     void loaderLoop();
     void streamerLoop();
     void syncActiveStreamsLocked(bool notifyNow);

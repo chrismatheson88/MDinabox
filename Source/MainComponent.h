@@ -16,20 +16,29 @@ namespace tracks {
 class MainComponent : public juce::Component,
                       private juce::KeyListener {
 public:
-    MainComponent();
+    enum class ActiveView {
+        Library,
+        OpenSet,
+        Settings
+    };
+
+    explicit MainComponent(const std::string& dbPathOverride = "", bool headless = false);
     ~MainComponent() override;
+
+    void switchView(ActiveView view);
+    ActiveView getActiveView() const { return activeView_; }
+    AudioEngine* getAudioEngine() { return audioEngine_.get(); }
+    DatabaseService* getDatabase() { return db_.get(); }
+    OpenSetView* getOpenSetView() { return openSetView_.get(); }
+    LibraryView* getLibraryView() { return libraryView_.get(); }
+    int getAnnouncementCount() const { return songAnnouncementCount_; }
+    bool dispatchKeyPress(const juce::KeyPress& key) { return keyPressed(key, this); }
 
     void resized() override;
     void paint(juce::Graphics& g) override;
 
 private:
     class NavTabButton;
-
-    enum class ActiveView {
-        Library,
-        OpenSet,
-        Settings
-    };
 
     AppTheme theme_;
     std::unique_ptr<DatabaseService> db_;
@@ -57,8 +66,8 @@ private:
     bool announceSongName_ = true;
     bool suppressSongAnnouncement_ = true;
     std::string lastAnnouncedSongKey_;
+    int songAnnouncementCount_ = 0;
 
-    void switchView(ActiveView view);
     void updateNavButtonStyles();
     void playSong(const Song& song);
     void executeControlAction(ControlAction action);

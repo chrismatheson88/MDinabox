@@ -19,8 +19,8 @@ std::string keyBindingSettingKey(ControlAction action) {
 
 } // namespace
 
-ControlSurfaceService::ControlSurfaceService(DatabaseService& db)
-    : db_(db) {
+ControlSurfaceService::ControlSurfaceService(DatabaseService& db, bool openMidiDevices)
+    : db_(db), openMidiDevices_(openMidiDevices) {
     lastTriggerMs_.fill(0);
     reloadFromDatabase();
 }
@@ -202,8 +202,8 @@ void ControlSurfaceService::closeAllInputsLocked() {
 void ControlSurfaceService::openConfiguredInputsLocked() {
     closeAllInputsLocked();
 
-    if (selectedInputId_.empty()) {
-        return; // MIDI input explicitly disabled
+    if (!openMidiDevices_ || selectedInputId_.empty()) {
+        return; // MIDI input explicitly disabled or headless test mode
     }
 
     auto devices = juce::MidiInput::getAvailableDevices();
@@ -294,6 +294,10 @@ void ControlSurfaceService::cancelMidiLearn() {
 std::optional<ControlAction> ControlSurfaceService::getLearningAction() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return learningAction_;
+}
+
+void ControlSurfaceService::processIncomingMidiMessage(const juce::MidiMessage& message) {
+    handleIncomingMidiMessage(nullptr, message);
 }
 
 void ControlSurfaceService::handleIncomingMidiMessage(juce::MidiInput*, const juce::MidiMessage& message) {

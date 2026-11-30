@@ -23,7 +23,7 @@ class ControlSurfaceService : private juce::MidiInputCallback {
 public:
     static constexpr const char* kAllMidiInputsId = "__ALL__";
 
-    explicit ControlSurfaceService(DatabaseService& db);
+    explicit ControlSurfaceService(DatabaseService& db, bool openMidiDevices = true);
     ~ControlSurfaceService() override;
 
     // Callbacks (always delivered on the JUCE Message Thread)
@@ -62,9 +62,11 @@ public:
     std::optional<ControlAction> getLearningAction() const;
 
     void reloadFromDatabase();
+    void processIncomingMidiMessage(const juce::MidiMessage& message);
 
 private:
     DatabaseService& db_;
+    bool openMidiDevices_ = true;
     mutable std::mutex mutex_;
     std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
 

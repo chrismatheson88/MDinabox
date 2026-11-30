@@ -138,6 +138,9 @@ add_executable(DatabaseTests
     Source/Database/DatabaseService.cpp
 )
 target_link_libraries(DatabaseTests PRIVATE SQLite3::SQLite3)
+if(NOT MSVC)
+    target_compile_options(DatabaseTests PRIVATE -UNDEBUG)
+endif()
 
 add_executable(AudioEngineTests
     Source/Tests/AudioEngineTests.cpp
@@ -157,6 +160,7 @@ if(NOT MSVC)
         Source/Audio/Metronome.cpp
         PROPERTIES COMPILE_OPTIONS "-O3"
     )
+    target_compile_options(AudioEngineTests PRIVATE -UNDEBUG)
 endif()
 
 target_link_libraries(AudioEngineTests
@@ -168,5 +172,52 @@ target_link_libraries(AudioEngineTests
         juce::juce_gui_basics
         juce::juce_audio_basics
         juce::juce_audio_formats
+)
+
+add_executable(AppIntegrationTests
+    Source/Tests/AppIntegrationTests.cpp
+    Source/MainComponent.cpp
+    Source/Common/AppTheme.cpp
+    Source/Database/DatabaseService.cpp
+    Source/Audio/AudioEngine.cpp
+    Source/Audio/Metronome.cpp
+    Source/Audio/StreamingAudioTrack.cpp
+    Source/Services/AudioAttachmentService.cpp
+    Source/Services/LibraryBackupService.cpp
+    Source/Services/ControlSurfaceService.cpp
+    Source/UI/Widgets/BeatPlayheadComponent.cpp
+    Source/UI/Widgets/OutputMeterComponent.cpp
+    Source/UI/Widgets/TransportComponent.cpp
+    Source/UI/Widgets/CalendarPopupComponent.cpp
+    Source/UI/Widgets/TimePopupComponent.cpp
+    Source/UI/Views/LibraryView.cpp
+    Source/UI/Views/OpenSetView.cpp
+    Source/UI/Views/SettingsView.cpp
+)
+target_include_directories(AppIntegrationTests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/signalsmith-stretch"
+)
+target_compile_definitions(AppIntegrationTests PRIVATE
+    JUCE_MODAL_LOOPS_PERMITTED=1
+)
+if(NOT MSVC)
+    target_compile_options(AppIntegrationTests PRIVATE -UNDEBUG)
+endif()
+target_link_libraries(AppIntegrationTests
+    PRIVATE
+        AudioBinaryData
+        SQLite3::SQLite3
+        juce::juce_core
+        juce::juce_data_structures
+        juce::juce_events
+        juce::juce_graphics
+        juce::juce_gui_basics
+        juce::juce_gui_extra
+        juce::juce_audio_basics
+        juce::juce_audio_devices
+        juce::juce_audio_formats
+        juce::juce_audio_processors
+        juce::juce_audio_utils
 )
 

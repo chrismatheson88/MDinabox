@@ -18,6 +18,9 @@ public:
     void reloadAfterImport();
     void flushPendingAutoSave();
     void selectSong(int64_t songId);
+    void setSearchQuery(const std::string& query);
+    std::optional<int64_t> getSelectedSongId() const { return currentSong_.has_value() ? currentSong_->id : std::nullopt; }
+    void applyTitleEdit(const std::string& newTitle);
 
     std::function<void(const Song&)> onSongLoadedForPlayback;
 

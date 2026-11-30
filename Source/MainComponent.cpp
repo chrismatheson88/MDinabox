@@ -124,26 +124,29 @@ private:
     bool active_ = false;
 };
 
-MainComponent::MainComponent() {
+MainComponent::MainComponent(const std::string& dbPathOverride, bool headless) {
     juce::LookAndFeel::setDefaultLookAndFeel(&theme_);
     setOpaque(true);
     setWantsKeyboardFocus(true);
     addKeyListener(this);
 
-    // Database path: locate tracks_library.sqlite3 in project root
-    auto dbPath = (AudioAttachmentService::getProjectRoot() / "tracks_library.sqlite3").string();
+    // Database path: locate tracks_library.sqlite3 in project root (or override in tests)
+    auto dbPath = dbPathOverride.empty()
+                      ? (AudioAttachmentService::getProjectRoot() / "tracks_library.sqlite3").string()
+                      : dbPathOverride;
     db_ = std::make_unique<DatabaseService>(dbPath);
+    db_->ensureSchema();
 
     // Audio Engine
-    audioEngine_ = std::make_unique<AudioEngine>();
+    audioEngine_ = std::make_unique<AudioEngine>(!headless);
     audioEngine_->onSongTransitionTriggered = [this](AudioEngine::TransitionTrigger trigger) {
-        if (activeView_ == ActiveView::OpenSet && openSetView_) {
+        if (openSetView_) {
             openSetView_->executeSongTransition(trigger);
         }
     };
 
     // Keyboard & MIDI Controller Service
-    controlSurface_ = std::make_unique<ControlSurfaceService>(*db_);
+    controlSurface_ = std::make_unique<ControlSurfaceService>(*db_, !headless);
     controlSurface_->onActionTriggered = [this](ControlAction action) {
         executeControlAction(action);
     };
@@ -194,6 +197,60 @@ MainComponent::MainComponent() {
         if (transport_) {
             transport_->setSaveToLibraryState(canSave, tip);
         }
+    };
+    openSetView_->onResetToDefaultsStateChanged = [this](bool canReset, const std::string& tip) {
+        if (transport_) {
+            transport_->setResetToDefaultsState(canReset, tip);
+        }
+    };
+    openSetView_->onCurrentSetlistNameChanged = [this](const std::string& name) {
+        if (transport_) {
+            transport_->setCurrentSetName(name);
+        }
+    };
+    openSetView_->onSongResetToDefaults = [this](const Song& song) {
+        const bool prevSuppress = suppressSongAnnouncement_;
+        suppressSongAnnouncement_ = true;
+        if (audioEngine_->isPlaying()) {
+            // Apply reset seamlessly during active playback without restarting or stopping the song
+            audioEngine_->setTempo(song.tempo);
+            audioEngine_->setTimeSignature(song.timeSignature);
+            audioEngine_->setPitchSemitones(0);
+            if (transport_) {
+                transport_->setSongInfo(song.title, song.artist, song.tempo, song.key, song.timeSignature);
+                int clickOnlyTempo = song.tempo;
+                std::string clickOnlyKey = song.key;
+                std::string clickOnlySig = song.timeSignature;
+                bool clickOnly8 = song.clickEighths;
+                bool clickOnly16 = song.clickSixteenths;
+                float clickOnly8Gain = song.clickEighthsGain;
+                float clickOnly16Gain = song.clickSixteenthsGain;
+                if (openSetView_) {
+                    if (auto base = openSetView_->getClickOnlyBaselineForCurrentSong(); base.has_value()) {
+                        clickOnlyTempo = base->tempo;
+                        clickOnlyKey = base->key;
+                        clickOnlySig = base->timeSignature;
+                        clickOnly8 = base->clickEighths;
+                        clickOnly16 = base->clickSixteenths;
+                        clickOnly8Gain = base->clickEighthsGain;
+                        clickOnly16Gain = base->clickSixteenthsGain;
+                    }
+                }
+                transport_->syncArrangements(song.arrangements,
+                                             song.activeArrangementId,
+                                             song.justClickMode,
+                                             clickOnlyTempo,
+                                             clickOnlyKey,
+                                             clickOnlySig,
+                                             clickOnly8,
+                                             clickOnly16,
+                                             clickOnly8Gain,
+                                             clickOnly16Gain);
+            }
+        } else {
+            playSong(song);
+        }
+        suppressSongAnnouncement_ = prevSuppress;
     };
     addChildComponent(openSetView_.get());
 
@@ -250,14 +307,19 @@ MainComponent::MainComponent() {
         if (openSetView_) openSetView_->selectNextSong();
     };
     transport_->onSaveChangesToLibraryClicked = [this]() {
-        if (activeView_ == ActiveView::OpenSet && openSetView_) {
+        if (openSetView_) {
             if (openSetView_->saveCurrentSongChangesToLibrary() && libraryView_) {
                 libraryView_->refreshSongList();
             }
         }
     };
+    transport_->onResetToDefaultsClicked = [this]() {
+        if (openSetView_) {
+            openSetView_->resetCurrentSongToDefaults();
+        }
+    };
     transport_->onTransitionChanged = [this](SongTransitionMode mode, int crossfadeBars) {
-        if (activeView_ == ActiveView::OpenSet && openSetView_) {
+        if (openSetView_) {
             openSetView_->setCurrentSongTransition(mode, crossfadeBars);
         }
     };
@@ -295,30 +357,25 @@ MainComponent::MainComponent() {
         }
     };
     transport_->onArrangementChanged = [this](std::optional<int64_t> arrangementId) {
-        if (activeView_ == ActiveView::OpenSet && openSetView_) {
+        if (openSetView_) {
             openSetView_->selectArrangementForCurrentSong(arrangementId);
         }
     };
-    transport_->onSongParamsChanged = [this](std::optional<int64_t> songId, int tempo, const std::string& key, const std::string& timeSignature) {
+    transport_->onSongParamsChanged = [this](std::optional<int64_t>, int tempo, const std::string& key, const std::string& timeSignature) {
         audioEngine_->setTempo(tempo);
         audioEngine_->setTimeSignature(timeSignature);
-        if (activeView_ == ActiveView::OpenSet && openSetView_) {
+        if (openSetView_) {
             openSetView_->applySongParameters(tempo, key, timeSignature);
-        } else if (songId.has_value()) {
-            if (auto loaded = db_->loadSong(*songId); loaded.has_value()) {
-                loaded->tempo = tempo;
-                loaded->key = key;
-                loaded->timeSignature = timeSignature;
-                db_->saveSong(*loaded);
-                if (activeView_ == ActiveView::Library && libraryView_) {
-                    libraryView_->refreshSongList();
-                }
-            }
         }
     };
     transport_->syncClickAndGuideChannels(audioEngine_->getClickChannel(), audioEngine_->getGuideChannel());
     addAndMakeVisible(transport_.get());
 
+    // Preload the active Live Set into the docked "Current Live Set" transport bar silently on startup
+    if (openSetView_) {
+        openSetView_->refreshSetlists();
+        transport_->setCurrentSetName(openSetView_->getCurrentSetlistName());
+    }
     switchView(ActiveView::Library);
     suppressSongAnnouncement_ = false;
     setSize(1080, 720);
@@ -328,6 +385,7 @@ void MainComponent::playSong(const Song& song) {
     audioEngine_->loadSong(song);
     const std::string songKey = song.id.has_value() ? std::to_string(*song.id) : song.title;
     if (!suppressSongAnnouncement_ && announceSongName_ && !song.title.empty() && songKey != lastAnnouncedSongKey_) {
+        ++songAnnouncementCount_;
         audioEngine_->speakGuideText(song.title);
     }
     lastAnnouncedSongKey_ = songKey;
@@ -342,7 +400,7 @@ void MainComponent::playSong(const Song& song) {
     bool clickOnly16 = song.clickSixteenths;
     float clickOnly8Gain = song.clickEighthsGain;
     float clickOnly16Gain = song.clickSixteenthsGain;
-    if (activeView_ == ActiveView::OpenSet && openSetView_) {
+    if (openSetView_) {
         if (auto base = openSetView_->getClickOnlyBaselineForCurrentSong(); base.has_value()) {
             clickOnlyTempo = base->tempo;
             clickOnlyKey = base->key;
@@ -364,11 +422,12 @@ void MainComponent::playSong(const Song& song) {
                                  clickOnly8Gain,
                                  clickOnly16Gain);
 
-    if (activeView_ == ActiveView::OpenSet && openSetView_) {
+    if (openSetView_) {
         const auto mode = openSetView_->getCurrentSongTransitionMode();
         const int xfBars = openSetView_->getCurrentSongCrossfadeBars();
         transport_->setTransitionConfig(mode, xfBars);
         audioEngine_->setTransitionConfig(mode, xfBars, openSetView_->canSelectNextSong());
+        transport_->setCurrentSetName(openSetView_->getCurrentSetlistName());
     } else {
         transport_->setTransitionConfig(SongTransitionMode::StayInCurrentSong, 1);
         audioEngine_->setTransitionConfig(SongTransitionMode::StayInCurrentSong, 1, false);
@@ -389,7 +448,6 @@ void MainComponent::switchView(ActiveView view) {
     suppressSongAnnouncement_ = true;
     if (activeView_ == ActiveView::Library) {
         libraryView_->refreshSongList();
-        audioEngine_->setTransitionConfig(SongTransitionMode::StayInCurrentSong, 1, false);
     } else if (activeView_ == ActiveView::OpenSet) {
         transport_->syncClickAndGuideChannels(audioEngine_->getClickChannel(), audioEngine_->getGuideChannel());
         openSetView_->refreshSetlists();
@@ -414,6 +472,9 @@ void MainComponent::switchView(ActiveView view) {
 
 MainComponent::~MainComponent() {
     removeKeyListener(this);
+    if (&juce::LookAndFeel::getDefaultLookAndFeel() == &theme_) {
+        juce::LookAndFeel::setDefaultLookAndFeel(nullptr);
+    }
 }
 
 void MainComponent::executeControlAction(ControlAction action) {
@@ -588,8 +649,8 @@ void MainComponent::resized() {
         transport_->setBounds(transportBounds);
         transport_->toFront(false);
     } else {
-        // Bottom Transport Bar (height 84)
-        auto transportArea = area.removeFromBottom(84);
+        // Bottom Transport Bar (height 96 for "CURRENT LIVE SET" header + transport controls)
+        auto transportArea = area.removeFromBottom(96);
         transport_->setLayoutMode(TransportComponent::LayoutMode::DockedBar);
         transport_->setBounds(transportArea);
 
