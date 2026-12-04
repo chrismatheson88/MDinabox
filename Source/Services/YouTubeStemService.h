@@ -9,6 +9,11 @@
 
 namespace tracks {
 
+enum class StemSplitMode {
+    FourStems = 4, // Drums, Bass, Other, Vocals (htdemucs)
+    SixStems = 6   // Drums, Bass, Guitar, Piano, Other, Vocals (htdemucs_6s)
+};
+
 struct StemExtractionProgress {
     int percent = 0; // 0..100
     std::string message;
@@ -39,6 +44,7 @@ public:
 
     static bool isValidYouTubeUrl(const std::string& rawUrl);
     static bool isExtractorAvailable();
+    static std::vector<std::string> getExpectedStemFilenames(StemSplitMode mode);
     static StemProtocolEvent parseProtocolLine(const std::string& line);
     static std::string createStagingDirectory();
     static void cleanupStagingDirectory(const std::string& dirPath);
@@ -50,20 +56,21 @@ public:
                             std::function<void(const StemExtractionProgress&)> onProgress,
                             std::function<void(const std::string&)> onTitle,
                             std::function<void(const StemExtractionResult&)> onComplete,
-                            const std::string& modelName = "htdemucs");
+                            StemSplitMode mode = StemSplitMode::FourStems);
 
     bool startFileExtraction(const std::string& inputFilePath,
                              const std::string& outputDir,
                              std::function<void(const StemExtractionProgress&)> onProgress,
                              std::function<void(const std::string&)> onTitle,
                              std::function<void(const StemExtractionResult&)> onComplete,
-                             const std::string& modelName = "htdemucs");
+                             StemSplitMode mode = StemSplitMode::FourStems);
 
     void cancel();
 
 private:
     bool startWorker(const std::vector<std::string>& extraArgs,
                      const std::string& outputDir,
+                     StemSplitMode mode,
                      std::function<void(const StemExtractionProgress&)> onProgress,
                      std::function<void(const std::string&)> onTitle,
                      std::function<void(const StemExtractionResult&)> onComplete);

@@ -5,6 +5,8 @@
 #include "Database/DatabaseService.h"
 #include "Audio/AudioEngine.h"
 #include "Services/ControlSurfaceService.h"
+#include "Services/StageDisplayServer.h"
+#include "UI/Widgets/OnboardingTourOverlay.h"
 #include "UI/Widgets/TransportComponent.h"
 #include "UI/Views/LibraryView.h"
 #include "UI/Views/OpenSetView.h"
@@ -14,7 +16,8 @@
 namespace tracks {
 
 class MainComponent : public juce::Component,
-                      private juce::KeyListener {
+                      private juce::KeyListener,
+                      private juce::Timer {
 public:
     enum class ActiveView {
         Library,
@@ -31,19 +34,27 @@ public:
     DatabaseService* getDatabase() { return db_.get(); }
     OpenSetView* getOpenSetView() { return openSetView_.get(); }
     LibraryView* getLibraryView() { return libraryView_.get(); }
+    StageDisplayServer* getStageDisplayServer() { return stageDisplayServer_.get(); }
+    OnboardingTourOverlay* getTourOverlay() { return tourOverlay_.get(); }
     int getAnnouncementCount() const { return songAnnouncementCount_; }
     bool dispatchKeyPress(const juce::KeyPress& key) { return keyPressed(key, this); }
+
+    void openHelpDialog();
+    void startGuidedTour();
+    void openPrintableGuide();
 
     void resized() override;
     void paint(juce::Graphics& g) override;
 
 private:
     class NavTabButton;
+    class HardwareStatusPill;
 
     AppTheme theme_;
     std::unique_ptr<DatabaseService> db_;
     std::unique_ptr<AudioEngine> audioEngine_;
     std::unique_ptr<ControlSurfaceService> controlSurface_;
+    std::unique_ptr<StageDisplayServer> stageDisplayServer_;
 
     // Top Navigation Bar
     juce::Image brandIcon_;
@@ -52,6 +63,11 @@ private:
     std::unique_ptr<NavTabButton> navLibraryButton_;
     std::unique_ptr<NavTabButton> navOpenSetButton_;
     std::unique_ptr<NavTabButton> navSettingsButton_;
+    std::unique_ptr<HardwareStatusPill> audioStatusPill_;
+    std::unique_ptr<HardwareStatusPill> midiStatusPill_;
+    std::unique_ptr<HardwareStatusPill> storageStatusPill_;
+    std::unique_ptr<HardwareStatusPill> stageStatusPill_;
+    juce::TextButton helpButton_{"?"};
     juce::TextButton relaunchButton_{"Relaunch"};
 
     // Views
@@ -63,14 +79,26 @@ private:
     // Bottom Transport Bar
     std::unique_ptr<TransportComponent> transport_;
 
+    // Interactive Spotlight Onboarding Tour Overlay
+    std::unique_ptr<OnboardingTourOverlay> tourOverlay_;
+
     bool announceSongName_ = true;
     bool suppressSongAnnouncement_ = true;
     std::string lastAnnouncedSongKey_;
     int songAnnouncementCount_ = 0;
+    std::optional<Song> lastStageSong_;
+    uint64_t lastStageWaveformVersion_ = 0;
+    int timerTickCounter_ = 0;
 
     void updateNavButtonStyles();
+    void updateHardwareStatusPills();
+    void syncShortcutHints();
+    void publishStageSongSnapshot();
+    void publishStagePlaybackTick();
+    void timerCallback() override;
     void playSong(const Song& song);
     void executeControlAction(ControlAction action);
+    void executeContinuousControl(ControlAction action, float normalizedValue);
     bool keyPressed(const juce::KeyPress& key, juce::Component* originatingComponent) override;
     void relaunchApp();
 };

@@ -11,6 +11,7 @@
 namespace tracks {
 
 enum class ControlAction : int {
+    // Core default controls (always visible in Settings)
     PlayPause = 0,
     Stop = 1,
     FadeOutStop = 2,
@@ -19,7 +20,62 @@ enum class ControlAction : int {
     SkipForwardSection = 5,
     PreviousSong = 6,
     NextSong = 7,
-    Count = 8
+    TapTempo = 8,
+
+    // Optional Transport & Arrangement controls (unassigned by default)
+    BackToStart = 9,
+    TempoUp = 10,
+    TempoDown = 11,
+    KeyUp = 12,
+    KeyDown = 13,
+    ToggleJustClick = 14,
+    ToggleEighths = 15,
+    ToggleSixteenths = 16,
+    CancelQueuedJump = 17,
+    CycleTransitionMode = 18,
+    ResetToDefaults = 19,
+
+    // Optional Direct Section Jump controls (unassigned by default)
+    JumpSection1 = 20,
+    JumpSection2 = 21,
+    JumpSection3 = 22,
+    JumpSection4 = 23,
+    JumpSection5 = 24,
+    JumpSection6 = 25,
+    JumpSection7 = 26,
+    JumpSection8 = 27,
+
+    // Optional Mixer Mute & Solo controls (unassigned by default)
+    MuteClick = 28,
+    SoloClick = 29,
+    MuteGuide = 30,
+    SoloGuide = 31,
+    ClearAllSolos = 32,
+    MuteTrack1 = 33,
+    MuteTrack2 = 34,
+    MuteTrack3 = 35,
+    MuteTrack4 = 36,
+    MuteTrack5 = 37,
+    MuteTrack6 = 38,
+    SoloTrack1 = 39,
+    SoloTrack2 = 40,
+    SoloTrack3 = 41,
+    SoloTrack4 = 42,
+    SoloTrack5 = 43,
+    SoloTrack6 = 44,
+
+    // Optional Continuous MIDI CC Volume Faders (0-127, unassigned by default)
+    VolumeMaster = 45,
+    VolumeClick = 46,
+    VolumeGuide = 47,
+    VolumeTrack1 = 48,
+    VolumeTrack2 = 49,
+    VolumeTrack3 = 50,
+    VolumeTrack4 = 51,
+    VolumeTrack5 = 52,
+    VolumeTrack6 = 53,
+
+    Count = 54
 };
 
 struct ControlActionMeta {
@@ -27,18 +83,76 @@ struct ControlActionMeta {
     const char* settingKey;
     const char* displayName;
     const char* shortcutLabel;
+    const char* category;
+    bool isDefaultVisible = true;
+    bool isContinuousCc = false;
 };
 
 inline const std::array<ControlActionMeta, static_cast<size_t>(ControlAction::Count)>& getAllControlActionMeta() {
     static const std::array<ControlActionMeta, static_cast<size_t>(ControlAction::Count)> kMeta = {{
-        { ControlAction::PlayPause,          "play_pause",   "Play / Pause",         "Space" },
-        { ControlAction::Stop,               "stop",         "Stop",                 "Esc" },
-        { ControlAction::FadeOutStop,        "fade_out",     "Fade Out & Stop (4s)", "F" },
-        { ControlAction::RepeatSection,      "repeat",       "Repeat / Click Loop",  "R" },
-        { ControlAction::SkipBackSection,    "skip_back",    "Previous Section",     "Left" },
-        { ControlAction::SkipForwardSection, "skip_forward", "Next Section",         "Right" },
-        { ControlAction::PreviousSong,       "prev_song",    "Previous Song",        "[" },
-        { ControlAction::NextSong,           "next_song",    "Next Song",            "]" }
+        // Core default controls
+        { ControlAction::PlayPause,           "play_pause",      "Play / Pause",             "Space", "Core", true,  false },
+        { ControlAction::Stop,                "stop",            "Stop",                     "Esc",   "Core", true,  false },
+        { ControlAction::FadeOutStop,         "fade_out",        "Fade Out & Stop (4s)",     "F",     "Core", true,  false },
+        { ControlAction::RepeatSection,       "repeat",          "Repeat / Click Loop",      "R",     "Core", true,  false },
+        { ControlAction::SkipBackSection,     "skip_back",       "Previous Section",         "Left",  "Core", true,  false },
+        { ControlAction::SkipForwardSection,  "skip_forward",    "Next Section",             "Right", "Core", true,  false },
+        { ControlAction::PreviousSong,        "prev_song",       "Previous Song",            "[",     "Core", true,  false },
+        { ControlAction::NextSong,            "next_song",       "Next Song",                "]",     "Core", true,  false },
+        { ControlAction::TapTempo,            "tap_tempo",       "Tap Tempo",                "T",     "Core", true,  false },
+
+        // Optional Transport & Arrangement
+        { ControlAction::BackToStart,         "back_to_start",   "Back to Start (Click)",    "", "Transport & Arrangement", false, false },
+        { ControlAction::TempoUp,             "tempo_up",        "Tempo +1 BPM",             "", "Transport & Arrangement", false, false },
+        { ControlAction::TempoDown,           "tempo_down",      "Tempo -1 BPM",             "", "Transport & Arrangement", false, false },
+        { ControlAction::KeyUp,               "key_up",          "Key +1 Semitone",          "", "Transport & Arrangement", false, false },
+        { ControlAction::KeyDown,             "key_down",        "Key -1 Semitone",          "", "Transport & Arrangement", false, false },
+        { ControlAction::ToggleJustClick,     "toggle_click_only","Toggle Just Click / Tracks","", "Transport & Arrangement", false, false },
+        { ControlAction::ToggleEighths,       "toggle_eighths",  "Toggle 8th Click",         "", "Transport & Arrangement", false, false },
+        { ControlAction::ToggleSixteenths,    "toggle_sixteenths","Toggle 16th Click",       "", "Transport & Arrangement", false, false },
+        { ControlAction::CancelQueuedJump,    "cancel_jump",     "Cancel Queued Jump",       "", "Transport & Arrangement", false, false },
+        { ControlAction::CycleTransitionMode, "cycle_transition","Cycle End Transition",     "", "Transport & Arrangement", false, false },
+        { ControlAction::ResetToDefaults,     "reset_defaults",  "Reset Song to Defaults",   "", "Transport & Arrangement", false, false },
+
+        // Optional Direct Section Jumps
+        { ControlAction::JumpSection1,        "jump_sec_1",      "Jump to Section 1",        "", "Direct Section Jumps", false, false },
+        { ControlAction::JumpSection2,        "jump_sec_2",      "Jump to Section 2",        "", "Direct Section Jumps", false, false },
+        { ControlAction::JumpSection3,        "jump_sec_3",      "Jump to Section 3",        "", "Direct Section Jumps", false, false },
+        { ControlAction::JumpSection4,        "jump_sec_4",      "Jump to Section 4",        "", "Direct Section Jumps", false, false },
+        { ControlAction::JumpSection5,        "jump_sec_5",      "Jump to Section 5",        "", "Direct Section Jumps", false, false },
+        { ControlAction::JumpSection6,        "jump_sec_6",      "Jump to Section 6",        "", "Direct Section Jumps", false, false },
+        { ControlAction::JumpSection7,        "jump_sec_7",      "Jump to Section 7",        "", "Direct Section Jumps", false, false },
+        { ControlAction::JumpSection8,        "jump_sec_8",      "Jump to Section 8",        "", "Direct Section Jumps", false, false },
+
+        // Optional Mixer Mute & Solo
+        { ControlAction::MuteClick,           "mute_click",      "Mute Click",               "", "Mixer Mute & Solo", false, false },
+        { ControlAction::SoloClick,           "solo_click",      "Solo Click",               "", "Mixer Mute & Solo", false, false },
+        { ControlAction::MuteGuide,           "mute_guide",      "Mute Guide",               "", "Mixer Mute & Solo", false, false },
+        { ControlAction::SoloGuide,           "solo_guide",      "Solo Guide",               "", "Mixer Mute & Solo", false, false },
+        { ControlAction::ClearAllSolos,       "clear_solos",     "Clear All Solos",          "", "Mixer Mute & Solo", false, false },
+        { ControlAction::MuteTrack1,          "mute_track_1",    "Mute Track 1",             "", "Mixer Mute & Solo", false, false },
+        { ControlAction::MuteTrack2,          "mute_track_2",    "Mute Track 2",             "", "Mixer Mute & Solo", false, false },
+        { ControlAction::MuteTrack3,          "mute_track_3",    "Mute Track 3",             "", "Mixer Mute & Solo", false, false },
+        { ControlAction::MuteTrack4,          "mute_track_4",    "Mute Track 4",             "", "Mixer Mute & Solo", false, false },
+        { ControlAction::MuteTrack5,          "mute_track_5",    "Mute Track 5",             "", "Mixer Mute & Solo", false, false },
+        { ControlAction::MuteTrack6,          "mute_track_6",    "Mute Track 6",             "", "Mixer Mute & Solo", false, false },
+        { ControlAction::SoloTrack1,          "solo_track_1",    "Solo Track 1",             "", "Mixer Mute & Solo", false, false },
+        { ControlAction::SoloTrack2,          "solo_track_2",    "Solo Track 2",             "", "Mixer Mute & Solo", false, false },
+        { ControlAction::SoloTrack3,          "solo_track_3",    "Solo Track 3",             "", "Mixer Mute & Solo", false, false },
+        { ControlAction::SoloTrack4,          "solo_track_4",    "Solo Track 4",             "", "Mixer Mute & Solo", false, false },
+        { ControlAction::SoloTrack5,          "solo_track_5",    "Solo Track 5",             "", "Mixer Mute & Solo", false, false },
+        { ControlAction::SoloTrack6,          "solo_track_6",    "Solo Track 6",             "", "Mixer Mute & Solo", false, false },
+
+        // Optional Continuous MIDI CC Volume Faders
+        { ControlAction::VolumeMaster,        "vol_master",      "Fader: Master Volume",     "", "MIDI CC Volume Faders", false, true },
+        { ControlAction::VolumeClick,         "vol_click",       "Fader: Click Volume",      "", "MIDI CC Volume Faders", false, true },
+        { ControlAction::VolumeGuide,         "vol_guide",       "Fader: Guide Volume",      "", "MIDI CC Volume Faders", false, true },
+        { ControlAction::VolumeTrack1,        "vol_track_1",     "Fader: Track 1 Volume",    "", "MIDI CC Volume Faders", false, true },
+        { ControlAction::VolumeTrack2,        "vol_track_2",     "Fader: Track 2 Volume",    "", "MIDI CC Volume Faders", false, true },
+        { ControlAction::VolumeTrack3,        "vol_track_3",     "Fader: Track 3 Volume",    "", "MIDI CC Volume Faders", false, true },
+        { ControlAction::VolumeTrack4,        "vol_track_4",     "Fader: Track 4 Volume",    "", "MIDI CC Volume Faders", false, true },
+        { ControlAction::VolumeTrack5,        "vol_track_5",     "Fader: Track 5 Volume",    "", "MIDI CC Volume Faders", false, true },
+        { ControlAction::VolumeTrack6,        "vol_track_6",     "Fader: Track 6 Volume",    "", "MIDI CC Volume Faders", false, true }
     }};
     return kMeta;
 }
@@ -69,8 +183,16 @@ struct MidiBinding {
         return type == o.type && channel == o.channel && data1 == o.data1;
     }
 
-    // Extract a trigger binding from an incoming MIDI message (ignores Note Off, Note On vel=0, CC release < 64)
-    static std::optional<MidiBinding> fromIncomingMessage(const juce::MidiMessage& msg) {
+    // Extract a trigger binding from an incoming MIDI message.
+    // When continuousCc == true, accepts any CC value (0..127) for fader/knob mapping;
+    // otherwise accepts Note On (vel > 0), CC (>= 64), or Program Change.
+    static std::optional<MidiBinding> fromIncomingMessage(const juce::MidiMessage& msg, bool continuousCc = false) {
+        if (continuousCc) {
+            if (msg.isController()) {
+                return MidiBinding{ MidiBindingType::ControlChange, msg.getChannel(), msg.getControllerNumber() };
+            }
+            return std::nullopt;
+        }
         if (msg.isNoteOn(false)) { // velocity > 0 only
             return MidiBinding{ MidiBindingType::NoteOn, msg.getChannel(), msg.getNoteNumber() };
         }
@@ -83,9 +205,9 @@ struct MidiBinding {
         return std::nullopt;
     }
 
-    bool matches(const juce::MidiMessage& msg) const {
+    bool matches(const juce::MidiMessage& msg, bool continuousCc = false) const {
         if (!isValid()) return false;
-        auto incoming = fromIncomingMessage(msg);
+        auto incoming = fromIncomingMessage(msg, continuousCc);
         if (!incoming.has_value()) return false;
         if (incoming->type != type || incoming->data1 != data1) return false;
         return (channel == 0 || incoming->channel == channel);
@@ -180,6 +302,7 @@ struct KeyBinding {
             case ControlAction::SkipForwardSection: return { juce::KeyPress::rightKey, 0 };
             case ControlAction::PreviousSong:       return { '[', 0 };
             case ControlAction::NextSong:           return { ']', 0 };
+            case ControlAction::TapTempo:           return { 'T', 0 };
             case ControlAction::Count:
             default:                                return { 0, 0 };
         }

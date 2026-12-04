@@ -1,9 +1,14 @@
 #include "LibraryView.h"
 #include "../../Common/AppTheme.h"
 #include "../../Models/AvailableSections.h"
+#include "../../Models/ChordProParser.h"
+#include "../../Audio/BpmDetector.h"
 #include "../../Audio/MidiTempoImporter.h"
+#include "../../Audio/SectionJumpUtils.h"
+#include "../../Services/ChordProService.h"
 #include "../../Services/YouTubeStemService.h"
 #include "../Widgets/AnchorWaveformComponent.h"
+#include "../Widgets/ChordSheetViewerComponent.h"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -93,26 +98,8 @@ LibraryView::LibraryView(DatabaseService& db, AudioEngine& audioEngine)
     addAndMakeVisible(songListBox_);
 
     newSongButton_.setColour(juce::TextButton::buttonColourId, AppTheme::primaryBlue);
-    newSongButton_.onClick = [this]() {
-        flushPendingAutoSave();
-        if (searchEditor_.getText().isNotEmpty()) {
-            searchEditor_.setText("", false);
-            searchClearButton_.setVisible(false);
-            resized();
-        }
-        Song s;
-        s.title = "New Song";
-        s.tempo = 120;
-        s.key = "C";
-        s.timeSignature = "4/4";
-        Song saved = db_.saveSong(s);
-        currentSong_ = saved;
-        loadSongToEditor(saved);
-        refreshSongList();
-        setAutoSaveStatus("Saved", AppTheme::accentGreen.withAlpha(0.85f));
-        titleEditor_.grabKeyboardFocus();
-        titleEditor_.selectAll();
-    };
+    newSongButton_.setTooltip("Create a new song manually or import song details from a ChordPro file");
+    newSongButton_.onClick = [this]() { handleNewSongClick(); };
     addAndMakeVisible(newSongButton_);
 
     deleteSongButton_.setColour(juce::TextButton::buttonColourId, AppTheme::dangerRed);
@@ -122,7 +109,7 @@ LibraryView::LibraryView(DatabaseService& db, AudioEngine& audioEngine)
         const int64_t songId = *currentSong_->id;
         const juce::String songTitle = currentSong_->title.empty() ? "Untitled Song" : juce::String(currentSong_->title);
         juce::String details = "Are you sure you want to delete \"" + songTitle + "\" from your library?\n\n"
-                               "This will permanently delete its arrangements, attached audio files, and remove it from any sets.";
+                               "This will permanently delete its arrangements, attached audio files, chord sheet, and remove it from any sets.";
 
         juce::Component::SafePointer<LibraryView> safeThis(this);
         juce::AlertWindow::showOkCancelBox(
@@ -140,9 +127,11 @@ LibraryView::LibraryView(DatabaseService& db, AudioEngine& audioEngine)
                 }
                 safeThis->stopTimer();
                 safeThis->hasPendingAutoSave_ = false;
+                safeThis->chordSheetWindow_.reset();
                 safeThis->audioEngine_.invalidateCachedSong(songId);
                 safeThis->db_.deleteSong(songId);
                 AudioAttachmentService::removeSongStorage(songId);
+                ChordProService::removeSongChordSheet(songId);
                 safeThis->clearEditor();
                 safeThis->refreshSongList();
             }));
@@ -158,6 +147,14 @@ LibraryView::LibraryView(DatabaseService& db, AudioEngine& audioEngine)
     autoSaveStatusLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
     autoSaveStatusLabel_.setJustificationType(juce::Justification::centredRight);
     addAndMakeVisible(autoSaveStatusLabel_);
+
+    addToSetButton_.setWantsKeyboardFocus(false);
+    addToSetButton_.setColour(juce::TextButton::buttonColourId, AppTheme::tabLiveAccent.darker(0.15f));
+    addToSetButton_.setColour(juce::TextButton::textColourOffId, juce::Colours::white);
+    addToSetButton_.setTooltip("Add this song (and selected arrangement) straight to a setlist");
+    addToSetButton_.setEnabled(false);
+    addToSetButton_.onClick = [this]() { handleAddToSetClick(); };
+    addAndMakeVisible(addToSetButton_);
 
     auto setupField = [this](juce::Label& lbl, juce::TextEditor& ed, bool flushOnReturn) {
         lbl.setFont(juce::Font(12.0f, juce::Font::bold));
@@ -185,9 +182,58 @@ LibraryView::LibraryView(DatabaseService& db, AudioEngine& audioEngine)
     setupField(titleLabel_, titleEditor_, true);
     setupField(artistLabel_, artistEditor_, true);
     setupField(tempoLabel_, tempoEditor_, true);
+
+    tempoTapButton_.setWantsKeyboardFocus(false);
+    tempoTapButton_.setColour(juce::TextButton::buttonColourId, AppTheme::bgPanel);
+    tempoTapButton_.setTooltip("Tap repeatedly to set song tempo");
+    tempoTapButton_.onClick = [this]() {
+        if (auto bpm = tapTempoTracker_.tapNow(20, 300); bpm.has_value()) {
+            tempoEditor_.setText(juce::String(*bpm), false);
+            if (!isLoadingToEditor_) {
+                scheduleAutoSave();
+            }
+        }
+    };
+    addAndMakeVisible(tempoTapButton_);
+
     setupField(notesLabel_, notesEditor_, false);
     notesEditor_.setMultiLine(true);
     notesEditor_.setReturnKeyStartsNewLine(true);
+
+    // Chord Sheet (ChordPro) row
+    chordSheetLabel_.setFont(juce::Font(12.0f, juce::Font::bold));
+    chordSheetLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
+    addAndMakeVisible(chordSheetLabel_);
+
+    chordSheetStatusLabel_.setFont(juce::Font(12.0f, juce::Font::plain));
+    chordSheetStatusLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
+    chordSheetStatusLabel_.setText("None attached", juce::dontSendNotification);
+    addAndMakeVisible(chordSheetStatusLabel_);
+
+    viewChordSheetButton_.setWantsKeyboardFocus(false);
+    viewChordSheetButton_.setColour(juce::TextButton::buttonColourId, AppTheme::primaryBlue);
+    viewChordSheetButton_.setTooltip("Open formatted ChordPro chart viewer");
+    viewChordSheetButton_.setEnabled(false);
+    viewChordSheetButton_.onClick = [this]() { handleViewChordSheet(); };
+    addAndMakeVisible(viewChordSheetButton_);
+
+    editChordSheetButton_.setWantsKeyboardFocus(false);
+    editChordSheetButton_.setColour(juce::TextButton::buttonColourId, AppTheme::accentGreen.darker(0.25f));
+    editChordSheetButton_.setTooltip("Create a new ChordPro chart manually with live preview");
+    editChordSheetButton_.onClick = [this]() { handleEditOrCreateChordSheet(); };
+    addAndMakeVisible(editChordSheetButton_);
+
+    importChordSheetButton_.setWantsKeyboardFocus(false);
+    importChordSheetButton_.setTooltip("Import a ChordPro chord sheet (.cho, .chordpro, .txt)");
+    importChordSheetButton_.onClick = [this]() { handleImportChordSheet(); };
+    addAndMakeVisible(importChordSheetButton_);
+
+    removeChordSheetButton_.setWantsKeyboardFocus(false);
+    removeChordSheetButton_.setColour(juce::TextButton::buttonColourId, AppTheme::dangerRed);
+    removeChordSheetButton_.setTooltip("Remove attached chord sheet from this song");
+    removeChordSheetButton_.setEnabled(false);
+    removeChordSheetButton_.onClick = [this]() { handleRemoveChordSheet(); };
+    addAndMakeVisible(removeChordSheetButton_);
 
     // Key ComboBox
     keyLabel_.setFont(juce::Font(12.0f, juce::Font::bold));
@@ -280,6 +326,7 @@ LibraryView::LibraryView(DatabaseService& db, AudioEngine& audioEngine)
 }
 
 LibraryView::~LibraryView() {
+    chordSheetWindow_.reset();
     flushPendingAutoSave();
     stopTimer();
 }
@@ -463,9 +510,23 @@ void LibraryView::paintListBoxItem(int rowNumber, juce::Graphics& g, int width, 
     }
 
     const auto& s = songs_[static_cast<size_t>(rowNumber)];
+    const bool hasChart = !s.chordSheetPath.empty();
+    const int titleRightMargin = hasChart ? 62 : 12;
+
     g.setFont(juce::Font(13.0f, juce::Font::bold));
     g.setColour(AppTheme::textLight);
-    g.drawText(s.title, 12, 4, width - 24, 16, juce::Justification::centredLeft, true);
+    g.drawText(s.title, 12, 4, std::max(40, width - 12 - titleRightMargin), 16, juce::Justification::centredLeft, true);
+
+    if (hasChart) {
+        juce::Rectangle<float> pill(static_cast<float>(width - 54), 5.0f, 44.0f, 15.0f);
+        g.setColour(AppTheme::primaryBlue.withAlpha(0.22f));
+        g.fillRoundedRectangle(pill, 4.0f);
+        g.setColour(AppTheme::primaryBlue.withAlpha(0.75f));
+        g.drawRoundedRectangle(pill, 4.0f, 1.0f);
+        g.setFont(juce::Font(9.5f, juce::Font::bold));
+        g.setColour(AppTheme::primaryBlue.brighter(0.55f));
+        g.drawText("CHART", pill.toNearestInt(), juce::Justification::centred, false);
+    }
 
     g.setFont(juce::Font(11.0f, juce::Font::plain));
     g.setColour(AppTheme::textMuted);
@@ -511,6 +572,7 @@ void LibraryView::selectedRowsChanged(int lastRowSelected) {
 void LibraryView::loadSongToEditor(const Song& song) {
     isLoadingToEditor_ = true;
     stopTimer();
+    tapTempoTracker_.reset();
     hasPendingAutoSave_ = false;
 
     headerLabel_.setText("Edit Song: " + song.title, juce::dontSendNotification);
@@ -542,7 +604,9 @@ void LibraryView::loadSongToEditor(const Song& song) {
     setAttachmentWarning("");
     refreshArrangementPicker();
     updateAttachmentStatusAndButtons();
+    updateChordSheetControls();
     rebuildTrackWidgets();
+    addToSetButton_.setEnabled(song.id.has_value());
     setAutoSaveStatus("Saved", AppTheme::textMuted.withAlpha(0.75f));
     isLoadingToEditor_ = false;
 }
@@ -550,9 +614,11 @@ void LibraryView::loadSongToEditor(const Song& song) {
 void LibraryView::clearEditor() {
     isLoadingToEditor_ = true;
     stopTimer();
+    tapTempoTracker_.reset();
     hasPendingAutoSave_ = false;
 
     currentSong_ = std::nullopt;
+    addToSetButton_.setEnabled(false);
     headerLabel_.setText("Create New Song", juce::dontSendNotification);
     titleEditor_.setText("", false);
     artistEditor_.setText("", false);
@@ -567,6 +633,7 @@ void LibraryView::clearEditor() {
     setAttachmentWarning("");
     refreshArrangementPicker();
     updateAttachmentStatusAndButtons();
+    updateChordSheetControls();
     rebuildTrackWidgets();
     setAutoSaveStatus("", AppTheme::textMuted);
     isLoadingToEditor_ = false;
@@ -730,12 +797,14 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                                  const SongArrangement& initialArr,
                                  const juce::String& initialDir,
                                  std::vector<SectionCopySource> copySources,
+                                 std::string songChordSheetPath,
                                  std::function<void(SongArrangement, bool, const juce::String&)> onConfirm)
             : audioEngine_(audioEngine),
               isEditMode_(editMode),
               originalArr_(initialArr),
               initialDir_(initialDir),
               copySources_(std::move(copySources)),
+              songChordSheetPath_(std::move(songChordSheetPath)),
               sections_(initialArr.sections),
               tempoPoints_(initialArr.tempoPoints),
               audioAnchorSeconds_(std::max(0.0, initialArr.audioAnchorSeconds)),
@@ -795,7 +864,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             setupLbl(ytLabel_);
             ytUrlEditor_.setJustification(juce::Justification::centredLeft);
             ytUrlEditor_.setTextToShowWhenEmpty(
-                "Paste YouTube URL to extract Drums, Instruments & Vocals...",
+                "Paste YouTube URL to extract stems (always includes Vocals)...",
                 AppTheme::textMuted.withAlpha(0.6f));
             ytUrlEditor_.onReturnKey = [this]() {
                 if (stemService_ && !stemService_->isRunning() && ytUrlEditor_.getText().trim().isNotEmpty()) {
@@ -804,8 +873,14 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             };
             addAndMakeVisible(ytUrlEditor_);
 
+            ytStemModeBox_.addItem("4 Stems", 4);
+            ytStemModeBox_.addItem("6 Stems", 6);
+            ytStemModeBox_.setSelectedId(4, juce::dontSendNotification);
+            ytStemModeBox_.setTooltip("4 Stems: Drums, Bass, Other, Vocals\n6 Stems: Drums, Bass, Guitar, Piano, Other, Vocals");
+            addAndMakeVisible(ytStemModeBox_);
+
             extractYtButton_.setColour(juce::TextButton::buttonColourId, AppTheme::tabLiveAccent);
-            extractYtButton_.setTooltip("Download audio from YouTube and separate into Drums.wav, Instruments.wav, and Vocals.wav");
+            extractYtButton_.setTooltip("Download audio from YouTube and separate into 4 or 6 lossless stereo FLAC stems (always keeping Vocals.flac)");
             extractYtButton_.onClick = [this]() { handleYouTubeExtractClick(); };
             addAndMakeVisible(extractYtButton_);
 
@@ -818,6 +893,33 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                 syncAnchorWaveformMusicalContext();
             };
             addAndMakeVisible(tempoEditor_);
+
+            tempoTapButton_.setWantsKeyboardFocus(false);
+            tempoTapButton_.setColour(juce::TextButton::buttonColourId, AppTheme::bgPanel);
+            tempoTapButton_.setTooltip("Tap repeatedly to set arrangement tempo");
+            tempoTapButton_.onClick = [this]() {
+                if (auto bpm = tapTempoTracker_.tapNow(20, 300); bpm.has_value()) {
+                    tempoEditor_.setText(juce::String(*bpm), false);
+                    updateSummary();
+                    syncAnchorWaveformMusicalContext();
+                }
+            };
+            addAndMakeVisible(tempoTapButton_);
+
+            applyDetectedBpmButton_.setWantsKeyboardFocus(false);
+            applyDetectedBpmButton_.setColour(juce::TextButton::buttonColourId, AppTheme::accentGreen.darker(0.25f));
+            applyDetectedBpmButton_.setColour(juce::TextButton::textColourOffId, juce::Colours::white);
+            applyDetectedBpmButton_.onClick = [this]() {
+                if (detectedBpm_.has_value()) {
+                    tempoEditor_.setText(juce::String(*detectedBpm_), false);
+                    updateSummary();
+                    syncAnchorWaveformMusicalContext();
+                    applyDetectedBpmButton_.setVisible(false);
+                    resized();
+                    repaint();
+                }
+            };
+            addChildComponent(applyDetectedBpmButton_);
 
             setupLbl(keyLabel_);
             const char* keys[] = { "C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B",
@@ -976,6 +1078,14 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             copySectionsButton_.onClick = [this]() { openCopySectionsMenu(); };
             addAndMakeVisible(copySectionsButton_);
 
+            importChordProButton_.setButtonText(songChordSheetPath_.empty() ? "From ChordPro..." : "From ChordPro");
+            importChordProButton_.setColour(juce::TextButton::buttonColourId, AppTheme::tabLiveAccent.darker(0.25f));
+            importChordProButton_.setTooltip(songChordSheetPath_.empty()
+                                                 ? "Choose a ChordPro file to suggest track sections from"
+                                                 : "Suggest track sections from this song's attached ChordPro chart");
+            importChordProButton_.onClick = [this]() { handleImportSectionsFromChordPro(); };
+            addAndMakeVisible(importChordProButton_);
+
             sectionHintLabel_.setFont(juce::Font(11.0f, juce::Font::italic));
             sectionHintLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted.withAlpha(0.8f));
             sectionHintLabel_.setJustificationType(juce::Justification::centredRight);
@@ -1034,7 +1144,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             {
                 std::vector<std::string> initPaths;
                 for (const auto& t : initialArr.tracks) {
-                    if (!t.filePath.empty()) initPaths.push_back(t.filePath);
+                    if (!t.filePath.empty()) initPaths.push_back(AudioAttachmentService::resolveTrackPath(t.filePath));
                 }
                 if (initPaths.empty() && initialDir.isNotEmpty()) {
                     auto insp = AudioAttachmentService::inspectAudioDirectory(initialDir.toStdString());
@@ -1054,6 +1164,10 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
         }
 
         ~ArrangementDialogContent() override {
+            bpmJobGen_.fetch_add(1, std::memory_order_relaxed);
+            if (bpmWorker_.joinable()) {
+                bpmWorker_.join();
+            }
             if (anchorWaveform_) {
                 anchorWaveform_->stopPreview(true);
             }
@@ -1118,7 +1232,9 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
 
             auto rowYt = area.removeFromTop(28);
             ytLabel_.setBounds(rowYt.removeFromLeft(96));
-            extractYtButton_.setBounds(rowYt.removeFromRight(148));
+            extractYtButton_.setBounds(rowYt.removeFromRight(116));
+            rowYt.removeFromRight(6);
+            ytStemModeBox_.setBounds(rowYt.removeFromRight(84));
             rowYt.removeFromRight(8);
             ytUrlEditor_.setBounds(rowYt);
 
@@ -1126,15 +1242,23 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
 
             auto row2 = area.removeFromTop(28);
             tempoLabel_.setBounds(row2.removeFromLeft(96));
-            tempoEditor_.setBounds(row2.removeFromLeft(66));
-            row2.removeFromLeft(16);
-            keyLabel_.setBounds(row2.removeFromLeft(36));
-            keyBox_.setBounds(row2.removeFromLeft(84));
-            row2.removeFromLeft(16);
+            tempoEditor_.setBounds(row2.removeFromLeft(58));
+            row2.removeFromLeft(4);
+            tempoTapButton_.setBounds(row2.removeFromLeft(40));
+            row2.removeFromLeft(14);
+            keyLabel_.setBounds(row2.removeFromLeft(34));
+            keyBox_.setBounds(row2.removeFromLeft(78));
+            row2.removeFromLeft(14);
             timeSigLabel_.setBounds(row2.removeFromLeft(70));
             timeSigBox_.setBounds(row2);
 
             area.removeFromTop(6);
+            if (applyDetectedBpmButton_.isVisible()) {
+                auto bpmBar = area.removeFromTop(24);
+                bpmBar.removeFromLeft(96);
+                applyDetectedBpmButton_.setBounds(bpmBar.removeFromLeft(std::min(250, bpmBar.getWidth())));
+                area.removeFromTop(4);
+            }
             if (extractionActive_) {
                 progressBarBounds_ = area.removeFromTop(8);
                 area.removeFromTop(4);
@@ -1179,7 +1303,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                 auto colRow = area.removeFromTop(18);
                 {
                     auto secCols = colRow;
-                    colNumLabel_.setBounds(secCols.removeFromLeft(34));
+                    colNumLabel_.setBounds(secCols.removeFromLeft(42).withTrimmedLeft(12));
                     auto barsHdrArea = secCols.removeFromRight(180);
                     colBarsLabel_.setBounds(barsHdrArea.withTrimmedRight(10));
                     colNameLabel_.setBounds(secCols);
@@ -1198,13 +1322,15 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                 auto editRow = area.removeFromBottom(26);
                 {
                     auto secTools = editRow;
-                    moveUpButton_.setBounds(secTools.removeFromLeft(78));
-                    secTools.removeFromLeft(6);
-                    moveDownButton_.setBounds(secTools.removeFromLeft(86));
-                    secTools.removeFromLeft(6);
-                    removeSectionButton_.setBounds(secTools.removeFromLeft(72));
-                    secTools.removeFromLeft(6);
-                    copySectionsButton_.setBounds(secTools.removeFromLeft(102));
+                    moveUpButton_.setBounds(secTools.removeFromLeft(72));
+                    secTools.removeFromLeft(5);
+                    moveDownButton_.setBounds(secTools.removeFromLeft(82));
+                    secTools.removeFromLeft(5);
+                    removeSectionButton_.setBounds(secTools.removeFromLeft(68));
+                    secTools.removeFromLeft(5);
+                    copySectionsButton_.setBounds(secTools.removeFromLeft(94));
+                    secTools.removeFromLeft(5);
+                    importChordProButton_.setBounds(secTools.removeFromLeft(126));
                     sectionHintLabel_.setBounds(secTools);
                 }
                 {
@@ -1286,6 +1412,41 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                 g.setColour(AppTheme::textLight);
                 g.fillPath(tri);
             }
+        };
+
+        class MiniStepArrowButton : public juce::Button {
+        public:
+            explicit MiniStepArrowButton(bool isUp)
+                : juce::Button(isUp ? "StepUp" : "StepDown"), isUp_(isUp) {
+                setWantsKeyboardFocus(false);
+                setRepeatSpeed(320, 75);
+            }
+
+            void paintButton(juce::Graphics& g, bool highlighted, bool down) override {
+                auto r = getLocalBounds().toFloat();
+                juce::Colour bg = AppTheme::bgInput.brighter(0.05f);
+                if (down) bg = AppTheme::primaryBlue.withAlpha(0.45f);
+                else if (highlighted) bg = AppTheme::bgInput.brighter(0.18f);
+
+                g.setColour(bg);
+                g.fillRect(r);
+                g.setColour(AppTheme::borderCol.withAlpha(0.85f));
+                g.drawRect(r, 0.75f);
+
+                const float cx = r.getCentreX();
+                const float cy = r.getCentreY();
+                juce::Path tri;
+                if (isUp_) {
+                    tri.addTriangle(cx - 3.0f, cy + 1.8f, cx + 3.0f, cy + 1.8f, cx, cy - 2.0f);
+                } else {
+                    tri.addTriangle(cx - 3.0f, cy - 1.8f, cx + 3.0f, cy - 1.8f, cx, cy + 2.0f);
+                }
+                g.setColour((highlighted || down) ? juce::Colours::white : AppTheme::textMuted.brighter(0.25f));
+                g.fillPath(tri);
+            }
+
+        private:
+            bool isUp_ = true;
         };
 
         class DropdownOverlay : public juce::Component, public juce::ListBoxModel {
@@ -1462,7 +1623,26 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                         owner_.cancelInlineEdit(true);
                     }
                 };
+                barsEditor_.onKeyInterceptor = [this](const juce::KeyPress& key) -> bool {
+                    if (key == juce::KeyPress::upKey) {
+                        stepBars(1);
+                        return true;
+                    }
+                    if (key == juce::KeyPress::downKey) {
+                        stepBars(-1);
+                        return true;
+                    }
+                    return false;
+                };
                 addAndMakeVisible(barsEditor_);
+
+                barsUpBtn_.setTooltip("Increase bars");
+                barsUpBtn_.onClick = [this]() { stepBars(1); };
+                addAndMakeVisible(barsUpBtn_);
+
+                barsDownBtn_.setTooltip("Decrease bars");
+                barsDownBtn_.onClick = [this]() { stepBars(-1); };
+                addAndMakeVisible(barsDownBtn_);
 
                 barsUnitLabel_.setFont(juce::Font(11.0f, juce::Font::plain));
                 barsUnitLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
@@ -1474,17 +1654,32 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                     owner_.submitInlineRow();
                 };
                 addAndMakeVisible(addBtn_);
+
+                duplicateBtn_.setColour(juce::TextButton::buttonColourId, AppTheme::tabLiveAccent.darker(0.20f));
+                duplicateBtn_.setColour(juce::TextButton::textColourOffId, juce::Colours::white);
+                duplicateBtn_.setTooltip("Duplicate this section directly below");
+                duplicateBtn_.setWantsKeyboardFocus(false);
+                duplicateBtn_.onClick = [this]() {
+                    owner_.duplicateEditingSection();
+                };
+                addChildComponent(duplicateBtn_);
             }
 
             std::string getFilterText() const { return filterEditor_.getText().trim().toStdString(); }
             void setFilterText(const std::string& text) { filterEditor_.setText(text, false); }
             int getBarsValue() const { return barsEditor_.getText().trim().getIntValue(); }
             void setBarsValue(int bars) { barsEditor_.setText(juce::String(std::max(1, bars)), false); }
+            void stepBars(int delta) {
+                const int cur = getBarsValue();
+                const int next = std::clamp((cur > 0 ? cur : 1) + delta, 1, 999);
+                setBarsValue(next);
+            }
 
             void setEditModeVisual(bool isEditingExisting) {
                 addBtn_.setButtonText(isEditingExisting ? "Save" : "Add");
                 addBtn_.setColour(juce::TextButton::buttonColourId,
                                   isEditingExisting ? AppTheme::accentGreen : AppTheme::primaryBlue);
+                duplicateBtn_.setVisible(isEditingExisting);
             }
 
             void focusFilterEditor(bool selectAll = false) {
@@ -1505,17 +1700,31 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
 
             void layoutInlineRow() {
                 const int n = static_cast<int>(owner_.sections_.size());
-                const int activeRow = (owner_.editingRow_ >= 0 && owner_.editingRow_ < n) ? owner_.editingRow_ : n;
+                const bool isEditingExisting = (owner_.editingRow_ >= 0 && owner_.editingRow_ < n);
+                const int activeRow = isEditingExisting ? owner_.editingRow_ : n;
                 const int y = activeRow * kRowHeight;
                 auto row = juce::Rectangle<int>(0, y, getWidth(), kRowHeight).reduced(6, 4);
 
-                row.removeFromLeft(28); // Room for row number "N."
-                auto addBounds = row.removeFromRight(58);
+                row.removeFromLeft(36); // Room for drag grip + row number "N."
+                if (isEditingExisting) {
+                    auto dupBounds = row.removeFromRight(72);
+                    row.removeFromRight(4);
+                    auto addBounds = row.removeFromRight(52);
+                    duplicateBtn_.setVisible(true);
+                    duplicateBtn_.setBounds(dupBounds);
+                    addBtn_.setBounds(addBounds);
+                } else {
+                    duplicateBtn_.setVisible(false);
+                    auto addBounds = row.removeFromRight(58);
+                    addBtn_.setBounds(addBounds);
+                }
                 row.removeFromRight(6);
                 auto unitBounds = row.removeFromRight(32);
                 row.removeFromRight(4);
-                auto barsBounds = row.removeFromRight(52);
-                row.removeFromRight(10);
+                auto barsGroup = row.removeFromRight(58);
+                auto stepperCol = barsGroup.removeFromRight(15);
+                auto barsBounds = barsGroup;
+                row.removeFromRight(8);
 
                 auto dropBtnBounds = row.removeFromRight(24);
                 row.removeFromRight(2);
@@ -1524,8 +1733,10 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                 filterEditor_.setBounds(filterBounds);
                 dropdownBtn_.setBounds(dropBtnBounds);
                 barsEditor_.setBounds(barsBounds);
+                const int halfH = stepperCol.getHeight() / 2;
+                barsUpBtn_.setBounds(stepperCol.removeFromTop(halfH));
+                barsDownBtn_.setBounds(stepperCol);
                 barsUnitLabel_.setBounds(unitBounds);
-                addBtn_.setBounds(addBounds);
             }
 
             void paint(juce::Graphics& g) override {
@@ -1539,26 +1750,46 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                     const int len = std::max(1, sec.lengthBars);
                     const int endBar = startBar + len - 1;
                     const bool isEditingThis = (i == owner_.editingRow_);
+                    const bool isDraggedRow = (isDragging_ && i == dragPressedRow_);
 
-                    if (isEditingThis) {
+                    if (isDraggedRow) {
+                        g.setColour(AppTheme::primaryBlue.withAlpha(0.32f));
+                        g.fillRect(0, y, w, kRowHeight);
+                    } else if (isEditingThis) {
                         g.setColour(AppTheme::primaryBlue.withAlpha(0.18f));
                         g.fillRect(0, y, w, kRowHeight);
                     } else if (i == owner_.selectedRow_) {
                         g.setColour(AppTheme::primaryBlue.withAlpha(0.25f));
+                        g.fillRect(0, y, w, kRowHeight);
+                    } else if (i == hoveredRow_ && !isDragging_) {
+                        g.setColour(juce::Colours::white.withAlpha(0.05f));
                         g.fillRect(0, y, w, kRowHeight);
                     } else if (i % 2 == 1) {
                         g.setColour(AppTheme::bgDark.withAlpha(0.28f));
                         g.fillRect(0, y, w, kRowHeight);
                     }
 
+                    // Subtle 6-dot drag grip handle on far left
+                    const bool gripBright = isDraggedRow || isEditingThis || i == owner_.selectedRow_ || i == hoveredRow_;
+                    g.setColour(AppTheme::textMuted.withAlpha(gripBright ? 0.72f : 0.35f));
+                    const float gripY0 = static_cast<float>(y) + static_cast<float>(kRowHeight) * 0.5f - 5.0f;
+                    for (int r = 0; r < 3; ++r) {
+                        const float dy = gripY0 + static_cast<float>(r) * 4.5f;
+                        g.fillEllipse(4.0f, dy, 2.0f, 2.0f);
+                        g.fillEllipse(8.0f, dy, 2.0f, 2.0f);
+                    }
+
                     g.setFont(juce::Font(12.0f, juce::Font::bold));
                     g.setColour(isEditingThis ? AppTheme::accentGreen : AppTheme::primaryBlue);
-                    g.drawText(juce::String(i + 1) + ".", 8, y, 26, kRowHeight, juce::Justification::centredLeft);
+                    g.drawText(juce::String(i + 1) + ".", 16, y, 24, kRowHeight, juce::Justification::centredLeft);
 
                     if (!isEditingThis) {
                         g.setFont(juce::Font(12.5f, juce::Font::bold));
-                        g.setColour(sec.isCountSection() ? AppTheme::warningAmber : AppTheme::textLight);
-                        g.drawText(sec.name, 34, y, w - 210, kRowHeight, juce::Justification::centredLeft, true);
+                        const juce::Colour nameCol = sec.isPreSongSection()
+                                                         ? AppTheme::tabLiveAccent.brighter(0.30f)
+                                                         : (sec.isCountSection() ? AppTheme::warningAmber : AppTheme::textLight);
+                        g.setColour(isDraggedRow ? nameCol.withAlpha(0.65f) : nameCol);
+                        g.drawText(sec.name, 42, y, w - 218, kRowHeight, juce::Justification::centredLeft, true);
 
                         juce::String barInfo = juce::String(len) + (len == 1 ? " bar" : " bars") +
                                                "  (Bars " + juce::String(startBar) + "-" + juce::String(endBar) + ")";
@@ -1580,15 +1811,49 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                 g.fillRect(0, nextY, w, kRowHeight);
                 g.setFont(juce::Font(12.0f, juce::Font::bold));
                 g.setColour(AppTheme::primaryBlue.brighter(0.2f));
-                g.drawText(juce::String(n + 1) + ".", 8, nextY, 26, kRowHeight, juce::Justification::centredLeft);
+                g.drawText(juce::String(n + 1) + ".", 16, nextY, 24, kRowHeight, juce::Justification::centredLeft);
                 if (!editorAtBottom) {
                     g.setFont(juce::Font(11.5f, juce::Font::italic));
                     g.setColour(AppTheme::textMuted.withAlpha(0.8f));
-                    g.drawText("Click here to add a new section...", 34, nextY, w - 44, kRowHeight,
+                    g.drawText("Click here to add a new section...", 42, nextY, w - 52, kRowHeight,
                                juce::Justification::centredLeft, true);
                 }
                 g.setColour(AppTheme::borderCol.withAlpha(0.45f));
                 g.drawHorizontalLine(nextY + kRowHeight - 1, 0.0f, static_cast<float>(w));
+
+                // Drag-and-drop insertion indicator line
+                if (isDragging_ && dragInsertIndex_ >= 0 && dragInsertIndex_ <= n) {
+                    const float lineY = std::clamp(static_cast<float>(dragInsertIndex_ * kRowHeight),
+                                                   1.5f,
+                                                   static_cast<float>(n * kRowHeight) - 1.5f);
+                    const juce::Colour dropCol(0xff38bdf8);
+                    g.setColour(dropCol);
+                    g.fillRect(4.0f, lineY - 1.25f, static_cast<float>(w) - 8.0f, 2.5f);
+                    g.fillEllipse(2.0f, lineY - 3.5f, 7.0f, 7.0f);
+                    g.fillEllipse(static_cast<float>(w) - 9.0f, lineY - 3.5f, 7.0f, 7.0f);
+                }
+            }
+
+            void mouseMove(const juce::MouseEvent& e) override {
+                const int n = static_cast<int>(owner_.sections_.size());
+                const int row = (e.y >= 0 && e.y < n * kRowHeight) ? (e.y / kRowHeight) : -1;
+                if (row != hoveredRow_) {
+                    hoveredRow_ = row;
+                    repaint();
+                }
+                if (row >= 0 && e.x < 38) {
+                    setMouseCursor(juce::MouseCursor::PointingHandCursor);
+                } else {
+                    setMouseCursor(juce::MouseCursor::NormalCursor);
+                }
+            }
+
+            void mouseExit(const juce::MouseEvent&) override {
+                if (!isDragging_) {
+                    hoveredRow_ = -1;
+                    setMouseCursor(juce::MouseCursor::NormalCursor);
+                    repaint();
+                }
             }
 
             void mouseDown(const juce::MouseEvent& e) override {
@@ -1596,15 +1861,74 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                 const int n = static_cast<int>(owner_.sections_.size());
                 const int clickedRow = e.y / kRowHeight;
                 if (clickedRow >= 0 && clickedRow < n) {
-                    const bool clickedBarsCol = (e.x >= getWidth() - 185);
-                    owner_.beginInlineEdit(clickedRow, clickedBarsCol);
+                    dragPressedRow_ = clickedRow;
+                    dragPressedBarsCol_ = (e.x >= getWidth() - 185);
+                    isDragging_ = false;
+                    dragInsertIndex_ = -1;
                 } else {
+                    dragPressedRow_ = -1;
+                    isDragging_ = false;
+                    dragInsertIndex_ = -1;
                     owner_.commitActiveEditIfValid();
                     owner_.selectedRow_ = -1;
                     owner_.refreshRowsLayout(false);
                     if (clickedRow == n) {
                         focusFilterEditor(false);
                     }
+                }
+            }
+
+            void mouseDrag(const juce::MouseEvent& e) override {
+                const int n = static_cast<int>(owner_.sections_.size());
+                if (dragPressedRow_ < 0 || dragPressedRow_ >= n) return;
+
+                if (!isDragging_ && e.getDistanceFromDragStart() >= 5) {
+                    isDragging_ = true;
+                    if (owner_.editingRow_ >= 0) {
+                        owner_.commitActiveEditIfValid();
+                    }
+                    owner_.selectedRow_ = dragPressedRow_;
+                    setMouseCursor(juce::MouseCursor::DraggingHandCursor);
+                }
+
+                if (isDragging_) {
+                    const int slot = std::clamp((e.y + kRowHeight / 2) / kRowHeight, 0, n);
+                    // Gentle auto-scroll when dragging near viewport top/bottom edge
+                    const int viewY = owner_.viewport_.getViewPositionY();
+                    const int viewH = owner_.viewport_.getViewHeight();
+                    if (e.y < viewY + 20 && viewY > 0) {
+                        owner_.viewport_.setViewPosition(0, std::max(0, viewY - 12));
+                    } else if (e.y > viewY + viewH - 20) {
+                        const int maxScroll = std::max(0, getHeight() - viewH);
+                        owner_.viewport_.setViewPosition(0, std::min(maxScroll, viewY + 12));
+                    }
+
+                    if (slot != dragInsertIndex_) {
+                        dragInsertIndex_ = slot;
+                        repaint();
+                    }
+                }
+            }
+
+            void mouseUp(const juce::MouseEvent&) override {
+                setMouseCursor(juce::MouseCursor::NormalCursor);
+                const int n = static_cast<int>(owner_.sections_.size());
+                const int pressedRow = dragPressedRow_;
+                const bool wasBarsCol = dragPressedBarsCol_;
+                const bool wasDragging = isDragging_;
+                const int dropSlot = dragInsertIndex_;
+
+                dragPressedRow_ = -1;
+                isDragging_ = false;
+                dragInsertIndex_ = -1;
+
+                if (wasDragging) {
+                    if (pressedRow >= 0 && pressedRow < n && dropSlot >= 0 && dropSlot <= n) {
+                        owner_.moveSectionToInsertionIndex(pressedRow, dropSlot);
+                    }
+                    repaint();
+                } else if (pressedRow >= 0 && pressedRow < n) {
+                    owner_.beginInlineEdit(pressedRow, wasBarsCol);
                 }
             }
 
@@ -1616,9 +1940,18 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             ArrangementDialogContent& owner_;
             FilterTextEditor filterEditor_;
             DropdownToggleButton dropdownBtn_;
-            juce::TextEditor barsEditor_;
+            FilterTextEditor barsEditor_;
+            MiniStepArrowButton barsUpBtn_{true};
+            MiniStepArrowButton barsDownBtn_{false};
             juce::Label barsUnitLabel_{{}, "bars"};
             juce::TextButton addBtn_{"Add"};
+            juce::TextButton duplicateBtn_{"Duplicate"};
+
+            int dragPressedRow_ = -1;
+            bool dragPressedBarsCol_ = false;
+            int dragInsertIndex_ = -1;
+            bool isDragging_ = false;
+            int hoveredRow_ = -1;
         };
 
         class TempoRowsContainer : public juce::Component {
@@ -1939,6 +2272,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
 
         juce::Label ytLabel_{{}, "YouTube URL:"};
         juce::TextEditor ytUrlEditor_;
+        juce::ComboBox ytStemModeBox_;
         juce::TextButton extractYtButton_{"Extract Stems"};
         bool extractionActive_ = false;
         double extractionProgress_ = 0.0;
@@ -1948,6 +2282,12 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
 
         juce::Label tempoLabel_{{}, "Tempo (BPM):"};
         juce::TextEditor tempoEditor_;
+        juce::TextButton tempoTapButton_{"Tap"};
+        TapTempoTracker tapTempoTracker_;
+        juce::TextButton applyDetectedBpmButton_;
+        std::optional<int> detectedBpm_;
+        std::thread bpmWorker_;
+        std::atomic<uint64_t> bpmJobGen_{0};
 
         juce::Label keyLabel_{{}, "Key:"};
         juce::ComboBox keyBox_;
@@ -1987,7 +2327,10 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
         juce::TextButton moveDownButton_{"Move Down"};
         juce::TextButton removeSectionButton_{"Remove"};
         juce::TextButton copySectionsButton_{"Copy From..."};
-        juce::Label sectionHintLabel_{{}, "Click any section to edit"};
+        juce::TextButton importChordProButton_{"From ChordPro"};
+        juce::Label sectionHintLabel_{{}, "Click to edit  |  Drag to reorder"};
+        std::string songChordSheetPath_;
+        std::unique_ptr<juce::FileChooser> chordProChooser_;
 
         juce::Label tempoStatusLabel_;
         juce::TextButton importMidiButton_{"Import MIDI..."};
@@ -2044,6 +2387,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             moveDownButton_.setVisible(showSections);
             removeSectionButton_.setVisible(showSections);
             copySectionsButton_.setVisible(showSections);
+            importChordProButton_.setVisible(showSections);
             sectionHintLabel_.setVisible(showSections);
 
             tempoColNumLabel_.setVisible(showTempo);
@@ -2207,6 +2551,33 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             cancelInlineEdit(false);
         }
 
+        bool validatePreSongPlacement(std::string& errorOut) const {
+            bool sawPreSong = false;
+            bool sawNonPreSong = false;
+            size_t firstAfterPreSong = sections_.size();
+            for (size_t i = 0; i < sections_.size(); ++i) {
+                if (sections_[i].isPreSongSection()) {
+                    if (sawNonPreSong) {
+                        errorOut = "Pre Song must be placed at the start of the song.";
+                        return false;
+                    }
+                    sawPreSong = true;
+                } else {
+                    if (!sawNonPreSong) {
+                        firstAfterPreSong = i;
+                    }
+                    sawNonPreSong = true;
+                }
+            }
+            if (sawPreSong) {
+                if (firstAfterPreSong >= sections_.size() || !sections_[firstAfterPreSong].isCountSection()) {
+                    errorOut = "Pre Song must be followed by a Count section (choose its length in bars).";
+                    return false;
+                }
+            }
+            return true;
+        }
+
         void submitInlineRow() {
             if (!rowsContent_) return;
             std::string rawName = rowsContent_->getFilterText();
@@ -2227,12 +2598,40 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                 return;
             }
 
+            SongSection probe;
+            probe.name = secName;
+            const bool isPreSong = probe.isPreSongSection();
+
             sectionErrorLabel_.setText("", juce::dontSendNotification);
             hideDropdown();
 
             if (editingRow_ >= 0 && editingRow_ < static_cast<int>(sections_.size())) {
+                if (isPreSong) {
+                    for (int i = 0; i < editingRow_; ++i) {
+                        if (!sections_[static_cast<size_t>(i)].isPreSongSection()) {
+                            sectionErrorLabel_.setColour(juce::Label::textColourId, AppTheme::dangerRed);
+                            sectionErrorLabel_.setText("Pre Song must be at the start of the song.", juce::dontSendNotification);
+                            return;
+                        }
+                    }
+                }
                 sections_[static_cast<size_t>(editingRow_)].name = secName;
                 sections_[static_cast<size_t>(editingRow_)].lengthBars = bars;
+                bool insertedCount = false;
+                if (isPreSong) {
+                    size_t afterIdx = 0;
+                    while (afterIdx < sections_.size() && sections_[afterIdx].isPreSongSection()) {
+                        ++afterIdx;
+                    }
+                    if (afterIdx >= sections_.size() || !sections_[afterIdx].isCountSection()) {
+                        SongSection countSec;
+                        countSec.name = "Count";
+                        countSec.lengthBars = 2;
+                        sections_.insert(sections_.begin() + static_cast<std::ptrdiff_t>(afterIdx), std::move(countSec));
+                        insertedCount = true;
+                    }
+                    reindexSections();
+                }
                 selectedRow_ = editingRow_;
                 editingRow_ = -1;
                 rowsContent_->setFilterText("");
@@ -2240,6 +2639,48 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                 rowsContent_->setEditModeVisual(false);
                 refreshRowsLayout(false);
                 updateSummary();
+                syncAnchorWaveformMusicalContext();
+                if (insertedCount) {
+                    sectionErrorLabel_.setColour(juce::Label::textColourId, AppTheme::accentGreen);
+                    sectionErrorLabel_.setText("Added Count (2 bars) after Pre Song - click Count to adjust length.",
+                                               juce::dontSendNotification);
+                }
+                return;
+            }
+
+            if (isPreSong) {
+                size_t insertIdx = 0;
+                while (insertIdx < sections_.size() && sections_[insertIdx].isPreSongSection()) {
+                    ++insertIdx;
+                }
+                SongSection sec;
+                sec.name = secName;
+                sec.lengthBars = bars;
+                sections_.insert(sections_.begin() + static_cast<std::ptrdiff_t>(insertIdx), std::move(sec));
+
+                bool insertedCount = false;
+                const size_t afterIdx = insertIdx + 1;
+                if (afterIdx >= sections_.size() || !sections_[afterIdx].isCountSection()) {
+                    SongSection countSec;
+                    countSec.name = "Count";
+                    countSec.lengthBars = 2;
+                    sections_.insert(sections_.begin() + static_cast<std::ptrdiff_t>(afterIdx), std::move(countSec));
+                    insertedCount = true;
+                }
+                reindexSections();
+                selectedRow_ = static_cast<int>(insertIdx);
+                rowsContent_->setFilterText("");
+                refreshRowsLayout(false);
+                viewport_.setViewPosition(0, 0);
+                updateSummary();
+                syncAnchorWaveformMusicalContext();
+                sectionErrorLabel_.setColour(juce::Label::textColourId, AppTheme::accentGreen);
+                sectionErrorLabel_.setText(
+                    insertedCount
+                        ? "Added Pre Song + Count (2 bars) at start - click Count to adjust length."
+                        : "Added Pre Song at start before Count.",
+                    juce::dontSendNotification);
+                rowsContent_->focusFilterEditor(false);
                 return;
             }
 
@@ -2253,7 +2694,54 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             rowsContent_->setFilterText("");
             refreshRowsLayout(true);
             updateSummary();
+            syncAnchorWaveformMusicalContext();
             rowsContent_->focusFilterEditor(false);
+        }
+
+        void duplicateEditingSection() {
+            hideDropdown();
+            if (editingRow_ < 0 || editingRow_ >= static_cast<int>(sections_.size()) || !rowsContent_) {
+                return;
+            }
+            const int srcRow = editingRow_;
+            const std::string editedName = findCanonicalSectionName(rowsContent_->getFilterText());
+            const int editedBars = rowsContent_->getBarsValue();
+            if (!editedName.empty() && editedBars > 0) {
+                sections_[static_cast<size_t>(srcRow)].name = editedName;
+                sections_[static_cast<size_t>(srcRow)].lengthBars = editedBars;
+            }
+
+            const int insertedIdx = duplicateSectionAt(sections_, srcRow);
+            if (insertedIdx < 0) return;
+
+            selectedRow_ = insertedIdx;
+            editingRow_ = insertedIdx;
+            const auto& dup = sections_[static_cast<size_t>(insertedIdx)];
+            rowsContent_->setFilterText(dup.name);
+            rowsContent_->setBarsValue(dup.lengthBars);
+            rowsContent_->setEditModeVisual(true);
+            sectionErrorLabel_.setText("", juce::dontSendNotification);
+            refreshRowsLayout(false);
+            // Keep newly duplicated row visible inside viewport
+            const int rowBottom = (insertedIdx + 1) * kRowHeight;
+            const int viewY = viewport_.getViewPositionY();
+            const int viewH = viewport_.getViewHeight();
+            if (rowBottom > viewY + viewH) {
+                viewport_.setViewPosition(0, std::max(0, rowBottom - viewH));
+            }
+            updateSummary();
+            syncAnchorWaveformMusicalContext();
+        }
+
+        void moveSectionToInsertionIndex(int fromRow, int insertSlot) {
+            hideDropdown();
+            const int destIdx = reorderSectionToInsertionSlot(sections_, fromRow, insertSlot);
+            if (destIdx < 0) return;
+            selectedRow_ = destIdx;
+            editingRow_ = -1;
+            refreshRowsLayout(false);
+            updateSummary();
+            syncAnchorWaveformMusicalContext();
         }
 
         void reindexSections() {
@@ -2536,6 +3024,102 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                 });
         }
 
+        void applySuggestedChordProSections(const std::vector<SongSection>& suggested,
+                                            const std::string& sourceLabel) {
+            hideDropdown();
+            cancelInlineEdit(false);
+            sections_.clear();
+            sections_.reserve(suggested.size());
+            for (const auto& s : suggested) {
+                SongSection copy;
+                copy.name = s.name;
+                copy.lengthBars = std::max(1, s.lengthBars);
+                sections_.push_back(std::move(copy));
+            }
+            reindexSections();
+            selectedRow_ = -1;
+            refreshRowsLayout(false);
+            updateSummary();
+            syncAnchorWaveformMusicalContext();
+            sectionErrorLabel_.setColour(juce::Label::textColourId, AppTheme::accentGreen);
+            sectionErrorLabel_.setText(
+                "Suggested " + juce::String(sections_.size()) +
+                    (sections_.size() == 1 ? " section from " : " sections from ") +
+                    juce::String::fromUTF8(sourceLabel.c_str()) + " (adjust bar lengths as needed).",
+                juce::dontSendNotification);
+        }
+
+        void importSectionsFromChordProText(const std::string& rawText, const std::string& sourceLabel) {
+            const auto converted = ChordProParser::convertToChordProIfNeeded(rawText);
+            const ChordProDocument doc = ChordProParser::parse(converted.chordProText);
+            const auto suggested = ChordProParser::suggestTrackSections(doc);
+            if (suggested.empty()) {
+                sectionErrorLabel_.setColour(juce::Label::textColourId, AppTheme::warningAmber);
+                sectionErrorLabel_.setText("No recognized section titles found in the ChordPro chart.",
+                                           juce::dontSendNotification);
+                return;
+            }
+
+            if (sections_.empty()) {
+                applySuggestedChordProSections(suggested, sourceLabel);
+                return;
+            }
+
+            juce::String msg = "Replace the " + juce::String(sections_.size()) +
+                               (sections_.size() == 1 ? " existing section" : " existing sections") +
+                               " with " + juce::String(suggested.size()) +
+                               (suggested.size() == 1 ? " suggested section" : " suggested sections") +
+                               " from " + juce::String::fromUTF8(sourceLabel.c_str()) + "?";
+
+            juce::Component::SafePointer<ArrangementDialogContent> safeThis(this);
+            juce::AlertWindow::showOkCancelBox(
+                juce::MessageBoxIconType::QuestionIcon,
+                "Replace Track Sections",
+                msg,
+                "Replace",
+                "Cancel",
+                this,
+                juce::ModalCallbackFunction::create([safeThis, suggested, sourceLabel](int res) {
+                    if (safeThis == nullptr || res == 0) return;
+                    safeThis->applySuggestedChordProSections(suggested, sourceLabel);
+                }));
+        }
+
+        void handleImportSectionsFromChordPro() {
+            hideDropdown();
+            commitActiveEditIfValid();
+
+            if (!songChordSheetPath_.empty()) {
+                std::string readErr;
+                auto textOpt = ChordProService::readChordSheetText(songChordSheetPath_, &readErr);
+                if (!textOpt.has_value()) {
+                    sectionErrorLabel_.setColour(juce::Label::textColourId, AppTheme::dangerRed);
+                    sectionErrorLabel_.setText(readErr.empty()
+                                                   ? "Could not read this song's attached ChordPro chart."
+                                                   : juce::String::fromUTF8(readErr.c_str()),
+                                               juce::dontSendNotification);
+                    return;
+                }
+                importSectionsFromChordProText(*textOpt, "ChordPro");
+                return;
+            }
+
+            chordProChooser_ = std::make_unique<juce::FileChooser>(
+                "Import Track Sections from ChordPro",
+                juce::File::getSpecialLocation(juce::File::userHomeDirectory),
+                "*.cho;*.chopro;*.chordpro;*.pro;*.crd;*.txt");
+            auto flags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles;
+
+            juce::Component::SafePointer<ArrangementDialogContent> safeThis(this);
+            chordProChooser_->launchAsync(flags, [safeThis](const juce::FileChooser& fc) {
+                if (safeThis == nullptr) return;
+                auto file = fc.getResult();
+                if (!file.existsAsFile()) return;
+                const std::string text = file.loadFileAsString().toStdString();
+                safeThis->importSectionsFromChordProText(text, "\"" + file.getFileName().toStdString() + "\"");
+            });
+        }
+
         void openMidiTempoChooser() {
             midiChooser_ = std::make_unique<juce::FileChooser>(
                 "Import MIDI Tempo Map",
@@ -2610,6 +3194,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             clearDirButton_.setEnabled(!running && (dirEditor_.getText().trim().isNotEmpty() ||
                                                     (!tracksCleared_ && !originalArr_.tracks.empty())));
             ytUrlEditor_.setEnabled(!running);
+            ytStemModeBox_.setEnabled(!running);
             confirmButton_.setEnabled(!running);
             extractYtButton_.setButtonText(running ? "Cancel Extract" : "Extract Stems");
             extractYtButton_.setColour(juce::TextButton::buttonColourId,
@@ -2645,9 +3230,15 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             const std::string stagingDir = YouTubeStemService::createStagingDirectory();
             stagingDirs_.push_back(stagingDir);
 
+            const StemSplitMode splitMode = (ytStemModeBox_.getSelectedId() == 6)
+                                                ? StemSplitMode::SixStems
+                                                : StemSplitMode::FourStems;
             extractionProgress_ = 0.02;
             setExtractionUiRunning(true);
-            setStatusMessage("Starting YouTube stem extraction...", AppTheme::tabLiveAccent.brighter(0.25f), false);
+            setStatusMessage(splitMode == StemSplitMode::SixStems
+                                 ? "Starting 6-stem YouTube extraction..."
+                                 : "Starting 4-stem YouTube extraction...",
+                             AppTheme::tabLiveAccent.brighter(0.25f), false);
 
             juce::Component::SafePointer<ArrangementDialogContent> safeThis(this);
             const bool started = stemService_->startUrlExtraction(
@@ -2670,8 +3261,8 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                         }
                     });
                 },
-                [safeThis, stagingDir](const StemExtractionResult& res) {
-                    juce::MessageManager::callAsync([safeThis, stagingDir, res]() {
+                [safeThis, stagingDir, splitMode](const StemExtractionResult& res) {
+                    juce::MessageManager::callAsync([safeThis, stagingDir, splitMode, res]() {
                         if (safeThis == nullptr) return;
                         safeThis->extractionProgress_ = res.success ? 1.0 : 0.0;
                         safeThis->setExtractionUiRunning(false);
@@ -2703,8 +3294,11 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                             return;
                         }
 
+                        juce::String stemSummary = (splitMode == StemSplitMode::SixStems)
+                                                       ? "Drums, Bass, Guitar, Piano, Other, Vocals"
+                                                       : "Drums, Bass, Other, Vocals";
                         juce::String msg = "Extracted " + juce::String(insp.tracks.size()) +
-                                           " stereo stems (Drums.wav, Instruments.wav, Vocals.wav)";
+                                           " stereo stems (" + stemSummary + ")";
                         if (!res.title.empty()) {
                             msg += " from \"" + juce::String::fromUTF8(res.title.c_str()) + "\"";
                         }
@@ -2717,9 +3311,11 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                         std::vector<std::string> extractedPaths;
                         for (const auto& t : insp.tracks) extractedPaths.push_back(t.filePath);
                         safeThis->syncAnchorWaveformAudioFiles(extractedPaths);
+                        safeThis->startAutoBpmDetection(extractedPaths);
                         safeThis->confirmButton_.setEnabled(true);
                     });
-                });
+                },
+                splitMode);
 
             if (!started) {
                 setExtractionUiRunning(false);
@@ -2776,8 +3372,55 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                     std::vector<std::string> chosenPaths;
                     for (const auto& t : insp.tracks) chosenPaths.push_back(t.filePath);
                     safeThis->syncAnchorWaveformAudioFiles(chosenPaths);
+                    safeThis->startAutoBpmDetection(chosenPaths);
                     safeThis->confirmButton_.setEnabled(true);
                 }
+            });
+        }
+
+        void startAutoBpmDetection(std::vector<std::string> audioPaths) {
+            const uint64_t jobGen = bpmJobGen_.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (bpmWorker_.joinable()) {
+                bpmWorker_.join();
+            }
+            detectedBpm_.reset();
+            applyDetectedBpmButton_.setVisible(false);
+            resized();
+
+            if (audioPaths.empty()) return;
+
+            juce::Component::SafePointer<ArrangementDialogContent> safeThis(this);
+            bpmWorker_ = std::thread([this, safeThis, jobGen, paths = std::move(audioPaths)]() {
+                auto res = BpmDetector::detectFromAudioFiles(paths);
+                if (bpmJobGen_.load(std::memory_order_relaxed) != jobGen) {
+                    return;
+                }
+                if (res.bpm < 40 || res.bpm > 240 || res.confidence < 0.08) {
+                    return;
+                }
+                juce::MessageManager::callAsync([safeThis, jobGen, res]() {
+                    if (safeThis == nullptr) return;
+                    if (safeThis->bpmJobGen_.load(std::memory_order_relaxed) != jobGen) return;
+                    const int curTempo = safeThis->tempoEditor_.getText().trim().getIntValue();
+                    safeThis->detectedBpm_ = res.bpm;
+                    juce::String btnText = "Detected ~" + juce::String(res.bpm) + " BPM";
+                    if (curTempo != res.bpm) {
+                        btnText += " - Apply";
+                    } else {
+                        btnText += " (Matches)";
+                    }
+                    safeThis->applyDetectedBpmButton_.setButtonText(btnText);
+                    safeThis->applyDetectedBpmButton_.setEnabled(curTempo != res.bpm);
+                    juce::String tip = "Auto-detected ~" + juce::String(res.bpm) + " BPM";
+                    if (!res.sourceStemName.empty()) {
+                        tip += " from " + juce::String(res.sourceStemName);
+                    }
+                    tip += " (click to apply to arrangement tempo)";
+                    safeThis->applyDetectedBpmButton_.setTooltip(tip);
+                    safeThis->applyDetectedBpmButton_.setVisible(true);
+                    safeThis->resized();
+                    safeThis->repaint();
+                });
             });
         }
 
@@ -2847,6 +3490,13 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                 }
             }
             reindexSections();
+            std::string preSongErr;
+            if (!validatePreSongPlacement(preSongErr)) {
+                setActiveTab(0);
+                sectionErrorLabel_.setColour(juce::Label::textColourId, AppTheme::dangerRed);
+                sectionErrorLabel_.setText(juce::String::fromUTF8(preSongErr.c_str()), juce::dontSendNotification);
+                return;
+            }
             arr.sections = sections_;
 
             // Finalize any in-progress tempo map inline edit or valid bottom row entry
@@ -2901,7 +3551,8 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
     if (isEditMode) {
         initialArr = pendingArrangements_[static_cast<size_t>(*editIndex)];
         if (!initialArr.tracks.empty() && !initialArr.tracks[0].filePath.empty()) {
-            initialDir = juce::File(initialArr.tracks[0].filePath).getParentDirectory().getFullPathName();
+            const std::string resolved = AudioAttachmentService::resolveTrackPath(initialArr.tracks[0].filePath);
+            initialDir = juce::File(resolved).getParentDirectory().getFullPathName();
         }
     } else {
         initialArr.name = pendingArrangements_.empty()
@@ -2954,6 +3605,8 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
         }
     }
 
+    const std::string songChordSheetPath = currentSong_.has_value() ? currentSong_->chordSheetPath : std::string{};
+
     juce::Component::SafePointer<LibraryView> safeView(this);
     auto* content = new ArrangementDialogContent(
         audioEngine_,
@@ -2961,6 +3614,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
         initialArr,
         initialDir,
         std::move(copySources),
+        songChordSheetPath,
         [safeView, editIndex, isEditMode](SongArrangement updatedArr, bool filesChanged, const juce::String& warningStatus) {
             if (safeView == nullptr) return;
             if (isEditMode && *editIndex >= 0 && *editIndex < static_cast<int>(safeView->pendingArrangements_.size())) {
@@ -3063,9 +3717,10 @@ void LibraryView::rebuildTrackWidgets() {
         for (auto& track : activeTracks) {
             FileRowInfo info;
             if (!track.filePath.empty()) {
-                info.fileName = juce::File(track.filePath).getFileName();
+                const std::string resolved = AudioAttachmentService::resolveTrackPath(track.filePath);
+                info.fileName = juce::File(resolved).getFileName();
                 if (track.numChannels <= 0) {
-                    track.numChannels = AudioAttachmentService::getAudioChannelCount(track.filePath);
+                    track.numChannels = AudioAttachmentService::getAudioChannelCount(resolved);
                 }
             } else {
                 info.fileName = track.name;
@@ -3106,15 +3761,21 @@ void LibraryView::saveCurrentSong(bool refreshTrackPanel, bool forceFallbackForE
         s.id = currentSong_->id;
         persistedSong = db_.loadSong(*currentSong_->id);
         if (persistedSong.has_value()) {
+            s.clickAccent = persistedSong->clickAccent;
             s.clickEighths = persistedSong->clickEighths;
             s.clickSixteenths = persistedSong->clickSixteenths;
             s.clickEighthsGain = persistedSong->clickEighthsGain;
             s.clickSixteenthsGain = persistedSong->clickSixteenthsGain;
+            s.chordSheetPath = persistedSong->chordSheetPath;
+            s.printSettings = persistedSong->printSettings;
         } else {
+            s.clickAccent = currentSong_->clickAccent;
             s.clickEighths = currentSong_->clickEighths;
             s.clickSixteenths = currentSong_->clickSixteenths;
             s.clickEighthsGain = currentSong_->clickEighthsGain;
             s.clickSixteenthsGain = currentSong_->clickSixteenthsGain;
+            s.chordSheetPath = currentSong_->chordSheetPath;
+            s.printSettings = currentSong_->printSettings;
         }
     }
 
@@ -3162,6 +3823,7 @@ void LibraryView::saveCurrentSong(bool refreshTrackPanel, bool forceFallbackForE
             if (!arr.id.has_value()) continue;
             for (const auto& pArr : persistedSong->arrangements) {
                 if (pArr.id.has_value() && *pArr.id == *arr.id) {
+                    arr.clickAccent = pArr.clickAccent;
                     arr.clickEighths = pArr.clickEighths;
                     arr.clickSixteenths = pArr.clickSixteenths;
                     arr.clickEighthsGain = pArr.clickEighthsGain;
@@ -3213,6 +3875,8 @@ void LibraryView::saveCurrentSong(bool refreshTrackPanel, bool forceFallbackForE
     }
 
     currentSong_ = saved;
+    addToSetButton_.setEnabled(saved.id.has_value());
+    updateChordSheetControls();
     pendingArrangements_ = saved.arrangements;
     removedArrangementIds_.clear();
     tracksModified_ = false;
@@ -3233,6 +3897,904 @@ void LibraryView::saveCurrentSong(bool refreshTrackPanel, bool forceFallbackForE
 
     refreshSongList();
     setAutoSaveStatus("Saved", AppTheme::accentGreen.withAlpha(0.85f));
+}
+
+bool LibraryView::addCurrentSongToSetlist(int64_t setlistId) {
+    flushPendingAutoSave();
+    if (!currentSong_.has_value() || !currentSong_->id.has_value()) {
+        return false;
+    }
+
+    auto loadedSet = db_.loadSetlist(setlistId);
+    if (!loadedSet.has_value()) {
+        return false;
+    }
+
+    SetlistEntry entry;
+    entry.songId = *currentSong_->id;
+    entry.orderIndex = static_cast<int>(loadedSet->entries.size());
+    if (selectedArrangementIndex_ >= 0 &&
+        selectedArrangementIndex_ < static_cast<int>(pendingArrangements_.size()) &&
+        pendingArrangements_[static_cast<size_t>(selectedArrangementIndex_)].id.has_value()) {
+        entry.arrangementId = pendingArrangements_[static_cast<size_t>(selectedArrangementIndex_)].id;
+        entry.justClick = false;
+    } else if (!currentSong_->arrangements.empty() && currentSong_->arrangements[0].id.has_value()) {
+        entry.arrangementId = currentSong_->arrangements[0].id;
+        entry.justClick = false;
+    } else {
+        entry.justClick = true;
+    }
+
+    loadedSet->entries.push_back(std::move(entry));
+    Setlist saved = db_.saveSetlist(*loadedSet);
+
+    const std::string displayName = saved.name.empty() ? "Setlist" : saved.name;
+    setAutoSaveStatus("Added to " + juce::String(displayName), AppTheme::accentGreen);
+    if (onSongAddedToSetlist && saved.id.has_value()) {
+        onSongAddedToSetlist(*saved.id);
+    }
+    return true;
+}
+
+void LibraryView::handleAddToSetClick() {
+    flushPendingAutoSave();
+    if (!currentSong_.has_value() || !currentSong_->id.has_value()) {
+        return;
+    }
+
+    auto setlists = db_.listSetlists();
+    juce::PopupMenu menu;
+    constexpr int kNewSetItemId = 999999;
+
+    if (setlists.empty()) {
+        menu.addItem(kNewSetItemId, "Create New Setlist & Add");
+    } else {
+        menu.addSectionHeader("Add \"" + juce::String(currentSong_->title) + "\" to set:");
+        for (size_t i = 0; i < setlists.size(); ++i) {
+            if (!setlists[i].id.has_value()) continue;
+            juce::String label = setlists[i].name.empty() ? "Untitled Set" : juce::String(setlists[i].name);
+            if (!setlists[i].setDate.empty()) {
+                label += "  (" + juce::String(setlists[i].setDate) + ")";
+            }
+            menu.addItem(static_cast<int>(i + 1), label);
+        }
+        menu.addSeparator();
+        menu.addItem(kNewSetItemId, "+ Create New Setlist & Add");
+    }
+
+    juce::Component::SafePointer<LibraryView> safeThis(this);
+    menu.showMenuAsync(
+        juce::PopupMenu::Options().withTargetComponent(&addToSetButton_),
+        [safeThis, setlists = std::move(setlists)](int chosenId) {
+            if (safeThis == nullptr || chosenId <= 0) return;
+            if (chosenId == kNewSetItemId) {
+                Setlist s;
+                s.name = "New Setlist";
+                Setlist saved = safeThis->db_.saveSetlist(s);
+                if (saved.id.has_value()) {
+                    safeThis->addCurrentSongToSetlist(*saved.id);
+                }
+                return;
+            }
+            const size_t idx = static_cast<size_t>(chosenId - 1);
+            if (idx < setlists.size() && setlists[idx].id.has_value()) {
+                safeThis->addCurrentSongToSetlist(*setlists[idx].id);
+            }
+        });
+}
+
+void LibraryView::updateChordSheetControls() {
+    const std::string path = currentSong_.has_value() ? currentSong_->chordSheetPath : std::string{};
+    const bool hasChart = !path.empty();
+    viewChordSheetButton_.setEnabled(hasChart);
+    removeChordSheetButton_.setEnabled(hasChart);
+
+    if (hasChart) {
+        editChordSheetButton_.setButtonText("Edit Chart");
+        editChordSheetButton_.setTooltip("Edit this chord sheet with live formatted preview");
+        editChordSheetButton_.setColour(juce::TextButton::buttonColourId, AppTheme::bgPanel.brighter(0.12f));
+
+        const std::string displayName = ChordProService::getDisplayFileName(path);
+        const std::string resolved = ChordProService::resolveChordSheetPath(path);
+        std::error_code ec;
+        const bool existsOnDisk = !resolved.empty() && std::filesystem::exists(resolved, ec);
+        if (existsOnDisk) {
+            chordSheetStatusLabel_.setText(juce::String::fromUTF8(displayName.c_str()),
+                                           juce::dontSendNotification);
+            chordSheetStatusLabel_.setColour(juce::Label::textColourId, AppTheme::accentGreen.brighter(0.2f));
+        } else {
+            chordSheetStatusLabel_.setText(juce::String::fromUTF8(displayName.c_str()) + " (missing file)",
+                                           juce::dontSendNotification);
+            chordSheetStatusLabel_.setColour(juce::Label::textColourId, AppTheme::warningAmber);
+        }
+    } else {
+        editChordSheetButton_.setButtonText("New Chart");
+        editChordSheetButton_.setTooltip("Create a new ChordPro chart manually with live preview");
+        editChordSheetButton_.setColour(juce::TextButton::buttonColourId, AppTheme::accentGreen.darker(0.25f));
+
+        chordSheetStatusLabel_.setText("None attached", juce::dontSendNotification);
+        chordSheetStatusLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
+    }
+}
+
+std::string LibraryView::getCurrentChordSheetPath() const {
+    return currentSong_.has_value() ? currentSong_->chordSheetPath : std::string{};
+}
+
+namespace {
+
+std::string normalizeKeyForLibraryPicker(const std::string& rawKey) {
+    const std::string trimmed = ChordProParser::trim(rawKey);
+    if (trimmed.empty()) return {};
+
+    size_t consumed = 0;
+    const int pc = ChordProParser::noteToPitchClass(trimmed, consumed);
+    if (pc < 0 || consumed == 0) return {};
+
+    const std::string restLower = ChordProParser::toLower(ChordProParser::trim(trimmed.substr(consumed)));
+    const bool isMinor = (!restLower.empty() && restLower[0] == 'm' && restLower.rfind("maj", 0) != 0);
+
+    static const char* kMajorKeys[12] = { "C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B" };
+    static const char* kMinorKeys[12] = { "Cm", "C#m", "Dm", "Ebm", "Em", "Fm", "F#m", "Gm", "Abm", "Am", "Bbm", "Bm" };
+    const int idx = ((pc % 12) + 12) % 12;
+    return isMinor ? kMinorKeys[idx] : kMajorKeys[idx];
+}
+
+std::optional<int> parseTempoBpmFromChordPro(const std::string& rawTempo) {
+    size_t start = 0;
+    while (start < rawTempo.size() && !std::isdigit(static_cast<unsigned char>(rawTempo[start]))) {
+        ++start;
+    }
+    if (start >= rawTempo.size()) return std::nullopt;
+
+    size_t end = start;
+    bool seenDot = false;
+    while (end < rawTempo.size()) {
+        const unsigned char c = static_cast<unsigned char>(rawTempo[end]);
+        if (std::isdigit(c)) {
+            ++end;
+        } else if (c == '.' && !seenDot) {
+            seenDot = true;
+            ++end;
+        } else {
+            break;
+        }
+    }
+    try {
+        const double val = std::stod(rawTempo.substr(start, end - start));
+        if (val > 0.0) {
+            return std::clamp(static_cast<int>(std::lround(val)), 20, 300);
+        }
+    } catch (...) {}
+    return std::nullopt;
+}
+
+std::string normalizeTimeSignatureForLibraryPicker(const std::string& rawSig) {
+    std::string compact;
+    for (unsigned char c : rawSig) {
+        if (!std::isspace(c)) compact.push_back(static_cast<char>(c));
+    }
+    static const char* kSupportedSigs[] = { "4/4", "3/4", "6/8", "12/8", "2/4", "5/4", "7/8" };
+    for (const char* sig : kSupportedSigs) {
+        if (compact == sig) return sig;
+    }
+    return {};
+}
+
+std::string fallbackTitleFromChordProPath(const std::filesystem::path& path) {
+    std::string stem = path.stem().string();
+    if (stem.find(' ') == std::string::npos && stem.find('_') != std::string::npos) {
+        std::replace(stem.begin(), stem.end(), '_', ' ');
+    }
+    stem = ChordProParser::trim(stem);
+    return stem.empty() ? "Untitled Song" : stem;
+}
+
+} // namespace
+
+bool LibraryView::importChordSheetFromFile(const std::string& filePath, std::string* errorOut) {
+    flushPendingAutoSave();
+
+    // Read, auto-convert chords-above-lyrics -> ChordPro if needed, and parse BEFORE autofilling any details
+    std::string parseErr;
+    const std::filesystem::path srcPath(filePath);
+    if (!ChordProService::isSupportedChordSheetExtension(srcPath.extension().string())) {
+        if (errorOut) *errorOut = "Unsupported file format. Please choose a .cho, .chordpro, .chopro, .crd, .pro, or .txt file.";
+        return false;
+    }
+
+    std::string rawText;
+    {
+        auto maybeText = ChordProService::readChordSheetText(filePath, &parseErr);
+        if (!maybeText.has_value()) {
+            if (errorOut) *errorOut = parseErr.empty() ? "Could not read chord sheet file." : parseErr;
+            return false;
+        }
+        rawText = *maybeText;
+    }
+    const auto converted = ChordProParser::convertToChordProIfNeeded(rawText);
+    const ChordProDocument parsed = ChordProParser::parse(converted.chordProText);
+
+    // Ensure a song exists in DB before copying into chord_sheets/<songId>_<title>/
+    if (!currentSong_.has_value() || !currentSong_->id.has_value()) {
+        Song s;
+        const std::string editorTitle = titleEditor_.getText().trim().toStdString();
+        s.title = !editorTitle.empty()
+            ? editorTitle
+            : (!parsed.title.empty() ? parsed.title : fallbackTitleFromChordProPath(srcPath));
+        const std::string editorArtist = artistEditor_.getText().trim().toStdString();
+        s.artist = !editorArtist.empty() ? editorArtist : parsed.artist;
+
+        int tempo = tempoEditor_.getText().getIntValue();
+        if (tempo <= 0 || (tempo == 120 && !parsed.tempo.empty())) {
+            if (auto parsedBpm = parseTempoBpmFromChordPro(parsed.tempo); parsedBpm.has_value()) {
+                tempo = *parsedBpm;
+            }
+        }
+        s.tempo = std::clamp(tempo > 0 ? tempo : 120, 20, 300);
+
+        s.key = keyBox_.getText().toStdString();
+        const std::string normKey = normalizeKeyForLibraryPicker(parsed.key);
+        if (s.key.empty() || (s.key == "C" && !normKey.empty())) {
+            s.key = !normKey.empty() ? normKey : "C";
+        }
+        s.timeSignature = timeSigBox_.getText().toStdString();
+        const std::string normSig = normalizeTimeSignatureForLibraryPicker(parsed.timeSignature);
+        if (s.timeSignature.empty() || (s.timeSignature == "4/4" && !normSig.empty())) {
+            s.timeSignature = !normSig.empty() ? normSig : "4/4";
+        }
+        s.notes = notesEditor_.getText().toStdString();
+        if (s.notes.empty() && !parsed.capo.empty()) {
+            s.notes = "Capo " + parsed.capo;
+        }
+
+        Song saved = db_.saveSong(s);
+        currentSong_ = saved;
+        loadSongToEditor(saved);
+    } else {
+        // Fill blank/default fields on freshly-created "New Song" without overwriting user edits
+        bool metadataUpdated = false;
+        const bool isDefaultNewSong = (currentSong_->title == "New Song" || currentSong_->title == "Untitled Song");
+        if (isDefaultNewSong && !parsed.title.empty()) {
+            titleEditor_.setText(juce::String::fromUTF8(parsed.title.c_str()), false);
+            metadataUpdated = true;
+        }
+        if (artistEditor_.getText().trim().isEmpty() && !parsed.artist.empty()) {
+            artistEditor_.setText(juce::String::fromUTF8(parsed.artist.c_str()), false);
+            metadataUpdated = true;
+        }
+        if (isDefaultNewSong) {
+            if (auto parsedBpm = parseTempoBpmFromChordPro(parsed.tempo); parsedBpm.has_value()) {
+                tempoEditor_.setText(juce::String(*parsedBpm), false);
+                metadataUpdated = true;
+            }
+        }
+        if (isDefaultNewSong) {
+            const std::string normKey = normalizeKeyForLibraryPicker(parsed.key);
+            if (!normKey.empty()) {
+                keyBox_.setText(juce::String::fromUTF8(normKey.c_str()), juce::dontSendNotification);
+                metadataUpdated = true;
+            }
+        }
+        if (isDefaultNewSong) {
+            const std::string normSig = normalizeTimeSignatureForLibraryPicker(parsed.timeSignature);
+            if (!normSig.empty()) {
+                timeSigBox_.setText(juce::String::fromUTF8(normSig.c_str()), juce::dontSendNotification);
+                metadataUpdated = true;
+            }
+        }
+        if (notesEditor_.getText().trim().isEmpty() && !parsed.capo.empty()) {
+            notesEditor_.setText(juce::String::fromUTF8(("Capo " + parsed.capo).c_str()), false);
+            metadataUpdated = true;
+        }
+        if (metadataUpdated) {
+            saveCurrentSong(false, false);
+        }
+    }
+
+    if (!currentSong_.has_value() || !currentSong_->id.has_value()) {
+        if (errorOut) *errorOut = "Could not save song before importing chord sheet.";
+        return false;
+    }
+
+    std::string importErr;
+    auto storedRelPath = ChordProService::importChordSheetForSong(
+        *currentSong_->id, currentSong_->title, srcPath, &importErr);
+    if (!storedRelPath.has_value()) {
+        if (errorOut) *errorOut = importErr;
+        return false;
+    }
+
+    db_.updateSongChordSheetPath(*currentSong_->id, *storedRelPath);
+    currentSong_->chordSheetPath = *storedRelPath;
+    updateChordSheetControls();
+    refreshSongList();
+    setAutoSaveStatus(converted.wasConverted ? "Converted & imported chord sheet" : "Chord sheet imported",
+                      AppTheme::accentGreen.withAlpha(0.9f));
+    return true;
+}
+
+bool LibraryView::saveManualChordSheetText(const std::string& rawText, std::string* errorOut) {
+    flushPendingAutoSave();
+
+    const ChordProDocument parsed = ChordProParser::parse(rawText);
+
+    // Ensure a song exists in DB before saving into chord_sheets/<songId>_<title>/
+    if (!currentSong_.has_value() || !currentSong_->id.has_value()) {
+        Song s;
+        const std::string editorTitle = titleEditor_.getText().trim().toStdString();
+        s.title = !editorTitle.empty()
+            ? editorTitle
+            : (!parsed.title.empty() ? parsed.title : "Untitled Song");
+        const std::string editorArtist = artistEditor_.getText().trim().toStdString();
+        s.artist = !editorArtist.empty() ? editorArtist : parsed.artist;
+
+        int tempo = tempoEditor_.getText().getIntValue();
+        if (tempo <= 0 && !parsed.tempo.empty()) {
+            try { tempo = std::stoi(parsed.tempo); } catch (...) {}
+        }
+        s.tempo = std::clamp(tempo > 0 ? tempo : 120, 20, 300);
+
+        s.key = keyBox_.getText().toStdString();
+        if (s.key.empty() || (s.key == "C" && !parsed.key.empty())) {
+            s.key = !parsed.key.empty() ? parsed.key : "C";
+        }
+        s.timeSignature = timeSigBox_.getText().toStdString();
+        if (s.timeSignature.empty() || (s.timeSignature == "4/4" && !parsed.timeSignature.empty())) {
+            s.timeSignature = !parsed.timeSignature.empty() ? parsed.timeSignature : "4/4";
+        }
+        s.notes = notesEditor_.getText().toStdString();
+
+        Song saved = db_.saveSong(s);
+        currentSong_ = saved;
+        loadSongToEditor(saved);
+    } else {
+        bool metadataUpdated = false;
+        const bool isDefaultNewSong = (currentSong_->title == "New Song" || currentSong_->title == "Untitled Song");
+        if (isDefaultNewSong && !parsed.title.empty()) {
+            titleEditor_.setText(juce::String::fromUTF8(parsed.title.c_str()), false);
+            metadataUpdated = true;
+        }
+        if (artistEditor_.getText().trim().isEmpty() && !parsed.artist.empty()) {
+            artistEditor_.setText(juce::String::fromUTF8(parsed.artist.c_str()), false);
+            metadataUpdated = true;
+        }
+        if (isDefaultNewSong && !parsed.tempo.empty()) {
+            try {
+                int bpm = std::clamp(std::stoi(parsed.tempo), 20, 300);
+                tempoEditor_.setText(juce::String(bpm), false);
+                metadataUpdated = true;
+            } catch (...) {}
+        }
+        if (isDefaultNewSong && !parsed.key.empty()) {
+            keyBox_.setText(juce::String::fromUTF8(parsed.key.c_str()), juce::dontSendNotification);
+            metadataUpdated = true;
+        }
+        if (isDefaultNewSong && !parsed.timeSignature.empty()) {
+            timeSigBox_.setText(juce::String::fromUTF8(parsed.timeSignature.c_str()), juce::dontSendNotification);
+            metadataUpdated = true;
+        }
+        if (metadataUpdated) {
+            saveCurrentSong(false, false);
+        }
+    }
+
+    if (!currentSong_.has_value() || !currentSong_->id.has_value()) {
+        if (errorOut) *errorOut = "Could not save song before storing chord sheet.";
+        return false;
+    }
+
+    std::string saveErr;
+    auto storedRelPath = ChordProService::saveChordSheetTextForSong(
+        *currentSong_->id, currentSong_->title, rawText, currentSong_->chordSheetPath, &saveErr);
+    if (!storedRelPath.has_value()) {
+        if (errorOut) *errorOut = saveErr;
+        return false;
+    }
+
+    db_.updateSongChordSheetPath(*currentSong_->id, *storedRelPath);
+    currentSong_->chordSheetPath = *storedRelPath;
+    updateChordSheetControls();
+    refreshSongList();
+    setAutoSaveStatus("Chord sheet saved", AppTheme::accentGreen.withAlpha(0.9f));
+    return true;
+}
+
+bool LibraryView::removeCurrentChordSheet() {
+    if (!currentSong_.has_value() || !currentSong_->id.has_value() || currentSong_->chordSheetPath.empty()) {
+        return false;
+    }
+    const int64_t songId = *currentSong_->id;
+    chordSheetWindow_.reset();
+    ChordProService::removeSongChordSheet(songId);
+    db_.updateSongChordSheetPath(songId, "");
+    currentSong_->chordSheetPath.clear();
+    updateChordSheetControls();
+    refreshSongList();
+    setAutoSaveStatus("Chord sheet removed", AppTheme::textMuted);
+    return true;
+}
+
+void LibraryView::handleNewSongClick() {
+    juce::PopupMenu menu;
+    menu.addItem(1, "Enter Manually");
+    menu.addItem(2, "Add from ChordPro... (1 or Multiple Files)");
+    menu.addItem(3, "Import ChordPro Folder...");
+
+    juce::Component::SafePointer<LibraryView> safeThis(this);
+    menu.showMenuAsync(
+        juce::PopupMenu::Options().withTargetComponent(&newSongButton_),
+        [safeThis](int chosenId) {
+            if (safeThis == nullptr || chosenId <= 0) return;
+            if (chosenId == 1) {
+                safeThis->startManualNewSong();
+            } else if (chosenId == 2) {
+                safeThis->handleNewSongFromChordPro();
+            } else if (chosenId == 3) {
+                safeThis->handleNewSongsFromChordProFolder();
+            }
+        });
+}
+
+void LibraryView::startManualNewSong() {
+    flushPendingAutoSave();
+    if (searchEditor_.getText().isNotEmpty()) {
+        searchEditor_.setText("", false);
+        searchClearButton_.setVisible(false);
+        applySongFilter(false);
+        resized();
+    }
+    songListBox_.deselectAllRows();
+    clearEditor();
+    titleEditor_.grabKeyboardFocus();
+}
+
+bool LibraryView::createSongFromChordProFile(const std::string& filePath, std::string* errorOut) {
+    flushPendingAutoSave();
+
+    const std::filesystem::path srcPath(filePath);
+    if (!ChordProService::isSupportedChordSheetExtension(srcPath.extension().string())) {
+        if (errorOut) *errorOut = "Unsupported file format. Please choose a .cho, .chordpro, .chopro, .crd, .pro, or .txt file.";
+        return false;
+    }
+
+    std::string readErr;
+    auto maybeText = ChordProService::readChordSheetText(filePath, &readErr);
+    if (!maybeText.has_value()) {
+        if (errorOut) *errorOut = readErr.empty() ? "Could not read chord sheet file." : readErr;
+        return false;
+    }
+
+    // Recognize non-ChordPro chords-over-lyrics text files and convert to ChordPro BEFORE autofilling song details
+    const auto converted = ChordProParser::convertToChordProIfNeeded(*maybeText);
+    const ChordProDocument parsed = ChordProParser::parse(converted.chordProText);
+
+    // Populate song details from any metadata present in the ChordPro file; do NOT create arrangements.
+    Song s;
+    s.title = !parsed.title.empty() ? parsed.title : fallbackTitleFromChordProPath(srcPath);
+    s.artist = parsed.artist;
+    s.tempo = parseTempoBpmFromChordPro(parsed.tempo).value_or(120);
+    const std::string normKey = normalizeKeyForLibraryPicker(parsed.key);
+    s.key = !normKey.empty() ? normKey : "C";
+    const std::string normSig = normalizeTimeSignatureForLibraryPicker(parsed.timeSignature);
+    s.timeSignature = !normSig.empty() ? normSig : "4/4";
+    if (!parsed.capo.empty()) {
+        s.notes = "Capo " + parsed.capo;
+    }
+    s.arrangements.clear();
+
+    Song saved = db_.saveSong(s);
+    if (!saved.id.has_value()) {
+        if (errorOut) *errorOut = "Could not create song in database.";
+        return false;
+    }
+
+    std::string importErr;
+    auto storedRelPath = ChordProService::importChordSheetForSong(
+        *saved.id, saved.title, srcPath, &importErr);
+    if (storedRelPath.has_value()) {
+        db_.updateSongChordSheetPath(*saved.id, *storedRelPath);
+        saved.chordSheetPath = *storedRelPath;
+    } else if (errorOut) {
+        *errorOut = importErr;
+    }
+
+    if (searchEditor_.getText().isNotEmpty()) {
+        searchEditor_.setText("", false);
+        searchClearButton_.setVisible(false);
+        resized();
+    }
+
+    currentSong_ = saved;
+    loadSongToEditor(saved);
+    refreshSongList();
+    setAutoSaveStatus(converted.wasConverted ? "Converted & added from ChordPro" : "Added from ChordPro",
+                      AppTheme::accentGreen.withAlpha(0.9f));
+    return storedRelPath.has_value();
+}
+
+int LibraryView::importPreparedChordProCandidates(const std::vector<BatchChordProCandidate>& candidates) {
+    flushPendingAutoSave();
+
+    int importedCount = 0;
+    std::optional<Song> lastImported;
+
+    for (const auto& cand : candidates) {
+        if (!cand.selected || cand.hasError) continue;
+
+        Song s;
+        s.title = ChordProParser::trim(cand.title);
+        if (s.title.empty()) {
+            s.title = fallbackTitleFromChordProPath(std::filesystem::path(cand.sourcePath));
+        }
+        s.artist = ChordProParser::trim(cand.artist);
+        s.tempo = std::clamp(cand.tempo > 0 ? cand.tempo : 120, 20, 300);
+        const std::string normKey = normalizeKeyForLibraryPicker(cand.key);
+        s.key = !normKey.empty() ? normKey : "C";
+        const std::string normSig = normalizeTimeSignatureForLibraryPicker(cand.timeSignature);
+        s.timeSignature = !normSig.empty() ? normSig : "4/4";
+        s.notes = cand.notes;
+        s.arrangements.clear();
+
+        Song saved = db_.saveSong(s);
+        if (!saved.id.has_value()) continue;
+
+        std::string saveErr;
+        auto storedRelPath = ChordProService::saveChordSheetTextForSong(
+            *saved.id, saved.title, cand.convertedChordProText, "", &saveErr);
+        if (storedRelPath.has_value()) {
+            db_.updateSongChordSheetPath(*saved.id, *storedRelPath);
+            saved.chordSheetPath = *storedRelPath;
+        }
+        lastImported = saved;
+        ++importedCount;
+    }
+
+    if (importedCount > 0 && lastImported.has_value()) {
+        if (searchEditor_.getText().isNotEmpty()) {
+            searchEditor_.setText("", false);
+            searchClearButton_.setVisible(false);
+            resized();
+        }
+        currentSong_ = *lastImported;
+        loadSongToEditor(*lastImported);
+        refreshSongList();
+        setAutoSaveStatus(importedCount == 1
+                              ? "Added 1 song from ChordPro"
+                              : ("Imported " + juce::String(importedCount) + " songs from ChordPro"),
+                          AppTheme::accentGreen.withAlpha(0.95f));
+    }
+    return importedCount;
+}
+
+void LibraryView::openBatchChordProReview(const std::vector<std::string>& filePaths) {
+    if (filePaths.empty()) {
+        juce::AlertWindow::showMessageBoxAsync(
+            juce::MessageBoxIconType::InfoIcon,
+            "No Chord Sheets Found",
+            "No supported ChordPro or text files (.cho, .chordpro, .chopro, .crd, .pro, .txt) were found.");
+        return;
+    }
+
+    auto existingSongs = db_.listSongs();
+    auto candidates = BatchChordProImportDialog::prepareCandidates(filePaths, existingSongs);
+
+    juce::Component::SafePointer<LibraryView> safeThis(this);
+    auto* content = new BatchChordProImportDialog(
+        std::move(candidates),
+        std::move(existingSongs),
+        [safeThis](std::vector<BatchChordProCandidate> confirmed) {
+            if (safeThis != nullptr) {
+                safeThis->importPreparedChordProCandidates(confirmed);
+            }
+        });
+
+    juce::DialogWindow::LaunchOptions opts;
+    opts.content.setOwned(content);
+    opts.dialogTitle = "Review ChordPro Batch Import";
+    opts.dialogBackgroundColour = AppTheme::bgDark;
+    opts.escapeKeyTriggersCloseButton = true;
+    opts.useNativeTitleBar = true;
+    opts.resizable = true;
+    opts.componentToCentreAround = this;
+    opts.launchAsync();
+}
+
+void LibraryView::handleNewSongFromChordPro() {
+    flushPendingAutoSave();
+    fileChooser_ = std::make_unique<juce::FileChooser>(
+        "Add Song(s) from ChordPro",
+        juce::File::getSpecialLocation(juce::File::userHomeDirectory),
+        "*.cho;*.chordpro;*.chopro;*.crd;*.pro;*.txt");
+
+    juce::Component::SafePointer<LibraryView> safeThis(this);
+    fileChooser_->launchAsync(
+        juce::FileBrowserComponent::openMode |
+            juce::FileBrowserComponent::canSelectFiles |
+            juce::FileBrowserComponent::canSelectMultipleItems,
+        [safeThis](const juce::FileChooser& chooser) {
+            if (safeThis == nullptr) return;
+            const auto results = chooser.getResults();
+            if (results.isEmpty()) return;
+
+            if (results.size() == 1) {
+                const auto chosen = results[0];
+                if (!chosen.existsAsFile()) return;
+                std::string err;
+                if (!safeThis->createSongFromChordProFile(chosen.getFullPathName().toStdString(), &err)) {
+                    juce::AlertWindow::showMessageBoxAsync(
+                        juce::MessageBoxIconType::WarningIcon,
+                        "Add from ChordPro Failed",
+                        err.empty() ? "Could not create song from the selected ChordPro file." : juce::String(err));
+                }
+                return;
+            }
+
+            std::vector<std::string> paths;
+            paths.reserve(static_cast<size_t>(results.size()));
+            for (const auto& f : results) {
+                if (f.existsAsFile()) {
+                    paths.push_back(f.getFullPathName().toStdString());
+                }
+            }
+            safeThis->openBatchChordProReview(paths);
+        });
+}
+
+void LibraryView::handleNewSongsFromChordProFolder() {
+    flushPendingAutoSave();
+    fileChooser_ = std::make_unique<juce::FileChooser>(
+        "Import Folder of ChordPro / Chord Sheet Files",
+        juce::File::getSpecialLocation(juce::File::userHomeDirectory));
+
+    juce::Component::SafePointer<LibraryView> safeThis(this);
+    fileChooser_->launchAsync(
+        juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+        [safeThis](const juce::FileChooser& chooser) {
+            if (safeThis == nullptr) return;
+            const auto dir = chooser.getResult();
+            if (!dir.isDirectory()) return;
+            auto files = BatchChordProImportDialog::collectChordFilesInDirectory(dir.getFullPathName().toStdString());
+            safeThis->openBatchChordProReview(files);
+        });
+}
+
+void LibraryView::handleImportChordSheet() {
+    fileChooser_ = std::make_unique<juce::FileChooser>(
+        "Import ChordPro Chord Sheet",
+        juce::File::getSpecialLocation(juce::File::userHomeDirectory),
+        "*.cho;*.chordpro;*.chopro;*.crd;*.pro;*.txt");
+
+    juce::Component::SafePointer<LibraryView> safeThis(this);
+    fileChooser_->launchAsync(
+        juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [safeThis](const juce::FileChooser& chooser) {
+            if (safeThis == nullptr) return;
+            const auto chosen = chooser.getResult();
+            if (!chosen.existsAsFile()) return;
+
+            std::string err;
+            if (!safeThis->importChordSheetFromFile(chosen.getFullPathName().toStdString(), &err)) {
+                juce::AlertWindow::showMessageBoxAsync(
+                    juce::MessageBoxIconType::WarningIcon,
+                    "Chord Sheet Import Failed",
+                    err.empty() ? "Could not import the selected chord sheet file." : juce::String(err));
+                return;
+            }
+
+            // If the chart viewer window is currently open, refresh it immediately
+            if (safeThis->chordSheetWindow_ != nullptr && safeThis->chordSheetWindow_->isVisible()) {
+                safeThis->handleViewChordSheet();
+            }
+        });
+}
+
+void LibraryView::handleViewChordSheet() {
+    openChordSheetWindow(false);
+}
+
+void LibraryView::handleEditOrCreateChordSheet() {
+    openChordSheetWindow(true);
+}
+
+void LibraryView::openChordSheetWindow(bool startInEditMode) {
+    flushPendingAutoSave();
+
+    const bool hasAttachedPath = currentSong_.has_value() && !currentSong_->chordSheetPath.empty();
+    if (!hasAttachedPath && !startInEditMode) return;
+
+    // Resolve song metadata (preferring selected arrangement when available)
+    std::string displayTitle = currentSong_.has_value()
+        ? currentSong_->title
+        : titleEditor_.getText().trim().toStdString();
+    std::string displayArtist = currentSong_.has_value()
+        ? currentSong_->artist
+        : artistEditor_.getText().trim().toStdString();
+    std::string displayKey = currentSong_.has_value()
+        ? currentSong_->key
+        : keyBox_.getText().toStdString();
+    int displayTempoInt = currentSong_.has_value()
+        ? currentSong_->tempo
+        : std::clamp(tempoEditor_.getText().getIntValue() > 0 ? tempoEditor_.getText().getIntValue() : 120, 20, 300);
+    std::string displayTimeSig = currentSong_.has_value()
+        ? currentSong_->timeSignature
+        : timeSigBox_.getText().toStdString();
+
+    if (selectedArrangementIndex_ >= 0 &&
+        selectedArrangementIndex_ < static_cast<int>(pendingArrangements_.size())) {
+        const auto& arr = pendingArrangements_[static_cast<size_t>(selectedArrangementIndex_)];
+        if (!arr.key.empty()) displayKey = arr.key;
+        if (arr.tempo > 0) displayTempoInt = arr.tempo;
+        if (!arr.timeSignature.empty()) displayTimeSig = arr.timeSignature;
+    }
+    if (displayKey.empty()) displayKey = "C";
+    if (displayTimeSig.empty()) displayTimeSig = "4/4";
+    const std::string displayTempo = std::to_string(displayTempoInt);
+
+    std::string chartText;
+    bool isNewChart = !hasAttachedPath;
+    if (hasAttachedPath) {
+        std::string readErr;
+        auto textOpt = ChordProService::readChordSheetText(currentSong_->chordSheetPath, &readErr);
+        if (textOpt.has_value()) {
+            chartText = *textOpt;
+        } else if (startInEditMode) {
+            // File missing on disk, let user recreate it cleanly in Edit mode
+            chartText = ChordProService::buildChordProTemplate(
+                displayTitle, displayArtist, displayKey, displayTempoInt, displayTimeSig);
+            isNewChart = true;
+        } else {
+            juce::AlertWindow::showMessageBoxAsync(
+                juce::MessageBoxIconType::WarningIcon,
+                "Chord Sheet Unavailable",
+                readErr.empty() ? "Could not open the attached chord sheet." : juce::String(readErr));
+            updateChordSheetControls();
+            return;
+        }
+    } else {
+        chartText = ChordProService::buildChordProTemplate(
+            displayTitle, displayArtist, displayKey, displayTempoInt, displayTimeSig);
+    }
+
+    class ChordSheetDialogWindow : public juce::DialogWindow {
+    public:
+        ChordSheetDialogWindow(const juce::String& title, std::function<void()> onClose)
+            : juce::DialogWindow(title, AppTheme::bgDark, true, true),
+              onClose_(std::move(onClose)) {}
+
+        void closeButtonPressed() override {
+            if (onClose_) onClose_();
+        }
+
+    private:
+        std::function<void()> onClose_;
+    };
+
+    const juce::String windowTitle = "Chord Sheet - " +
+        juce::String::fromUTF8((displayTitle.empty() ? "Untitled Song" : displayTitle).c_str());
+
+    auto viewer = std::make_unique<ChordSheetViewerComponent>(
+        chartText,
+        displayTitle,
+        displayArtist,
+        displayKey,
+        displayTempo,
+        displayTimeSig,
+        startInEditMode,
+        isNewChart);
+
+    juce::Component::SafePointer<LibraryView> safeThis(this);
+    const std::optional<int64_t> targetSongId = currentSong_.has_value() ? currentSong_->id : std::nullopt;
+    if (currentSong_.has_value()) {
+        viewer->setSavedPrintSettings(currentSong_->printSettings);
+    }
+    viewer->onPrintSettingsChanged = [safeThis, targetSongId](const SongPrintSettings& settings) {
+        if (safeThis == nullptr) return;
+        std::optional<int64_t> effectiveSongId = targetSongId;
+        if (!effectiveSongId.has_value() && safeThis->currentSong_.has_value() && safeThis->currentSong_->id.has_value()) {
+            effectiveSongId = safeThis->currentSong_->id;
+        }
+        if (effectiveSongId.has_value()) {
+            try {
+                safeThis->db_.updateSongPrintSettings(*effectiveSongId, settings);
+            } catch (...) {
+                return;
+            }
+            if (safeThis->currentSong_.has_value() && safeThis->currentSong_->id.has_value() &&
+                *safeThis->currentSong_->id == *effectiveSongId) {
+                safeThis->currentSong_->printSettings = settings;
+            }
+            for (auto& song : safeThis->songs_) {
+                if (song.id.has_value() && *song.id == *effectiveSongId) {
+                    song.printSettings = settings;
+                    break;
+                }
+            }
+        } else if (safeThis->currentSong_.has_value()) {
+            safeThis->currentSong_->printSettings = settings;
+        }
+    };
+    viewer->onSaveText = [safeThis, targetSongId](const std::string& newRawText, std::string* errOut) -> bool {
+        if (safeThis == nullptr) return false;
+        if (targetSongId.has_value()) {
+            // Ensure we save to the same song that opened this chart
+            if (!safeThis->currentSong_.has_value() || !safeThis->currentSong_->id.has_value() ||
+                *safeThis->currentSong_->id != *targetSongId) {
+                auto targetSong = safeThis->db_.loadSong(*targetSongId);
+                if (!targetSong.has_value()) {
+                    if (errOut) *errOut = "Song no longer exists in library.";
+                    return false;
+                }
+                auto stored = ChordProService::saveChordSheetTextForSong(
+                    *targetSong->id, targetSong->title, newRawText, targetSong->chordSheetPath, errOut);
+                if (!stored.has_value()) return false;
+                safeThis->db_.updateSongChordSheetPath(*targetSong->id, *stored);
+                safeThis->refreshSongList();
+                return true;
+            }
+        }
+        return safeThis->saveManualChordSheetText(newRawText, errOut);
+    };
+    viewer->onReplaceClicked = [safeThis]() {
+        if (safeThis != nullptr) safeThis->handleImportChordSheet();
+    };
+    viewer->onCloseClicked = [safeThis]() {
+        if (safeThis != nullptr) safeThis->chordSheetWindow_.reset();
+    };
+
+    const int defaultW = startInEditMode ? 1060 : 860;
+    const int defaultH = 760;
+
+    if (!chordSheetWindow_) {
+        chordSheetWindow_ = std::make_unique<ChordSheetDialogWindow>(windowTitle, [safeThis]() {
+            if (safeThis != nullptr) safeThis->chordSheetWindow_.reset();
+        });
+        chordSheetWindow_->setUsingNativeTitleBar(true);
+        chordSheetWindow_->setResizable(true, true);
+        chordSheetWindow_->setResizeLimits(620, 460, 1800, 1400);
+        viewer->setSize(defaultW, defaultH);
+        chordSheetWindow_->setContentOwned(viewer.release(), true);
+        chordSheetWindow_->centreAroundComponent(this, defaultW, defaultH);
+        chordSheetWindow_->setVisible(true);
+    } else {
+        chordSheetWindow_->setName(windowTitle);
+        const int prevW = std::max(defaultW, chordSheetWindow_->getContentComponent()
+                                            ? chordSheetWindow_->getContentComponent()->getWidth()
+                                            : defaultW);
+        const int prevH = std::max(460, chordSheetWindow_->getContentComponent()
+                                            ? chordSheetWindow_->getContentComponent()->getHeight()
+                                            : defaultH);
+        viewer->setSize(prevW, prevH);
+        chordSheetWindow_->setContentOwned(viewer.release(), true);
+        chordSheetWindow_->setVisible(true);
+        chordSheetWindow_->toFront(true);
+    }
+}
+
+void LibraryView::handleRemoveChordSheet() {
+    if (!currentSong_.has_value() || !currentSong_->id.has_value() || currentSong_->chordSheetPath.empty()) {
+        return;
+    }
+
+    const int64_t songId = *currentSong_->id;
+    const std::string fileName = ChordProService::getDisplayFileName(currentSong_->chordSheetPath);
+    juce::Component::SafePointer<LibraryView> safeThis(this);
+    juce::AlertWindow::showOkCancelBox(
+        juce::MessageBoxIconType::WarningIcon,
+        "Remove Chord Sheet",
+        "Remove \"" + juce::String::fromUTF8(fileName.c_str()) + "\" from this song?\n\n"
+        "This will delete the stored chord sheet copy from app storage.",
+        "Remove",
+        "Cancel",
+        this,
+        juce::ModalCallbackFunction::create([safeThis, songId](int result) {
+            if (safeThis == nullptr || result == 0) return;
+            if (!safeThis->currentSong_.has_value() || !safeThis->currentSong_->id.has_value() ||
+                *safeThis->currentSong_->id != songId) {
+                return;
+            }
+            safeThis->removeCurrentChordSheet();
+        }));
 }
 
 void LibraryView::paint(juce::Graphics& g) {
@@ -3268,7 +4830,10 @@ void LibraryView::resized() {
     // Right column: Editor
     auto rightCol = area;
     auto headerRow = rightCol.removeFromTop(28);
-    autoSaveStatusLabel_.setBounds(headerRow.removeFromRight(80));
+    addToSetButton_.setBounds(headerRow.removeFromRight(106));
+    headerRow.removeFromRight(8);
+    autoSaveStatusLabel_.setBounds(headerRow.removeFromRight(140));
+    headerRow.removeFromRight(8);
     headerLabel_.setBounds(headerRow);
     rightCol.removeFromTop(12);
 
@@ -3287,22 +4852,37 @@ void LibraryView::resized() {
     rightCol.removeFromTop(gap);
     auto row3 = rightCol.removeFromTop(rowH);
     tempoLabel_.setBounds(row3.removeFromLeft(100));
-    tempoEditor_.setBounds(row3.removeFromLeft(80));
+    tempoEditor_.setBounds(row3.removeFromLeft(64));
+    row3.removeFromLeft(4);
+    tempoTapButton_.setBounds(row3.removeFromLeft(42));
 
-    row3.removeFromLeft(16);
-    keyLabel_.setBounds(row3.removeFromLeft(40));
-    keyBox_.setBounds(row3.removeFromLeft(80));
+    row3.removeFromLeft(14);
+    keyLabel_.setBounds(row3.removeFromLeft(38));
+    keyBox_.setBounds(row3.removeFromLeft(76));
 
-    row3.removeFromLeft(16);
-    timeSigLabel_.setBounds(row3.removeFromLeft(110));
-    timeSigBox_.setBounds(row3.removeFromLeft(80));
+    row3.removeFromLeft(14);
+    timeSigLabel_.setBounds(row3.removeFromLeft(106));
+    timeSigBox_.setBounds(row3.removeFromLeft(76));
 
     rightCol.removeFromTop(gap);
     auto row4 = rightCol.removeFromTop(54);
     notesLabel_.setBounds(row4.removeFromLeft(100));
     notesEditor_.setBounds(row4);
 
-    rightCol.removeFromTop(14);
+    rightCol.removeFromTop(gap);
+    auto chordRow = rightCol.removeFromTop(28);
+    chordSheetLabel_.setBounds(chordRow.removeFromLeft(100));
+    removeChordSheetButton_.setBounds(chordRow.removeFromRight(68));
+    chordRow.removeFromRight(6);
+    importChordSheetButton_.setBounds(chordRow.removeFromRight(76));
+    chordRow.removeFromRight(6);
+    editChordSheetButton_.setBounds(chordRow.removeFromRight(84));
+    chordRow.removeFromRight(6);
+    viewChordSheetButton_.setBounds(chordRow.removeFromRight(82));
+    chordRow.removeFromRight(8);
+    chordSheetStatusLabel_.setBounds(chordRow);
+
+    rightCol.removeFromTop(12);
     auto attachRow1 = rightCol.removeFromTop(28);
     attachmentHeader_.setBounds(attachRow1.removeFromLeft(110));
     arrangementPicker_.setBounds(attachRow1);

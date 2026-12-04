@@ -1,6 +1,7 @@
 #include "OpenSetView.h"
 #include "../../Common/AppTheme.h"
 #include "../Widgets/CalendarPopupComponent.h"
+#include "../Widgets/SetlistPrintDialogComponent.h"
 #include "../Widgets/TimePopupComponent.h"
 #include <algorithm>
 #include <cctype>
@@ -44,6 +45,81 @@ std::vector<std::string> splitTokens(const std::string& norm) {
 }
 
 } // namespace
+
+class OpenSetView::DraggableSetlistListBox : public juce::ListBox,
+                                             public juce::DragAndDropTarget {
+public:
+    explicit DraggableSetlistListBox(OpenSetView& owner) : owner_(owner) {}
+
+    bool isInterestedInDragSource(const SourceDetails& details) override {
+        return details.description.toString().startsWith("setlist_row:");
+    }
+
+    void itemDragEnter(const SourceDetails& details) override {
+        updateInsertIndex(details.localPosition.y);
+    }
+
+    void itemDragMove(const SourceDetails& details) override {
+        updateInsertIndex(details.localPosition.y);
+    }
+
+    void itemDragExit(const SourceDetails&) override {
+        clearDropIndicator();
+    }
+
+    void itemDropped(const SourceDetails& details) override {
+        const juce::String desc = details.description.toString();
+        const int insertSlot = dropInsertIndex_;
+        clearDropIndicator();
+
+        if (!desc.startsWith("setlist_row:") || insertSlot < 0) return;
+        const int fromRow = desc.fromFirstOccurrenceOf("setlist_row:", false, false).getIntValue();
+        const int targetRow = (insertSlot > fromRow) ? (insertSlot - 1) : insertSlot;
+        owner_.reorderEntry(fromRow, targetRow);
+    }
+
+    void paintOverChildren(juce::Graphics& g) override {
+        if (dropInsertIndex_ < 0) return;
+        const int rowH = std::max(1, getRowHeight());
+        const int numRows = owner_.getNumRows();
+        const int clampedSlot = std::clamp(dropInsertIndex_, 0, numRows);
+        const int scrollY = getViewport() ? getViewport()->getViewPositionY() : 0;
+        const float y = static_cast<float>(clampedSlot * rowH - scrollY);
+        if (y < -2.0f || y > static_cast<float>(getHeight()) + 2.0f) return;
+
+        const float clampedY = std::clamp(y, 1.5f, static_cast<float>(getHeight()) - 1.5f);
+        g.setColour(AppTheme::tabLiveAccent.brighter(0.25f));
+        g.fillRect(6.0f, clampedY - 1.5f, static_cast<float>(std::max(0, getWidth() - 12)), 3.0f);
+        g.fillEllipse(3.0f, clampedY - 3.5f, 7.0f, 7.0f);
+    }
+
+private:
+    OpenSetView& owner_;
+    int dropInsertIndex_ = -1;
+
+    void updateInsertIndex(int localY) {
+        const int numRows = owner_.getNumRows();
+        if (numRows <= 0) {
+            clearDropIndicator();
+            return;
+        }
+        const int rowH = std::max(1, getRowHeight());
+        const int scrollY = getViewport() ? getViewport()->getViewPositionY() : 0;
+        const int contentY = std::max(0, localY + scrollY);
+        const int slot = std::clamp((contentY + rowH / 2) / rowH, 0, numRows);
+        if (slot != dropInsertIndex_) {
+            dropInsertIndex_ = slot;
+            repaint();
+        }
+    }
+
+    void clearDropIndicator() {
+        if (dropInsertIndex_ != -1) {
+            dropInsertIndex_ = -1;
+            repaint();
+        }
+    }
+};
 
 class OpenSetView::SongFilterEditor : public juce::TextEditor {
 public:
@@ -212,7 +288,7 @@ public:
 
         auto r = area.reduced(2, 1);
         if (isHighlighted && item.isEnabled) {
-            g.setColour(AppTheme::primaryBlue.withAlpha(0.32f));
+            g.setColour(AppTheme::primaryBlue);
             g.fillRoundedRectangle(r.toFloat(), 3.0f);
         }
 
@@ -220,7 +296,7 @@ public:
         auto tickArea = content.removeFromLeft(16);
         if (item.isTicked) {
             auto tick = getTickShape(0.75f);
-            g.setColour(AppTheme::primaryBlue);
+            g.setColour(isHighlighted ? juce::Colours::white : AppTheme::primaryBlue);
             g.fillPath(tick, tick.getTransformToScaleToFit(tickArea.reduced(2, 9).toFloat(), true));
         }
 
@@ -307,6 +383,7 @@ OpenSetView::OpenSetView(DatabaseService& db, AudioEngine& audioEngine)
     addAndMakeVisible(timePickerButton_);
 
     newSetButton_.setColour(juce::TextButton::buttonColourId, AppTheme::primaryBlue);
+    newSetButton_.setTooltip("Create a new empty setlist");
     newSetButton_.onClick = [this]() {
         Setlist s;
         s.name = "New Setlist";
@@ -321,7 +398,13 @@ OpenSetView::OpenSetView(DatabaseService& db, AudioEngine& audioEngine)
     };
     addAndMakeVisible(newSetButton_);
 
+    duplicateSetButton_.setColour(juce::TextButton::buttonColourId, AppTheme::bgPanel.brighter(0.10f));
+    duplicateSetButton_.setTooltip("Duplicate the current setlist with all songs, arrangements, and settings");
+    duplicateSetButton_.onClick = [this]() { duplicateCurrentSetlist(); };
+    addAndMakeVisible(duplicateSetButton_);
+
     deleteSetButton_.setColour(juce::TextButton::buttonColourId, AppTheme::dangerRed);
+    deleteSetButton_.setTooltip("Delete the current setlist");
     deleteSetButton_.onClick = [this]() {
         if (!currentSetlist_ || !currentSetlist_->id.has_value()) return;
 
@@ -355,38 +438,30 @@ OpenSetView::OpenSetView(DatabaseService& db, AudioEngine& audioEngine)
     };
     addAndMakeVisible(deleteSetButton_);
 
-    // Set entries listbox
-    entryListBox_.setModel(this);
-    entryListBox_.setRowHeight(40);
-    addAndMakeVisible(entryListBox_);
+    printSetButton_.setColour(juce::TextButton::buttonColourId, AppTheme::primaryBlue.darker(0.28f));
+    printSetButton_.setTooltip("Open an in-window A4 printable packet for the whole set with per-song Capo, Columns & Text Size controls");
+    printSetButton_.onClick = [this]() { openPrintableSetDialog(); };
+    addAndMakeVisible(printSetButton_);
+
+    // Set entries listbox (supports drag-and-drop reordering)
+    entryListBox_ = std::make_unique<DraggableSetlistListBox>(*this);
+    entryListBox_->setModel(this);
+    entryListBox_->setRowHeight(52);
+    addAndMakeVisible(entryListBox_.get());
 
     // Reorder & remove buttons
     moveUpButton_.onClick = [this]() {
-        if (!currentSetlist_ || selectedEntryIndex_ <= 0) return;
-        std::swap(currentSetlist_->entries[static_cast<size_t>(selectedEntryIndex_)],
-                  currentSetlist_->entries[static_cast<size_t>(selectedEntryIndex_ - 1)]);
-        selectedEntryIndex_--;
-        for (size_t i = 0; i < currentSetlist_->entries.size(); ++i) {
-            currentSetlist_->entries[i].orderIndex = static_cast<int>(i);
+        if (selectedEntryIndex_ > 0) {
+            reorderEntry(selectedEntryIndex_, selectedEntryIndex_ - 1);
         }
-        entryListBox_.updateContent();
-        entryListBox_.selectRow(selectedEntryIndex_);
-        saveCurrentSetlist();
     };
     addAndMakeVisible(moveUpButton_);
 
     moveDownButton_.onClick = [this]() {
-        if (!currentSetlist_ || selectedEntryIndex_ < 0 ||
-            selectedEntryIndex_ >= static_cast<int>(currentSetlist_->entries.size()) - 1) return;
-        std::swap(currentSetlist_->entries[static_cast<size_t>(selectedEntryIndex_)],
-                  currentSetlist_->entries[static_cast<size_t>(selectedEntryIndex_ + 1)]);
-        selectedEntryIndex_++;
-        for (size_t i = 0; i < currentSetlist_->entries.size(); ++i) {
-            currentSetlist_->entries[i].orderIndex = static_cast<int>(i);
+        if (currentSetlist_ && selectedEntryIndex_ >= 0 &&
+            selectedEntryIndex_ < static_cast<int>(currentSetlist_->entries.size()) - 1) {
+            reorderEntry(selectedEntryIndex_, selectedEntryIndex_ + 1);
         }
-        entryListBox_.updateContent();
-        entryListBox_.selectRow(selectedEntryIndex_);
-        saveCurrentSetlist();
     };
     addAndMakeVisible(moveDownButton_);
 
@@ -399,8 +474,9 @@ OpenSetView::OpenSetView(DatabaseService& db, AudioEngine& audioEngine)
             currentSetlist_->entries[i].orderIndex = static_cast<int>(i);
         }
         selectedEntryIndex_ = -1;
-        entryListBox_.updateContent();
+        entryListBox_->updateContent();
         saveCurrentSetlist();
+        printSetButton_.setEnabled(currentSetlist_.has_value() && !currentSetlist_->entries.empty());
         notifySongNavigationState();
     };
     addAndMakeVisible(removeSongButton_);
@@ -474,6 +550,7 @@ OpenSetView::OpenSetView(DatabaseService& db, AudioEngine& audioEngine)
 }
 
 OpenSetView::~OpenSetView() {
+    printSetWindow_.reset();
     setPicker_.setLookAndFeel(nullptr);
 }
 
@@ -590,8 +667,9 @@ void OpenSetView::addSongToCurrentSet(int64_t songId) {
 
     saveCurrentSetlist();
     preloadCurrentSetlist();
-    entryListBox_.updateContent();
-    entryListBox_.scrollToEnsureRowIsOnscreen(static_cast<int>(currentSetlist_->entries.size()) - 1);
+    entryListBox_->updateContent();
+    entryListBox_->scrollToEnsureRowIsOnscreen(static_cast<int>(currentSetlist_->entries.size()) - 1);
+    printSetButton_.setEnabled(currentSetlist_.has_value() && !currentSetlist_->entries.empty());
     notifySongNavigationState();
 }
 
@@ -616,6 +694,7 @@ Song OpenSetView::buildEffectiveSongForEntry(const SetlistEntry& entry) const {
         effectiveSong.timeSignature = (!hasArrTracks && entry.overrideTimeSignature.has_value() && !entry.overrideTimeSignature->empty())
                                           ? *entry.overrideTimeSignature
                                           : baseSig;
+        effectiveSong.clickAccent = arr->clickAccent;
         effectiveSong.clickEighths = arr->clickEighths;
         effectiveSong.clickSixteenths = arr->clickSixteenths;
         effectiveSong.clickEighthsGain = arr->clickEighthsGain;
@@ -740,12 +819,70 @@ void OpenSetView::refreshSetlists() {
         setPicker_.setText("", juce::dontSendNotification);
         dateEditor_.setText("", false);
         timeEditor_.setText("", false);
-        entryListBox_.updateContent();
+        entryListBox_->updateContent();
         if (onCurrentSetlistNameChanged) {
             onCurrentSetlistNameChanged("");
         }
         notifySongNavigationState();
     }
+    const bool hasCurrentSet = currentSetlist_.has_value();
+    duplicateSetButton_.setEnabled(hasCurrentSet);
+    deleteSetButton_.setEnabled(hasCurrentSet);
+    printSetButton_.setEnabled(hasCurrentSet && !currentSetlist_->entries.empty());
+}
+
+bool OpenSetView::duplicateCurrentSetlist() {
+    if (!currentSetlist_.has_value()) return false;
+
+    Setlist dup = *currentSetlist_;
+    dup.id = std::nullopt;
+    const std::string baseName = dup.name.empty() ? "Untitled Set" : dup.name;
+    dup.name = baseName + " (Copy)";
+    for (size_t i = 0; i < dup.entries.size(); ++i) {
+        dup.entries[i].id = std::nullopt;
+        dup.entries[i].setlistId = 0;
+        dup.entries[i].orderIndex = static_cast<int>(i);
+    }
+
+    Setlist saved = db_.saveSetlist(dup);
+    refreshSetlists();
+    if (saved.id.has_value()) {
+        selectSetlist(*saved.id);
+        return true;
+    }
+    return false;
+}
+
+bool OpenSetView::reorderEntry(int fromIndex, int toIndex) {
+    if (!currentSetlist_) return false;
+    const int count = static_cast<int>(currentSetlist_->entries.size());
+    if (fromIndex < 0 || fromIndex >= count || toIndex < 0 || toIndex >= count || fromIndex == toIndex) {
+        return false;
+    }
+
+    auto moved = std::move(currentSetlist_->entries[static_cast<size_t>(fromIndex)]);
+    currentSetlist_->entries.erase(currentSetlist_->entries.begin() + fromIndex);
+    currentSetlist_->entries.insert(currentSetlist_->entries.begin() + toIndex, std::move(moved));
+    for (size_t i = 0; i < currentSetlist_->entries.size(); ++i) {
+        currentSetlist_->entries[i].orderIndex = static_cast<int>(i);
+    }
+
+    if (selectedEntryIndex_ == fromIndex) {
+        selectedEntryIndex_ = toIndex;
+    } else if (fromIndex < selectedEntryIndex_ && selectedEntryIndex_ <= toIndex) {
+        selectedEntryIndex_--;
+    } else if (toIndex <= selectedEntryIndex_ && selectedEntryIndex_ < fromIndex) {
+        selectedEntryIndex_++;
+    }
+
+    entryListBox_->updateContent();
+    if (selectedEntryIndex_ >= 0 && selectedEntryIndex_ < count) {
+        entryListBox_->selectRow(selectedEntryIndex_, false, false);
+    }
+    entryListBox_->repaint();
+    saveCurrentSetlist();
+    notifySongNavigationState();
+    return true;
 }
 
 void OpenSetView::selectSetlist(int64_t setId) {
@@ -774,9 +911,9 @@ void OpenSetView::loadSetlistToUI(const Setlist& setlist, bool preserveSelection
         selectedEntryIndex_ = 0;
     }
 
-    entryListBox_.updateContent();
+    entryListBox_->updateContent();
     if (selectedEntryIndex_ >= 0 && selectedEntryIndex_ < static_cast<int>(setlist.entries.size())) {
-        entryListBox_.selectRow(selectedEntryIndex_, false, false);
+        entryListBox_->selectRow(selectedEntryIndex_, false, false);
         const bool skipReloadWhilePlaying = preserveSelection && audioEngine_.isPlaying();
         if (!skipReloadWhilePlaying) {
             const auto& entry = setlist.entries[static_cast<size_t>(selectedEntryIndex_)];
@@ -785,9 +922,9 @@ void OpenSetView::loadSetlistToUI(const Setlist& setlist, bool preserveSelection
             }
         }
     } else {
-        entryListBox_.deselectAllRows();
+        entryListBox_->deselectAllRows();
     }
-    entryListBox_.repaint();
+    entryListBox_->repaint();
     if (onCurrentSetlistNameChanged) {
         onCurrentSetlistNameChanged(getCurrentSetlistName());
     }
@@ -822,6 +959,15 @@ int OpenSetView::getNumRows() {
     return currentSetlist_ ? static_cast<int>(currentSetlist_->entries.size()) : 0;
 }
 
+juce::var OpenSetView::getDragSourceDescription(const juce::SparseSet<int>& rowsToDescribe) {
+    if (rowsToDescribe.isEmpty()) return {};
+    const int row = rowsToDescribe[0];
+    if (!currentSetlist_ || row < 0 || row >= static_cast<int>(currentSetlist_->entries.size())) {
+        return {};
+    }
+    return "setlist_row:" + juce::String(row);
+}
+
 void OpenSetView::paintListBoxItem(int rowNumber, juce::Graphics& g, int width, int height, bool rowIsSelected) {
     if (!currentSetlist_ || rowNumber < 0 || rowNumber >= static_cast<int>(currentSetlist_->entries.size()))
         return;
@@ -840,15 +986,24 @@ void OpenSetView::paintListBoxItem(int rowNumber, juce::Graphics& g, int width, 
     std::string effKey = entry.getEffectiveKey();
     std::string effTimeSig = entry.getEffectiveTimeSignature();
 
+    // Subtle 6-dot drag grip handle on the far left
+    g.setColour(AppTheme::textMuted.withAlpha(rowIsSelected ? 0.65f : 0.35f));
+    const float gripY0 = static_cast<float>(height) * 0.5f - 5.0f;
+    for (int r = 0; r < 3; ++r) {
+        const float dy = gripY0 + static_cast<float>(r) * 4.5f;
+        g.fillEllipse(3.0f, dy, 2.0f, 2.0f);
+        g.fillEllipse(6.5f, dy, 2.0f, 2.0f);
+    }
+
     // Order number
-    g.setFont(juce::Font(12.0f, juce::Font::bold));
+    g.setFont(juce::Font(11.5f, juce::Font::bold));
     g.setColour(AppTheme::primaryBlue);
-    g.drawText(juce::String(rowNumber + 1) + ".", 6, 0, 22, height, juce::Justification::centredLeft);
+    g.drawText(juce::String(rowNumber + 1) + ".", 11, 4, 18, 16, juce::Justification::centredLeft);
 
-    const int contentX = 28;
-    const int contentW = std::max(0, width - contentX - 8);
+    const int contentX = 29;
+    const int contentW = std::max(0, width - contentX - 6);
 
-    // Title (full top row; show [Just click] or arrangement name when relevant + non-default transition tag)
+    // Title (wraps cleanly across up to 2 lines; show [Just click] or arrangement name when relevant + non-default transition tag)
     juce::String titleDisplay = songTitle;
     if (entry.song.has_value() && !entry.song->arrangements.empty()) {
         if (entry.justClick) {
@@ -885,11 +1040,12 @@ void OpenSetView::paintListBoxItem(int rowNumber, juce::Graphics& g, int width, 
         g.drawText(transBadge, tagRect, juce::Justification::centred, false);
         titleW = std::max(0, contentW - tagW - 6);
     }
-    g.setFont(juce::Font(13.0f, juce::Font::bold));
+    g.setFont(juce::Font(12.5f, juce::Font::bold));
     g.setColour(AppTheme::textLight);
-    g.drawText(titleDisplay, contentX, 4, titleW, 16, juce::Justification::centredLeft, true);
+    g.drawFittedText(titleDisplay, contentX, 4, titleW, 30, juce::Justification::topLeft, 2, 1.0f);
 
     // Effective settings badge (bottom right)
+    const int bottomRowY = height - 17;
     juce::String details = juce::String(effTempo) + " BPM | " + juce::String(effKey) + " | " + juce::String(effTimeSig);
     if (entry.overrideTempo.has_value() || entry.overrideKey.has_value() || entry.overrideTimeSignature.has_value()) {
         details += " *";
@@ -897,17 +1053,17 @@ void OpenSetView::paintListBoxItem(int rowNumber, juce::Graphics& g, int width, 
     } else {
         g.setColour(AppTheme::textMuted);
     }
-    juce::Font detailsFont(10.5f, juce::Font::bold);
+    juce::Font detailsFont(10.0f, juce::Font::bold);
     g.setFont(detailsFont);
     const int detailsW = std::min(contentW, detailsFont.getStringWidth(details) + 4);
-    g.drawText(details, contentX + contentW - detailsW, 21, detailsW, 15, juce::Justification::centredRight, true);
+    g.drawText(details, contentX + contentW - detailsW, bottomRowY, detailsW, 14, juce::Justification::centredRight, true);
 
     // Artist (bottom left, remaining space)
-    const int artistW = contentW - detailsW - 6;
-    if (artistW > 24 && !songArtist.empty()) {
-        g.setFont(juce::Font(11.0f, juce::Font::plain));
+    const int artistW = contentW - detailsW - 4;
+    if (artistW > 20 && !songArtist.empty()) {
+        g.setFont(juce::Font(10.5f, juce::Font::plain));
         g.setColour(AppTheme::textMuted);
-        g.drawText(songArtist, contentX, 21, artistW, 15, juce::Justification::centredLeft, true);
+        g.drawText(songArtist, contentX, bottomRowY, artistW, 14, juce::Justification::centredLeft, true);
     }
 
     g.setColour(AppTheme::borderCol);
@@ -956,7 +1112,7 @@ void OpenSetView::selectArrangementForCurrentSong(std::optional<int64_t> arrange
     entry.overrideKey = std::nullopt;
     entry.overrideTimeSignature = std::nullopt;
     saveCurrentSetlist();
-    entryListBox_.repaintRow(selectedEntryIndex_);
+    entryListBox_->repaintRow(selectedEntryIndex_);
     notifySaveLibraryState();
 
     if (entry.song.has_value() && onSongSelectedForPlayback) {
@@ -982,7 +1138,7 @@ void OpenSetView::selectPreviousSong() {
     if (!canSelectPreviousSong()) return;
     const bool wasPlaying = audioEngine_.isPlaying() && !audioEngine_.isPaused();
     audioEngine_.stop();
-    entryListBox_.selectRow(selectedEntryIndex_ - 1);
+    entryListBox_->selectRow(selectedEntryIndex_ - 1);
     if (wasPlaying) {
         audioEngine_.play();
     }
@@ -993,7 +1149,7 @@ void OpenSetView::selectNextSong() {
     const bool wasPlaying = audioEngine_.isPlaying() && !audioEngine_.isPaused();
     audioEngine_.stop();
     int nextRow = (selectedEntryIndex_ < 0) ? 0 : (selectedEntryIndex_ + 1);
-    entryListBox_.selectRow(nextRow);
+    entryListBox_->selectRow(nextRow);
     if (wasPlaying) {
         audioEngine_.play();
     }
@@ -1001,6 +1157,22 @@ void OpenSetView::selectNextSong() {
 
 std::string OpenSetView::getCurrentSetlistName() const {
     return currentSetlist_.has_value() ? currentSetlist_->name : "";
+}
+
+std::vector<StageSetlistItemSnapshot> OpenSetView::getCurrentSetlistItemsSnapshot() const {
+    std::vector<StageSetlistItemSnapshot> items;
+    if (!currentSetlist_.has_value()) return items;
+    items.reserve(currentSetlist_->entries.size());
+    for (const auto& e : currentSetlist_->entries) {
+        StageSetlistItemSnapshot snap;
+        snap.title = e.song.has_value() ? e.song->title : "Unknown Song";
+        snap.artist = e.song.has_value() ? e.song->artist : "";
+        snap.tempo = e.getEffectiveTempo();
+        snap.key = e.getEffectiveKey();
+        snap.timeSignature = e.getEffectiveTimeSignature();
+        items.push_back(std::move(snap));
+    }
+    return items;
 }
 
 void OpenSetView::notifySongNavigationState() {
@@ -1089,7 +1261,7 @@ void OpenSetView::setCurrentSongTransition(SongTransitionMode mode, int crossfad
     entry.transitionCrossfadeBars = clampCrossfadeBars(crossfadeBars);
     audioEngine_.setTransitionConfig(entry.transitionMode, entry.transitionCrossfadeBars, canSelectNextSong());
     saveCurrentSetlist();
-    entryListBox_.repaintRow(selectedEntryIndex_);
+    entryListBox_->repaintRow(selectedEntryIndex_);
 }
 
 void OpenSetView::executeSongTransition(AudioEngine::TransitionTrigger trigger) {
@@ -1101,13 +1273,13 @@ void OpenSetView::executeSongTransition(AudioEngine::TransitionTrigger trigger) 
     const int nextRow = (selectedEntryIndex_ < 0) ? 0 : (selectedEntryIndex_ + 1);
     if (trigger == AudioEngine::TransitionTrigger::CrossfadeNext) {
         audioEngine_.setPreserveCrossfadeOnNextLoad(true);
-        entryListBox_.selectRow(nextRow);
+        entryListBox_->selectRow(nextRow);
         audioEngine_.play();
     } else if (trigger == AudioEngine::TransitionTrigger::AutoplayNext) {
-        entryListBox_.selectRow(nextRow);
+        entryListBox_->selectRow(nextRow);
         audioEngine_.play();
     } else if (trigger == AudioEngine::TransitionTrigger::CueNext) {
-        entryListBox_.selectRow(nextRow);
+        entryListBox_->selectRow(nextRow);
     }
 }
 
@@ -1138,7 +1310,7 @@ void OpenSetView::applySongParameters(int tempo, const std::string& key, const s
     }
 
     saveCurrentSetlist();
-    entryListBox_.repaintRow(selectedEntryIndex_);
+    entryListBox_->repaintRow(selectedEntryIndex_);
     notifySaveLibraryState();
 }
 
@@ -1198,7 +1370,7 @@ bool OpenSetView::saveCurrentSongChangesToLibrary() {
     entry.overrideKey = std::nullopt;
     entry.overrideTimeSignature = std::nullopt;
     saveCurrentSetlist();
-    entryListBox_.repaint();
+    entryListBox_->repaint();
     notifySaveLibraryState();
     return true;
 }
@@ -1221,7 +1393,7 @@ bool OpenSetView::resetCurrentSongToDefaults() {
     entry.overrideKey = std::nullopt;
     entry.overrideTimeSignature = std::nullopt;
     saveCurrentSetlist();
-    entryListBox_.repaintRow(selectedEntryIndex_);
+    entryListBox_->repaintRow(selectedEntryIndex_);
     notifySaveLibraryState();
 
     if (entry.song.has_value() && onSongResetToDefaults) {
@@ -1235,13 +1407,15 @@ void OpenSetView::syncSongClickSubdivisions(int64_t songId,
                                             bool clickEighths,
                                             bool clickSixteenths,
                                             float clickEighthsGain,
-                                            float clickSixteenthsGain) {
+                                            float clickSixteenthsGain,
+                                            bool clickAccent) {
     if (!currentSetlist_) return;
     for (auto& entry : currentSetlist_->entries) {
         if (entry.songId == songId && entry.song.has_value()) {
             if (arrangementId.has_value()) {
                 for (auto& arr : entry.song->arrangements) {
                     if (arr.id.has_value() && *arr.id == *arrangementId) {
+                        arr.clickAccent = clickAccent;
                         arr.clickEighths = clickEighths;
                         arr.clickSixteenths = clickSixteenths;
                         arr.clickEighthsGain = clickEighthsGain;
@@ -1249,6 +1423,7 @@ void OpenSetView::syncSongClickSubdivisions(int64_t songId,
                     }
                 }
             } else {
+                entry.song->clickAccent = clickAccent;
                 entry.song->clickEighths = clickEighths;
                 entry.song->clickSixteenths = clickSixteenths;
                 entry.song->clickEighthsGain = clickEighthsGain;
@@ -1258,11 +1433,30 @@ void OpenSetView::syncSongClickSubdivisions(int64_t songId,
     }
 }
 
+void OpenSetView::syncTrackMuted(int64_t trackId, bool muted) {
+    if (!currentSetlist_) return;
+    for (auto& entry : currentSetlist_->entries) {
+        if (!entry.song.has_value()) continue;
+        for (auto& tr : entry.song->tracks) {
+            if (tr.id.has_value() && *tr.id == trackId) {
+                tr.muted = muted;
+            }
+        }
+        for (auto& arr : entry.song->arrangements) {
+            for (auto& tr : arr.tracks) {
+                if (tr.id.has_value() && *tr.id == trackId) {
+                    tr.muted = muted;
+                }
+            }
+        }
+    }
+}
+
 void OpenSetView::paint(juce::Graphics& g) {
     AppTheme::paintTintedPageBackground(g, getLocalBounds(), AppTheme::pageBgLive, AppTheme::tabLiveAccent);
     g.setColour(AppTheme::borderCol.interpolatedWith(AppTheme::tabLiveAccent, 0.22f));
-    const int setlistWidth = getWidth() / 4;
-    g.drawVerticalLine(16 + setlistWidth + 10, 0.0f, static_cast<float>(getHeight()));
+    const int setlistWidth = std::max(195, getWidth() / 5);
+    g.drawVerticalLine(16 + setlistWidth + 8, 0.0f, static_cast<float>(getHeight()));
     if (setHeaderBottomY_ > 0) {
         g.setColour(AppTheme::borderCol.interpolatedWith(AppTheme::tabLiveAccent, 0.22f).withAlpha(0.75f));
         g.drawHorizontalLine(setHeaderBottomY_, 16.0f, static_cast<float>(16 + setlistWidth));
@@ -1276,10 +1470,10 @@ void OpenSetView::mouseDown(const juce::MouseEvent&) {
 void OpenSetView::resized() {
     auto area = getLocalBounds().reduced(16);
 
-    // Left Area: Set controls + Setlist songs (25% of window width)
-    const int setlistWidth = getWidth() / 4;
+    // Left Area: Set controls + Setlist songs (20% of window width)
+    const int setlistWidth = std::max(195, getWidth() / 5);
     auto leftArea = area.removeFromLeft(setlistWidth);
-    area.removeFromLeft(20);
+    area.removeFromLeft(16);
 
     // Compact Set Controls block at top of left sidebar
     const int labelW = 52;
@@ -1309,11 +1503,18 @@ void OpenSetView::resized() {
     leftArea.removeFromTop(rowGap);
 
     auto setBtnRow = leftArea.removeFromTop(26);
-    const int setBtnGap = 6;
-    const int halfBtnW = std::max(0, (setBtnRow.getWidth() - setBtnGap) / 2);
-    newSetButton_.setBounds(setBtnRow.removeFromLeft(halfBtnW));
+    const int setBtnGap = 5;
+    const int availSetBtnW = std::max(0, setBtnRow.getWidth() - setBtnGap * 2);
+    const int newW = availSetBtnW / 3;
+    const int dupW = availSetBtnW / 3;
+    newSetButton_.setBounds(setBtnRow.removeFromLeft(newW));
+    setBtnRow.removeFromLeft(setBtnGap);
+    duplicateSetButton_.setBounds(setBtnRow.removeFromLeft(dupW));
     setBtnRow.removeFromLeft(setBtnGap);
     deleteSetButton_.setBounds(setBtnRow);
+
+    leftArea.removeFromTop(rowGap);
+    printSetButton_.setBounds(leftArea.removeFromTop(26));
 
     leftArea.removeFromTop(14);
     setHeaderBottomY_ = leftArea.getY() - 7;
@@ -1345,7 +1546,7 @@ void OpenSetView::resized() {
     removeSongButton_.setBounds(actionButtons);
 
     leftArea.removeFromBottom(10);
-    entryListBox_.setBounds(leftArea);
+    entryListBox_->setBounds(leftArea);
 
     // Right Area: Full-height playback & mixer panel
     transportArea_ = area;
@@ -1367,6 +1568,96 @@ void OpenSetView::showTimePopup() {
         saveCurrentSetlist();
     };
     juce::CallOutBox::launchAsynchronously(std::move(timePop), timeEditor_.getScreenBounds(), nullptr);
+}
+
+void OpenSetView::openPrintableSetDialog() {
+    if (!currentSetlist_.has_value() || currentSetlist_->entries.empty()) return;
+
+    // Reload from DB so we have fresh song printSettings & chordSheetPaths while preserving live set state
+    Setlist setForPrint = *currentSetlist_;
+    if (setForPrint.id.has_value()) {
+        if (auto fresh = db_.loadSetlist(*setForPrint.id); fresh.has_value()) {
+            setForPrint = std::move(*fresh);
+            currentSetlist_ = setForPrint;
+        }
+    }
+
+    class SetPrintDialogWindow : public juce::DialogWindow {
+    public:
+        SetPrintDialogWindow(const juce::String& title, std::function<void()> onClose)
+            : juce::DialogWindow(title, AppTheme::bgDark, true, true),
+              onClose_(std::move(onClose)) {}
+
+        void closeButtonPressed() override {
+            if (onClose_) onClose_();
+        }
+
+    private:
+        std::function<void()> onClose_;
+    };
+
+    const juce::String windowTitle = setForPrint.name.empty()
+        ? "Printable Set"
+        : ("Printable Set - " + juce::String::fromUTF8(setForPrint.name.c_str()));
+
+    auto dlg = std::make_unique<SetlistPrintDialogComponent>(setForPrint, db_);
+
+    juce::Component::SafePointer<OpenSetView> safeThis(this);
+    const std::optional<int64_t> targetSetId = setForPrint.id;
+
+    dlg->onEntryPrintSettingsChanged = [safeThis, targetSetId](int entryIndex, const SetlistEntry& updatedEntry) {
+        if (safeThis == nullptr) return;
+        if (safeThis->currentSetlist_.has_value() && safeThis->currentSetlist_->id == targetSetId &&
+            entryIndex >= 0 && entryIndex < static_cast<int>(safeThis->currentSetlist_->entries.size())) {
+            auto& target = safeThis->currentSetlist_->entries[static_cast<size_t>(entryIndex)];
+            target.printColumnsOverride = updatedEntry.printColumnsOverride;
+            target.printFontSizeOverride = updatedEntry.printFontSizeOverride;
+            target.printCapoOverride = updatedEntry.printCapoOverride;
+            target.printKeyOverride = updatedEntry.printKeyOverride;
+            target.printIncluded = updatedEntry.printIncluded;
+        }
+    };
+
+    dlg->onSongPrintSettingsSaved = [safeThis](int64_t songId, const SongPrintSettings& newDefaults) {
+        if (safeThis == nullptr || !safeThis->currentSetlist_.has_value()) return;
+        for (auto& e : safeThis->currentSetlist_->entries) {
+            if (e.songId == songId && e.song.has_value()) {
+                e.song->printSettings = newDefaults;
+            }
+        }
+    };
+
+    dlg->onCloseClicked = [safeThis]() {
+        if (safeThis != nullptr) safeThis->printSetWindow_.reset();
+    };
+
+    const int defaultW = 1140;
+    const int defaultH = 800;
+
+    if (!printSetWindow_) {
+        printSetWindow_ = std::make_unique<SetPrintDialogWindow>(windowTitle, [safeThis]() {
+            if (safeThis != nullptr) safeThis->printSetWindow_.reset();
+        });
+        printSetWindow_->setUsingNativeTitleBar(true);
+        printSetWindow_->setResizable(true, true);
+        printSetWindow_->setResizeLimits(760, 520, 1920, 1440);
+        dlg->setSize(defaultW, defaultH);
+        printSetWindow_->setContentOwned(dlg.release(), true);
+        printSetWindow_->centreAroundComponent(this, defaultW, defaultH);
+        printSetWindow_->setVisible(true);
+    } else {
+        printSetWindow_->setName(windowTitle);
+        const int prevW = std::max(defaultW, printSetWindow_->getContentComponent()
+                                             ? printSetWindow_->getContentComponent()->getWidth()
+                                             : defaultW);
+        const int prevH = std::max(520, printSetWindow_->getContentComponent()
+                                            ? printSetWindow_->getContentComponent()->getHeight()
+                                            : defaultH);
+        dlg->setSize(prevW, prevH);
+        printSetWindow_->setContentOwned(dlg.release(), true);
+        printSetWindow_->setVisible(true);
+        printSetWindow_->toFront(true);
+    }
 }
 
 } // namespace tracks

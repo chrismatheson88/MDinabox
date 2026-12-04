@@ -1,6 +1,7 @@
 #include "AnchorWaveformComponent.h"
 #include "../../Common/AppTheme.h"
 #include "../../Audio/TempoMap.h"
+#include "../../Services/AudioAttachmentService.h"
 
 #include <algorithm>
 #include <cmath>
@@ -540,11 +541,18 @@ std::optional<double> AnchorWaveformComponent::parseTimestamp(const std::string&
 }
 
 void AnchorWaveformComponent::setAudioFiles(const std::vector<std::string>& filePaths) {
-    if (audioFilePaths_ == filePaths) {
+    std::vector<std::string> resolvedPaths;
+    resolvedPaths.reserve(filePaths.size());
+    for (const auto& p : filePaths) {
+        if (!p.empty()) {
+            resolvedPaths.push_back(AudioAttachmentService::resolveTrackPath(p));
+        }
+    }
+    if (audioFilePaths_ == resolvedPaths) {
         return;
     }
     stopPreview(true);
-    audioFilePaths_ = filePaths;
+    audioFilePaths_ = std::move(resolvedPaths);
     stemDisplayNames_.clear();
 
     updatingControls_ = true;
@@ -752,9 +760,23 @@ void AnchorWaveformComponent::rebuildSectionBarOptions() {
     updatingControls_ = true;
     alignSectionBox_.clear(juce::dontSendNotification);
 
+    // When a song starts with Pre Song, Bar 1 of the Beat Grid corresponds to the first
+    // musical section after Pre Song + its manual Count section (matching AudioEngine's
+    // audioOriginBar) so resizing Count never shifts audio alignment on Intro Beat 1.
+    size_t startIndex = 0;
+    if (!sections_.empty() && sections_[0].isPreSongSection()) {
+        while (startIndex < sections_.size() && sections_[startIndex].isPreSongSection()) {
+            ++startIndex;
+        }
+        while (startIndex < sections_.size() && sections_[startIndex].isCountSection()) {
+            ++startIndex;
+        }
+    }
+
     int barCursor = 1;
     bool addedBar1 = false;
-    for (const auto& sec : sections_) {
+    for (size_t i = startIndex; i < sections_.size(); ++i) {
+        const auto& sec = sections_[i];
         juce::String label = "Bar " + juce::String(barCursor) + " - " + juce::String::fromUTF8(sec.name.c_str());
         alignSectionBox_.addItem(label, barCursor);
         if (barCursor == 1) addedBar1 = true;

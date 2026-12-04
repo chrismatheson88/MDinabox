@@ -1,5 +1,9 @@
 #include "ControlSurfaceService.h"
 #include <juce_events/juce_events.h>
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <set>
 
 namespace tracks {
 
@@ -7,17 +11,56 @@ namespace {
 
 constexpr const char* kSettingKeyboardEnabled = "controls.keyboard_enabled";
 constexpr const char* kSettingMidiInputDevice = "midi.input_device";
+constexpr const char* kSettingDeviceProfilePrefix = "midi.device_profile.";
+constexpr const char* kSettingDeviceBindingPrefix = "midi.device_binding.";
 constexpr int64_t kMidiDebounceMs = 60;
 
-std::string bindingSettingKey(ControlAction action) {
+std::string defaultBindingSettingKey(ControlAction action) {
     return std::string("midi.binding.") + getControlActionMeta(action).settingKey;
+}
+
+std::string deviceBindingSettingKey(const std::string& profileKey, ControlAction action) {
+    if (profileKey.empty()) {
+        return defaultBindingSettingKey(action);
+    }
+    return std::string(kSettingDeviceBindingPrefix) + profileKey + "." + getControlActionMeta(action).settingKey;
 }
 
 std::string keyBindingSettingKey(ControlAction action) {
     return std::string("controls.key.") + getControlActionMeta(action).settingKey;
 }
 
+std::optional<ControlAction> actionFromSettingKey(const std::string& settingKey) {
+    for (const auto& meta : getAllControlActionMeta()) {
+        if (settingKey == meta.settingKey) {
+            return meta.action;
+        }
+    }
+    return std::nullopt;
+}
+
 } // namespace
+
+std::string ControlSurfaceService::makeDeviceProfileKey(const std::string& deviceName) {
+    std::string out;
+    out.reserve(deviceName.size());
+    bool lastWasUnderscore = false;
+    for (unsigned char ch : deviceName) {
+        if (std::isalnum(ch)) {
+            out.push_back(static_cast<char>(std::tolower(ch)));
+            lastWasUnderscore = false;
+        } else {
+            if (!out.empty() && !lastWasUnderscore) {
+                out.push_back('_');
+                lastWasUnderscore = true;
+            }
+        }
+    }
+    while (!out.empty() && out.back() == '_') {
+        out.pop_back();
+    }
+    return out;
+}
 
 ControlSurfaceService::ControlSurfaceService(DatabaseService& db, bool openMidiDevices)
     : db_(db), openMidiDevices_(openMidiDevices) {
@@ -31,35 +74,136 @@ ControlSurfaceService::~ControlSurfaceService() {
     closeAllInputsLocked();
 }
 
+int ControlSurfaceService::countValidBindings(const BindingTable& table) {
+    int count = 0;
+    for (const auto& b : table) {
+        if (b.has_value() && b->isValid()) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+const ControlSurfaceService::BindingTable& ControlSurfaceService::getActiveTableLocked() const {
+    if (!activeProfileKey_.empty()) {
+        auto it = deviceBindings_.find(activeProfileKey_);
+        if (it != deviceBindings_.end()) {
+            return it->second;
+        }
+        static const BindingTable kEmptyTable{};
+        return kEmptyTable;
+    }
+    return defaultBindings_;
+}
+
+ControlSurfaceService::BindingTable& ControlSurfaceService::getOrCreateTableLocked(const std::string& profileKey) {
+    if (profileKey.empty()) {
+        return defaultBindings_;
+    }
+    return deviceBindings_[profileKey];
+}
+
 void ControlSurfaceService::reloadFromDatabase() {
     const std::string kbVal = db_.getAppSetting(kSettingKeyboardEnabled, "1");
     keyboardShortcutsEnabled_.store(kbVal != "0" && kbVal != "false", std::memory_order_relaxed);
 
     const std::string savedInput = db_.getAppSetting(kSettingMidiInputDevice, kAllMidiInputsId);
+    auto savedProfiles = db_.listAppSettingsWithPrefix(kSettingDeviceProfilePrefix);
+    auto savedDeviceBindings = db_.listAppSettingsWithPrefix(kSettingDeviceBindingPrefix);
 
     std::lock_guard<std::mutex> lock(mutex_);
     selectedInputId_ = savedInput;
     learningAction_.reset();
     learningKeyAction_.reset();
+    deviceBindings_.clear();
+    deviceDisplayNames_.clear();
+
+    for (const auto& [key, val] : savedProfiles) {
+        const std::string profKey = key.substr(std::string(kSettingDeviceProfilePrefix).size());
+        if (!profKey.empty() && !val.empty()) {
+            deviceDisplayNames_[profKey] = val;
+        }
+    }
+
+    for (const auto& [key, val] : savedDeviceBindings) {
+        if (val.empty()) continue;
+        const std::string rest = key.substr(std::string(kSettingDeviceBindingPrefix).size());
+        const size_t dotPos = rest.rfind('.');
+        if (dotPos == std::string::npos || dotPos == 0 || dotPos + 1 >= rest.size()) continue;
+        const std::string profKey = rest.substr(0, dotPos);
+        const std::string actKey = rest.substr(dotPos + 1);
+        auto actOpt = actionFromSettingKey(actKey);
+        auto bindOpt = MidiBinding::deserialize(val);
+        if (actOpt.has_value() && bindOpt.has_value()) {
+            deviceBindings_[profKey][static_cast<size_t>(*actOpt)] = *bindOpt;
+            if (deviceDisplayNames_.find(profKey) == deviceDisplayNames_.end()) {
+                deviceDisplayNames_[profKey] = profKey;
+            }
+        }
+    }
 
     for (const auto& meta : getAllControlActionMeta()) {
-        const std::string raw = db_.getAppSetting(bindingSettingKey(meta.action), "");
-        bindings_[static_cast<size_t>(meta.action)] = MidiBinding::deserialize(raw);
+        const std::string raw = db_.getAppSetting(defaultBindingSettingKey(meta.action), "");
+        defaultBindings_[static_cast<size_t>(meta.action)] = MidiBinding::deserialize(raw);
 
         const std::string rawKey = db_.getAppSetting(keyBindingSettingKey(meta.action), "");
-        if (rawKey.empty()) {
-            keyBindings_[static_cast<size_t>(meta.action)] = KeyBinding::defaultForAction(meta.action);
+        if (meta.isContinuousCc) {
+            keyBindings_[static_cast<size_t>(meta.action)].reset();
+        } else if (rawKey.empty()) {
+            auto def = KeyBinding::defaultForAction(meta.action);
+            if (def.isValid()) keyBindings_[static_cast<size_t>(meta.action)] = def;
+            else keyBindings_[static_cast<size_t>(meta.action)].reset();
         } else if (rawKey == "none") {
             keyBindings_[static_cast<size_t>(meta.action)].reset();
         } else {
             auto parsed = KeyBinding::deserialize(rawKey);
-            keyBindings_[static_cast<size_t>(meta.action)] = parsed.has_value()
-                                                                 ? parsed
-                                                                 : std::optional<KeyBinding>(KeyBinding::defaultForAction(meta.action));
+            if (parsed.has_value()) {
+                keyBindings_[static_cast<size_t>(meta.action)] = parsed;
+            } else {
+                auto def = KeyBinding::defaultForAction(meta.action);
+                if (def.isValid()) keyBindings_[static_cast<size_t>(meta.action)] = def;
+                else keyBindings_[static_cast<size_t>(meta.action)].reset();
+            }
         }
     }
 
     openConfiguredInputsLocked();
+    userPinnedProfile_ = false;
+    autoSelectActiveProfileLocked();
+}
+
+void ControlSurfaceService::autoSelectActiveProfileLocked() {
+    if (userPinnedProfile_) {
+        return;
+    }
+
+    // If a specific physical MIDI device is open, select its profile automatically.
+    // When multiple devices are open under All MIDI Inputs, prefer one that already has saved bindings.
+    std::string chosenKey;
+    std::string chosenName;
+    for (const auto& devName : openInputDeviceNames_) {
+        const std::string key = makeDeviceProfileKey(devName);
+        if (key.empty()) continue;
+        auto it = deviceBindings_.find(key);
+        if (it != deviceBindings_.end() && countValidBindings(it->second) > 0) {
+            chosenKey = key;
+            chosenName = devName;
+            break;
+        }
+        if (chosenKey.empty()) {
+            chosenKey = key;
+            chosenName = devName;
+        }
+    }
+
+    if (!chosenKey.empty()) {
+        activeProfileKey_ = chosenKey;
+        if (!chosenName.empty()) {
+            deviceDisplayNames_[chosenKey] = chosenName;
+        }
+    } else {
+        activeProfileKey_.clear();
+    }
 }
 
 void ControlSurfaceService::setKeyboardShortcutsEnabled(bool enabled) {
@@ -75,6 +219,9 @@ std::optional<KeyBinding> ControlSurfaceService::getKeyBinding(ControlAction act
 }
 
 void ControlSurfaceService::setKeyBinding(ControlAction action, const KeyBinding& binding) {
+    if (getControlActionMeta(action).isContinuousCc) {
+        return;
+    }
     if (!binding.isValid()) {
         clearKeyBinding(action);
         return;
@@ -120,15 +267,23 @@ void ControlSurfaceService::resetDefaultKeyBindings() {
         std::lock_guard<std::mutex> lock(mutex_);
         learningKeyAction_.reset();
         for (const auto& meta : getAllControlActionMeta()) {
-            keyBindings_[static_cast<size_t>(meta.action)] = KeyBinding::defaultForAction(meta.action);
+            auto def = KeyBinding::defaultForAction(meta.action);
+            if (def.isValid() && !meta.isContinuousCc) {
+                keyBindings_[static_cast<size_t>(meta.action)] = def;
+            } else {
+                keyBindings_[static_cast<size_t>(meta.action)].reset();
+            }
         }
     }
     for (const auto& meta : getAllControlActionMeta()) {
-        db_.setAppSetting(keyBindingSettingKey(meta.action), KeyBinding::defaultForAction(meta.action).serialize());
+        auto def = KeyBinding::defaultForAction(meta.action);
+        db_.setAppSetting(keyBindingSettingKey(meta.action),
+                          (def.isValid() && !meta.isContinuousCc) ? def.serialize() : "none");
     }
 }
 
 void ControlSurfaceService::startKeyLearn(ControlAction action) {
+    if (getControlActionMeta(action).isContinuousCc) return;
     std::lock_guard<std::mutex> lock(mutex_);
     learningAction_.reset();
     learningKeyAction_ = action;
@@ -175,14 +330,58 @@ std::string ControlSurfaceService::getSelectedMidiInputIdentifier() const {
 
 void ControlSurfaceService::selectMidiInput(const std::string& identifier) {
     db_.setAppSetting(kSettingMidiInputDevice, identifier);
-    std::lock_guard<std::mutex> lock(mutex_);
-    selectedInputId_ = identifier;
-    openConfiguredInputsLocked();
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        selectedInputId_ = identifier;
+        openConfiguredInputsLocked();
+        userPinnedProfile_ = false;
+        autoSelectActiveProfileLocked();
+    }
+    if (onMidiDevicesChanged) {
+        onMidiDevicesChanged();
+    }
 }
 
 void ControlSurfaceService::refreshMidiInputs() {
-    std::lock_guard<std::mutex> lock(mutex_);
-    openConfiguredInputsLocked();
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        openConfiguredInputsLocked();
+        if (!userPinnedProfile_) {
+            autoSelectActiveProfileLocked();
+        }
+    }
+    if (onMidiDevicesChanged) {
+        onMidiDevicesChanged();
+    }
+}
+
+bool ControlSurfaceService::checkForMidiDeviceChanges() {
+    if (!openMidiDevices_) return false;
+
+    auto devices = juce::MidiInput::getAvailableDevices();
+    std::vector<std::string> currentIds;
+    currentIds.reserve(static_cast<size_t>(devices.size()));
+    for (const auto& dev : devices) {
+        currentIds.push_back(dev.identifier.toStdString() + "|" + dev.name.toStdString());
+    }
+    std::sort(currentIds.begin(), currentIds.end());
+
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (currentIds != lastConnectedDeviceIds_) {
+            changed = true;
+            openConfiguredInputsLocked();
+            // When hardware changes (device plugged/unplugged), auto-follow attached device
+            userPinnedProfile_ = false;
+            autoSelectActiveProfileLocked();
+        }
+    }
+
+    if (changed && onMidiDevicesChanged) {
+        onMidiDevicesChanged();
+    }
+    return changed;
 }
 
 int ControlSurfaceService::getActiveMidiInputCount() const {
@@ -197,16 +396,29 @@ void ControlSurfaceService::closeAllInputsLocked() {
         }
     }
     openInputs_.clear();
+    openInputDeviceNames_.clear();
 }
 
 void ControlSurfaceService::openConfiguredInputsLocked() {
     closeAllInputsLocked();
 
-    if (!openMidiDevices_ || selectedInputId_.empty()) {
-        return; // MIDI input explicitly disabled or headless test mode
+    if (!openMidiDevices_) {
+        lastConnectedDeviceIds_.clear();
+        return;
     }
 
     auto devices = juce::MidiInput::getAvailableDevices();
+    lastConnectedDeviceIds_.clear();
+    lastConnectedDeviceIds_.reserve(static_cast<size_t>(devices.size()));
+    for (const auto& dev : devices) {
+        lastConnectedDeviceIds_.push_back(dev.identifier.toStdString() + "|" + dev.name.toStdString());
+    }
+    std::sort(lastConnectedDeviceIds_.begin(), lastConnectedDeviceIds_.end());
+
+    if (selectedInputId_.empty()) {
+        return; // MIDI input explicitly disabled
+    }
+
     for (const auto& dev : devices) {
         const std::string devId = dev.identifier.toStdString();
         const std::string devName = dev.name.toStdString();
@@ -218,65 +430,215 @@ void ControlSurfaceService::openConfiguredInputsLocked() {
         if (auto opened = juce::MidiInput::openDevice(dev.identifier, this)) {
             opened->start();
             openInputs_.push_back(std::move(opened));
+            openInputDeviceNames_.push_back(devName);
+            const std::string key = makeDeviceProfileKey(devName);
+            if (!key.empty()) {
+                deviceDisplayNames_[key] = devName;
+            }
         }
+    }
+}
+
+std::vector<MidiDeviceProfileInfo> ControlSurfaceService::getAvailableMidiProfiles() const {
+    std::vector<MidiDeviceProfileInfo> out;
+    std::set<std::string> seenKeys;
+
+    auto connectedDevices = openMidiDevices_ ? juce::MidiInput::getAvailableDevices()
+                                             : juce::Array<juce::MidiDeviceInfo>{};
+
+    std::lock_guard<std::mutex> lock(mutex_);
+
+    // 1. Currently connected MIDI devices first
+    for (const auto& dev : connectedDevices) {
+        const std::string devName = dev.name.toStdString();
+        const std::string key = makeDeviceProfileKey(devName);
+        if (key.empty() || seenKeys.count(key) > 0) continue;
+        seenKeys.insert(key);
+
+        int count = 0;
+        if (auto it = deviceBindings_.find(key); it != deviceBindings_.end()) {
+            count = countValidBindings(it->second);
+        }
+        out.push_back({ key, devName, true, count });
+    }
+
+    // 2. Saved offline device profiles (with at least 1 binding or currently selected)
+    std::vector<std::string> offlineKeys;
+    for (const auto& [key, table] : deviceBindings_) {
+        if (seenKeys.count(key) > 0) continue;
+        if (countValidBindings(table) > 0 || key == activeProfileKey_) {
+            offlineKeys.push_back(key);
+        }
+    }
+    if (!activeProfileKey_.empty() && seenKeys.count(activeProfileKey_) == 0 &&
+        std::find(offlineKeys.begin(), offlineKeys.end(), activeProfileKey_) == offlineKeys.end()) {
+        offlineKeys.push_back(activeProfileKey_);
+    }
+    std::sort(offlineKeys.begin(), offlineKeys.end());
+    for (const auto& key : offlineKeys) {
+        seenKeys.insert(key);
+        std::string name = key;
+        if (auto dit = deviceDisplayNames_.find(key); dit != deviceDisplayNames_.end() && !dit->second.empty()) {
+            name = dit->second;
+        }
+        int count = 0;
+        if (auto bit = deviceBindings_.find(key); bit != deviceBindings_.end()) {
+            count = countValidBindings(bit->second);
+        }
+        out.push_back({ key, name, false, count });
+    }
+
+    // 3. Shared Default (Fallback) profile always available
+    out.push_back({ "", "Default (All Devices)", false, countValidBindings(defaultBindings_) });
+    return out;
+}
+
+std::string ControlSurfaceService::getActiveMidiProfileKey() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return activeProfileKey_;
+}
+
+std::string ControlSurfaceService::getActiveMidiProfileName() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (activeProfileKey_.empty()) {
+        return "Default (All Devices)";
+    }
+    if (auto it = deviceDisplayNames_.find(activeProfileKey_); it != deviceDisplayNames_.end() && !it->second.empty()) {
+        return it->second;
+    }
+    return activeProfileKey_;
+}
+
+void ControlSurfaceService::selectMidiProfile(const std::string& profileKey, const std::string& displayName) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    activeProfileKey_ = profileKey;
+    userPinnedProfile_ = true;
+    if (!profileKey.empty() && !displayName.empty()) {
+        deviceDisplayNames_[profileKey] = displayName;
     }
 }
 
 std::optional<MidiBinding> ControlSurfaceService::getBinding(ControlAction action) const {
     std::lock_guard<std::mutex> lock(mutex_);
     const size_t idx = static_cast<size_t>(action);
-    if (idx >= bindings_.size()) return std::nullopt;
-    return bindings_[idx];
+    const auto& table = getActiveTableLocked();
+    if (idx >= table.size()) return std::nullopt;
+    return table[idx];
+}
+
+std::optional<MidiBinding> ControlSurfaceService::getBindingForProfile(const std::string& profileKey,
+                                                                       ControlAction action) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const size_t idx = static_cast<size_t>(action);
+    if (idx >= static_cast<size_t>(ControlAction::Count)) return std::nullopt;
+    if (profileKey.empty()) {
+        return defaultBindings_[idx];
+    }
+    auto it = deviceBindings_.find(profileKey);
+    if (it == deviceBindings_.end()) return std::nullopt;
+    return it->second[idx];
 }
 
 void ControlSurfaceService::setBinding(ControlAction action, const MidiBinding& binding) {
+    std::string profKey;
+    std::string dispName;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        profKey = activeProfileKey_;
+        if (!profKey.empty()) {
+            if (auto it = deviceDisplayNames_.find(profKey); it != deviceDisplayNames_.end()) {
+                dispName = it->second;
+            }
+        }
+    }
+    setBindingForProfile(profKey, dispName, action, binding);
+}
+
+void ControlSurfaceService::setBindingForProfile(const std::string& profileKey,
+                                                 const std::string& displayName,
+                                                 ControlAction action,
+                                                 const MidiBinding& binding) {
     if (!binding.isValid()) {
-        clearBinding(action);
+        std::vector<ControlAction> unused;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            const size_t idx = static_cast<size_t>(action);
+            if (idx < static_cast<size_t>(ControlAction::Count)) {
+                auto& table = getOrCreateTableLocked(profileKey);
+                table[idx].reset();
+            }
+        }
+        db_.setAppSetting(deviceBindingSettingKey(profileKey, action), "");
         return;
     }
 
     std::vector<ControlAction> clearedConflicts;
+    std::string finalDisplayName = displayName;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         const size_t idx = static_cast<size_t>(action);
-        if (idx >= bindings_.size()) return;
+        if (idx >= static_cast<size_t>(ControlAction::Count)) return;
 
-        // Avoid duplicate bindings by clearing any other action using the exact same MIDI trigger
-        for (size_t i = 0; i < bindings_.size(); ++i) {
-            if (i != idx && bindings_[i].has_value() && *bindings_[i] == binding) {
-                bindings_[i].reset();
+        auto& table = getOrCreateTableLocked(profileKey);
+        for (size_t i = 0; i < table.size(); ++i) {
+            if (i != idx && table[i].has_value() && *table[i] == binding) {
+                table[i].reset();
                 clearedConflicts.push_back(static_cast<ControlAction>(i));
             }
         }
-        bindings_[idx] = binding;
+        table[idx] = binding;
+
+        if (!profileKey.empty()) {
+            if (!finalDisplayName.empty()) {
+                deviceDisplayNames_[profileKey] = finalDisplayName;
+            } else if (auto it = deviceDisplayNames_.find(profileKey); it != deviceDisplayNames_.end()) {
+                finalDisplayName = it->second;
+            } else {
+                finalDisplayName = profileKey;
+                deviceDisplayNames_[profileKey] = finalDisplayName;
+            }
+        }
     }
 
-    for (auto conflict : clearedConflicts) {
-        db_.setAppSetting(bindingSettingKey(conflict), "");
+    if (!profileKey.empty() && !finalDisplayName.empty()) {
+        db_.setAppSetting(std::string(kSettingDeviceProfilePrefix) + profileKey, finalDisplayName);
     }
-    db_.setAppSetting(bindingSettingKey(action), binding.serialize());
+    for (auto conflict : clearedConflicts) {
+        db_.setAppSetting(deviceBindingSettingKey(profileKey, conflict), "");
+    }
+    db_.setAppSetting(deviceBindingSettingKey(profileKey, action), binding.serialize());
 }
 
 void ControlSurfaceService::clearBinding(ControlAction action) {
+    std::string profKey;
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        profKey = activeProfileKey_;
         const size_t idx = static_cast<size_t>(action);
-        if (idx >= bindings_.size()) return;
-        bindings_[idx].reset();
+        if (idx >= static_cast<size_t>(ControlAction::Count)) return;
+        if (profKey.empty()) {
+            defaultBindings_[idx].reset();
+        } else if (auto it = deviceBindings_.find(profKey); it != deviceBindings_.end()) {
+            it->second[idx].reset();
+        }
     }
-    db_.setAppSetting(bindingSettingKey(action), "");
+    db_.setAppSetting(deviceBindingSettingKey(profKey, action), "");
 }
 
 void ControlSurfaceService::clearAllBindings() {
+    std::string profKey;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        for (auto& b : bindings_) {
-            b.reset();
+        profKey = activeProfileKey_;
+        if (profKey.empty()) {
+            for (auto& b : defaultBindings_) b.reset();
+        } else if (auto it = deviceBindings_.find(profKey); it != deviceBindings_.end()) {
+            for (auto& b : it->second) b.reset();
         }
         learningAction_.reset();
     }
     for (const auto& meta : getAllControlActionMeta()) {
-        db_.setAppSetting(bindingSettingKey(meta.action), "");
+        db_.setAppSetting(deviceBindingSettingKey(profKey, meta.action), "");
     }
 }
 
@@ -296,37 +658,114 @@ std::optional<ControlAction> ControlSurfaceService::getLearningAction() const {
     return learningAction_;
 }
 
-void ControlSurfaceService::processIncomingMidiMessage(const juce::MidiMessage& message) {
-    handleIncomingMidiMessage(nullptr, message);
+void ControlSurfaceService::processIncomingMidiMessage(const juce::MidiMessage& message,
+                                                       const std::string& sourceDeviceName) {
+    handleMidiMessageInternal(message, sourceDeviceName);
 }
 
-void ControlSurfaceService::handleIncomingMidiMessage(juce::MidiInput*, const juce::MidiMessage& message) {
-    auto incomingOpt = MidiBinding::fromIncomingMessage(message);
-    if (!incomingOpt.has_value()) {
+void ControlSurfaceService::handleIncomingMidiMessage(juce::MidiInput* source, const juce::MidiMessage& message) {
+    const std::string sourceName = source ? source->getName().toStdString() : "";
+    handleMidiMessageInternal(message, sourceName);
+}
+
+void ControlSurfaceService::handleMidiMessageInternal(const juce::MidiMessage& message,
+                                                      const std::string& sourceDeviceName) {
+    auto triggerOpt = MidiBinding::fromIncomingMessage(message, false);
+    auto ccOpt = MidiBinding::fromIncomingMessage(message, true);
+    if (!triggerOpt.has_value() && !ccOpt.has_value()) {
         return;
     }
-    const MidiBinding incoming = *incomingOpt;
-    const std::string activityDesc = incoming.toDisplayString();
+
+    const std::string sourceKey = makeDeviceProfileKey(sourceDeviceName);
 
     std::optional<ControlAction> learnedAction;
+    MidiBinding learnedBinding;
+    std::string learnedProfileKey;
+    std::string learnedDisplayName;
+    std::string activityDesc;
     std::vector<ControlAction> triggeredActions;
+    std::vector<std::pair<ControlAction, float>> continuousUpdates;
 
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (learningAction_.has_value()) {
-            learnedAction = *learningAction_;
+            const ControlAction act = *learningAction_;
+            const bool wantsContinuous = getControlActionMeta(act).isContinuousCc;
+            auto chosen = wantsContinuous ? ccOpt : triggerOpt;
+            if (!chosen.has_value()) {
+                return;
+            }
+            learnedAction = act;
+            learnedBinding = *chosen;
+
+            // If a physical device sent the message and the user didn't explicitly pin Default,
+            // store the learned control directly on that device's per-device profile!
+            if (!sourceKey.empty() && (!userPinnedProfile_ || !activeProfileKey_.empty())) {
+                learnedProfileKey = sourceKey;
+                learnedDisplayName = sourceDeviceName;
+                activeProfileKey_ = sourceKey;
+                deviceDisplayNames_[sourceKey] = sourceDeviceName;
+            } else {
+                learnedProfileKey = activeProfileKey_;
+                if (!learnedProfileKey.empty()) {
+                    if (auto it = deviceDisplayNames_.find(learnedProfileKey); it != deviceDisplayNames_.end()) {
+                        learnedDisplayName = it->second;
+                    }
+                }
+            }
+
+            activityDesc = learnedBinding.toDisplayString();
+            if (!learnedDisplayName.empty()) {
+                activityDesc += " (" + learnedDisplayName + ")";
+            }
             learningAction_.reset();
         } else {
+            // Select the binding table for the exact physical device that sent this message;
+            // fall back to Default (All Devices) if that device has no custom bindings yet.
+            const BindingTable* matchTable = nullptr;
+            if (!sourceKey.empty()) {
+                if (auto it = deviceBindings_.find(sourceKey);
+                    it != deviceBindings_.end() && countValidBindings(it->second) > 0) {
+                    matchTable = &it->second;
+                } else {
+                    matchTable = &defaultBindings_;
+                }
+            } else {
+                matchTable = &getActiveTableLocked();
+            }
+
             const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                                       std::chrono::steady_clock::now().time_since_epoch())
                                       .count();
-            for (size_t i = 0; i < bindings_.size(); ++i) {
-                if (bindings_[i].has_value() && bindings_[i]->matches(message)) {
-                    if (nowMs - lastTriggerMs_[i] >= kMidiDebounceMs) {
-                        lastTriggerMs_[i] = nowMs;
-                        triggeredActions.push_back(static_cast<ControlAction>(i));
+            const float ccNorm = message.isController()
+                                     ? std::clamp(static_cast<float>(message.getControllerValue()) / 127.0f, 0.0f, 1.0f)
+                                     : 0.0f;
+
+            for (size_t i = 0; i < matchTable->size(); ++i) {
+                if (!(*matchTable)[i].has_value()) continue;
+                const auto act = static_cast<ControlAction>(i);
+                const bool isContinuous = getControlActionMeta(act).isContinuousCc;
+                if (isContinuous) {
+                    if ((*matchTable)[i]->matches(message, true)) {
+                        continuousUpdates.emplace_back(act, ccNorm);
+                    }
+                } else {
+                    if ((*matchTable)[i]->matches(message, false)) {
+                        if (nowMs - lastTriggerMs_[i] >= kMidiDebounceMs) {
+                            lastTriggerMs_[i] = nowMs;
+                            triggeredActions.push_back(act);
+                        }
                     }
                 }
+            }
+
+            if (triggerOpt.has_value()) {
+                activityDesc = triggerOpt->toDisplayString();
+            } else if (!continuousUpdates.empty() && ccOpt.has_value()) {
+                activityDesc = ccOpt->toDisplayString() + " (" + std::to_string(message.getControllerValue()) + ")";
+            }
+            if (!activityDesc.empty() && !sourceDeviceName.empty()) {
+                activityDesc += " [" + sourceDeviceName + "]";
             }
         }
     }
@@ -334,24 +773,64 @@ void ControlSurfaceService::handleIncomingMidiMessage(juce::MidiInput*, const ju
     auto alive = alive_;
     if (learnedAction.has_value()) {
         const ControlAction act = *learnedAction;
-        juce::MessageManager::callAsync([this, alive, act, incoming, activityDesc]() {
+        juce::MessageManager::callAsync([this, alive, act, learnedBinding, learnedProfileKey, learnedDisplayName, activityDesc]() {
             if (!alive->load(std::memory_order_acquire)) return;
-            setBinding(act, incoming);
+            setBindingForProfile(learnedProfileKey, learnedDisplayName, act, learnedBinding);
             if (onMidiActivity) onMidiActivity("Learned: " + activityDesc);
-            if (onMidiLearned) onMidiLearned(act, incoming);
+            if (onMidiLearned) onMidiLearned(act, learnedBinding);
         });
         return;
     }
 
-    juce::MessageManager::callAsync([this, alive, triggeredActions = std::move(triggeredActions), activityDesc]() {
+    if (triggeredActions.empty() && continuousUpdates.empty() && activityDesc.empty()) {
+        return;
+    }
+
+    juce::MessageManager::callAsync([this, alive,
+                                     triggeredActions = std::move(triggeredActions),
+                                     continuousUpdates = std::move(continuousUpdates),
+                                     activityDesc]() {
         if (!alive->load(std::memory_order_acquire)) return;
-        if (onMidiActivity) onMidiActivity("Last MIDI: " + activityDesc);
+        if (onMidiActivity && !activityDesc.empty()) onMidiActivity("Last MIDI: " + activityDesc);
+        if (onContinuousControlChanged) {
+            for (const auto& [act, norm] : continuousUpdates) {
+                onContinuousControlChanged(act, norm);
+            }
+        }
         if (onActionTriggered) {
             for (ControlAction act : triggeredActions) {
                 onActionTriggered(act);
             }
         }
     });
+}
+
+std::string ControlSurfaceService::formatShortcutHint(ControlAction action) const {
+    const size_t idx = static_cast<size_t>(action);
+    if (idx >= static_cast<size_t>(ControlAction::Count)) return "";
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::string parts;
+    if (keyboardShortcutsEnabled_.load(std::memory_order_relaxed)) {
+        if (keyBindings_[idx].has_value() && keyBindings_[idx]->isValid()) {
+            parts = keyBindings_[idx]->toDisplayString();
+        }
+    }
+    const auto& table = getActiveTableLocked();
+    if (!selectedInputId_.empty() && table[idx].has_value() && table[idx]->isValid()) {
+        const std::string midiStr = "MIDI " + table[idx]->toDisplayString();
+        if (!parts.empty()) parts += " / " + midiStr;
+        else parts = midiStr;
+    }
+    return parts.empty() ? "" : ("[" + parts + "]");
+}
+
+std::array<std::string, static_cast<size_t>(ControlAction::Count)> ControlSurfaceService::getAllShortcutHints() const {
+    std::array<std::string, static_cast<size_t>(ControlAction::Count)> hints;
+    for (size_t i = 0; i < hints.size(); ++i) {
+        hints[i] = formatShortcutHint(static_cast<ControlAction>(i));
+    }
+    return hints;
 }
 
 } // namespace tracks

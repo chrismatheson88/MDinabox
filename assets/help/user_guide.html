@@ -1,0 +1,354 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tracks — User Guide</title>
+<style>
+  :root {
+    --bg: #0f1219;
+    --panel: #171b24;
+    --card: #1d2230;
+    --border: #2a3142;
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --blue: #3b82f6;
+    --purple: #9d4eff;
+    --pink: #ec2e8c;
+    --green: #10b981;
+    --amber: #f59e0b;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.6;
+  }
+  .layout {
+    display: grid;
+    grid-template-columns: 260px 1fr;
+    min-height: 100vh;
+  }
+  aside {
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    overflow-y: auto;
+    background: var(--panel);
+    border-right: 1px solid var(--border);
+    padding: 24px 18px;
+  }
+  .brand {
+    font-size: 20px;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    background: linear-gradient(90deg, var(--blue), var(--purple), var(--pink));
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    margin-bottom: 4px;
+  }
+  .subtitle {
+    color: var(--muted);
+    font-size: 12.5px;
+    margin-bottom: 18px;
+  }
+  .print-btn {
+    width: 100%;
+    padding: 9px 12px;
+    border-radius: 8px;
+    border: 1px solid rgba(59,130,246,0.55);
+    background: rgba(59,130,246,0.18);
+    color: #dbeafe;
+    font-weight: 600;
+    font-size: 13px;
+    cursor: pointer;
+    margin-bottom: 18px;
+  }
+  .print-btn:hover { background: rgba(59,130,246,0.30); }
+  nav a {
+    display: block;
+    color: var(--muted);
+    text-decoration: none;
+    padding: 7px 10px;
+    border-radius: 6px;
+    font-size: 13.5px;
+    font-weight: 500;
+    margin-bottom: 2px;
+  }
+  nav a:hover {
+    color: var(--text);
+    background: rgba(255,255,255,0.05);
+  }
+  main {
+    max-width: 900px;
+    padding: 36px 44px 72px;
+  }
+  h1 {
+    font-size: 32px;
+    margin: 0 0 8px;
+    letter-spacing: -0.02em;
+  }
+  .lead {
+    color: var(--muted);
+    font-size: 16px;
+    margin: 0 0 28px;
+  }
+  h2 {
+    margin: 36px 0 12px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--border);
+    font-size: 21px;
+    color: #fff;
+  }
+  h3 {
+    margin: 22px 0 8px;
+    font-size: 16px;
+    color: #cbd5e1;
+  }
+  p, li { color: #dbe3ee; font-size: 14.5px; }
+  ul, ol { padding-left: 22px; }
+  li { margin-bottom: 6px; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px 18px;
+    margin: 14px 0;
+  }
+  .tip {
+    border-left: 3px solid var(--purple);
+    background: rgba(157, 78, 255, 0.08);
+    padding: 12px 16px;
+    border-radius: 0 8px 8px 0;
+    margin: 14px 0;
+    font-size: 14px;
+  }
+  .tip strong { color: #d8b4fe; }
+  code {
+    background: rgba(148, 163, 184, 0.14);
+    border: 1px solid rgba(148, 163, 184, 0.2);
+    border-radius: 5px;
+    padding: 1px 6px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 13px;
+    color: #93c5fd;
+  }
+  pre {
+    background: #0b0e14;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 14px 16px;
+    overflow-x: auto;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 13px;
+    line-height: 1.5;
+    color: #e2e8f0;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 14px 0;
+    font-size: 14px;
+  }
+  th, td {
+    text-align: left;
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--border);
+  }
+  th {
+    color: var(--muted);
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+  kbd {
+    display: inline-block;
+    padding: 2px 7px;
+    font-size: 12.5px;
+    font-weight: 600;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    background: #111520;
+    border: 1px solid #3c465e;
+    border-radius: 5px;
+    color: #f8fafc;
+  }
+  .pill {
+    display: inline-block;
+    font-size: 11.5px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 99px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    vertical-align: middle;
+  }
+  .pill-blue { background: rgba(59,130,246,0.22); color: #93c5fd; }
+  .pill-purple { background: rgba(157,78,255,0.24); color: #d8b4fe; }
+  .pill-pink { background: rgba(236,46,140,0.22); color: #f9a8d4; }
+  @media (max-width: 820px) {
+    .layout { grid-template-columns: 1fr; }
+    aside { position: static; height: auto; border-right: none; border-bottom: 1px solid var(--border); }
+    main { padding: 24px 20px 48px; }
+  }
+  @media print {
+    body { background: #fff; color: #111; }
+    .layout { display: block; }
+    aside, .print-btn { display: none !important; }
+    main { max-width: 100%; padding: 0; }
+    h1, h2, h3 { color: #111; page-break-after: avoid; }
+    h2 { border-bottom: 1px solid #cbd5e1; }
+    p, li, td { color: #1e293b; }
+    .card, .tip, pre {
+      background: #f8fafc !important;
+      border-color: #cbd5e1 !important;
+      color: #111 !important;
+      break-inside: avoid;
+    }
+    .tip strong { color: #5b21b6; }
+    code, kbd { background: #f1f5f9; border-color: #cbd5e1; color: #0f172a; }
+    .pill { border: 1px solid #94a3b8; background: #f1f5f9; color: #0f172a; }
+  }
+</style>
+</head>
+<body>
+<div class="layout">
+  <aside>
+    <div class="brand">TRACKS</div>
+    <div class="subtitle">User Guide &amp; Live Reference</div>
+    <button class="print-btn" onclick="window.print()">Print / Save as PDF</button>
+    <nav>
+      <a href="#quick-start">1. Quick Start</a>
+      <a href="#library">2. Song Library &amp; Arrangements</a>
+      <a href="#pre-song">3. Track Sections &amp; Pre Song</a>
+      <a href="#beat-grid">4. Tempo Map &amp; Beat Grid</a>
+      <a href="#live">5. Play Live &amp; Transitions</a>
+      <a href="#stage">6. LAN Stage Display</a>
+      <a href="#chordpro">7. ChordPro Quick Reference</a>
+      <a href="#shortcuts">8. Shortcuts, MIDI &amp; Settings</a>
+      <a href="#troubleshooting">9. Troubleshooting</a>
+    </nav>
+  </aside>
+
+  <main>
+    <h1>Tracks User Guide</h1>
+    <p class="lead">Everything you need to set up songs, build setlists, run multi-channel backing tracks and clicks live, and share lyrics &amp; cues to band screens.</p>
+
+    <h2 id="quick-start">1. Quick Start (5-Minute Setup)</h2>
+    <div class="card">
+      <ol>
+        <li><strong>Configure Audio (<span class="pill pill-pink">Settings</span>):</strong> Pick your audio interface or speakers under <em>Audio Device</em>, and choose your preferred Click Pack and Guide Voice Pack.</li>
+        <li><strong>Add a Song (<span class="pill pill-blue">Song Library</span>):</strong> Click <strong>+ New Song</strong> and fill in Title, Artist, Tempo, Key, and Time Signature. Edits save automatically.</li>
+        <li><strong>Add an Arrangement:</strong> Click <strong>+ Add Arrangement</strong> to attach WAV/FLAC/MP3/M4A stems, split stems from YouTube/local audio, or create a click-only arrangement with sections.</li>
+        <li><strong>Build a Setlist (<span class="pill pill-purple">Play Live</span>):</strong> Click <strong>New Set</strong>, then use <strong>Add song to set...</strong> at the bottom of the left sidebar to add songs.</li>
+        <li><strong>Press Play &amp; Connect Stage Screens:</strong> Hit <kbd>Space</kbd> to start playback, click sections to jump/repeat, and scan the QR code in <strong>Settings</strong> to open live views on phones or tablets.</li>
+      </ol>
+    </div>
+
+    <h2 id="library">2. Song Library &amp; Arrangements</h2>
+    <p>Changes in <strong>Song Library</strong> auto-save continuously — there is no manual Save button to forget. Use the search box above the song list to filter by multiple words (title, artist, or key).</p>
+    <ul>
+      <li><strong>Multiple Arrangements:</strong> One song can hold several arrangements (e.g., <em>Full Band</em>, <em>Acoustic</em>, <em>Short Ending</em>), each with its own stems, tempo, key, sections, tempo map, Beat Grid anchor, and click settings.</li>
+      <li><strong>AI Stem Separation:</strong> Inside <em>Add / Edit Arrangement</em>, paste a YouTube link or choose a local audio file to separate it into <strong>4 stems</strong> (Drums, Bass, Other, Vocals) or <strong>6 stems</strong> (Drums, Bass, Guitar, Piano, Other, Vocals) as lossless FLAC files.</li>
+      <li><strong>Trackless Arrangements:</strong> Leave the audio folder blank to create a click-and-guide arrangement with full section cues and tempo automation.</li>
+      <li><strong>ChordPro Charts:</strong> Import or write a ChordPro chart per song. The live editor updates the formatted preview smoothly as you type.</li>
+    </ul>
+
+    <h2 id="pre-song">3. Track Sections &amp; Pre Song</h2>
+    <p>In the <strong>Track Sections</strong> tab of an arrangement, map out your song structure (<code>Intro</code>, <code>Verse 1</code>, <code>Chorus 1</code>, <code>Bridge</code>, <code>Ending</code>) with each section's length in bars.</p>
+    <ul>
+      <li><strong>From ChordPro:</strong> Click <strong>From ChordPro</strong> to automatically populate Track Sections from your chart's <code>{flow: ...}</code> directive or section headings.</li>
+      <li><strong>Spoken Guide Cues:</strong> Tracks announces each upcoming section in the bar before it begins (using your selected Guide Voice Pack).</li>
+    </ul>
+    <div class="tip">
+      <strong>Using Pre Song:</strong> Add <code>Pre Song</code> when you want looping click/intro space before backing tracks begin. Tracks places it at the start and inserts a manual-length <code>Count</code> section right after it. When you press Play, <strong>Pre Song loops automatically</strong> with zero track audio. Toggle <strong>Repeat/Loop</strong> off (<kbd>R</kbd>, button, or MIDI) when you're ready to enter the song — it finishes the current pass and flows straight into <code>Count</code> and your tracks. If your Beat Grid has pre-roll audio longer than <code>Count</code>, any audio before the end of <code>Pre Song</code> is cleanly cut off. <code>Pre Song</code> never displays or scrolls lyrics.
+    </div>
+
+    <h2 id="beat-grid">4. Tempo Map &amp; Beat Grid Anchor</h2>
+    <ul>
+      <li><strong>Tempo Map:</strong> Program instant BPM steps or gradual linear ramps (accelerando / ritardando), or import an existing tempo map directly from a Standard MIDI File (<code>.mid</code>).</li>
+      <li><strong>Beat Grid Anchor:</strong> Align your stems to the metronome grid visually on the waveform. Click <strong>Auto-BPM</strong> to detect tempo (prioritizing the Drums stem), position the anchor on Beat 1, and press <strong>Preview</strong> to hear the click alongside your audio.</li>
+    </ul>
+
+    <h2 id="live">5. Play Live &amp; Transitions</h2>
+    <h3>Setlist &amp; Live Overrides</h3>
+    <ul>
+      <li>Drag songs in the left sidebar to reorder your set. Use <strong>Duplicate Set</strong> to copy an existing set as a template.</li>
+      <li>Live BPM, Key, or Time Signature tweaks mark the song with an amber <code>*</code> in the setlist without changing your Library. For click-only or trackless arrangements, click <strong>Save changes to library</strong> in the top-right to make the edit permanent.</li>
+      <li>Select <strong>Just click</strong> in the arrangement dropdown to run pure click-only loop mode.</li>
+    </ul>
+    <h3>Playback, Section Jumps &amp; Transitions</h3>
+    <ul>
+      <li><strong>Pre-Play Start Section:</strong> Click any section on the waveform timeline while stopped to start there with a 1-bar count-in.</li>
+      <li><strong>Live Jump / Repeat:</strong> Click any section while playing to queue a jump at the end of the current section, or click the active section / <strong>Repeat</strong> to loop it.</li>
+      <li><strong>Fade-Out Stop:</strong> Smoothly fades all channels out over 4 seconds (press again while fading to stop immediately).</li>
+      <li><strong>Back to Start (Just Click):</strong> Replays the full count-in at the end of the current bar and resumes looping afterward.</li>
+      <li><strong>At End Transitions:</strong> Per song, choose <em>Stay in current song</em>, <em>Cue next song</em>, <em>Autoplay next song</em>, or <em>Crossfade</em> (1–4 bars).</li>
+    </ul>
+    <h3>Mixer, Routing &amp; Live Lyrics</h3>
+    <ul>
+      <li><strong>Click Accent &amp; Subdivisions:</strong> Toggle <strong>Accent</strong> (uncheck for even normal clicks on every beat), <strong>8ths</strong>, and <strong>16ths</strong> alongside the Click fader.</li>
+      <li><strong>Channel Routing:</strong> Click the channel button under any fader to route Master, Click, Guide, or individual stems to mono outputs or stereo pairs.</li>
+      <li><strong>Live Lyrics Panel:</strong> Click the vertical <strong>LYRICS</strong> tab on the right edge to expand or collapse the live scrolling teleprompter (<em>Both</em>, <em>Lyrics Only</em>, or <em>Chords Only</em>).</li>
+    </ul>
+
+    <h2 id="stage">6. LAN Stage Display</h2>
+    <p>Share real-time lyrics, chords, cues, and beat pulse to any phone, tablet, or TV on the same Wi-Fi network:</p>
+    <ol>
+      <li>Turn on <strong>Stage Display Server</strong> in <strong>Settings</strong>.</li>
+      <li>Scan the <strong>QR Code</strong> in Settings (or open <code>http://&lt;your-ip&gt;:8090/views</code>).</li>
+      <li>Choose a view card: <strong>Full Band</strong>, <strong>Lyrics</strong>, <strong>Band Chords</strong>, or <strong>MD / Drums</strong>.</li>
+      <li>Tap the gear icon (<code>&#9881;</code>) on any device to adjust its own <strong>Theme</strong>, <strong>Font Size</strong>, <strong>Line Spacing</strong>, and (on chord views) <strong>Personal Capo</strong>.</li>
+    </ol>
+
+    <h2 id="chordpro">7. ChordPro Quick Reference</h2>
+    <pre>{title: Amazing Grace}
+{artist: Traditional}
+{key: G}
+{tempo: 72}
+{time: 3/4}
+{flow: Verse 1, Chorus, Verse 2, Chorus}
+
+Verse 1:
+[G]Amazing [G7]grace how [C]sweet the [G]sound
+That saved a [Em]wretch like [D]me
+
+Chorus:
+[G]My chains are [C]gone, I've been set [G]free
+
+Chorus:</pre>
+    <ul>
+      <li>Leaving a repeated section header empty (or using <code>{chorus}</code>) automatically reuses lyrics and chords from the matching populated section.</li>
+      <li>Common shorthands like <code>V1:</code>, <code>Ch:</code>, <code>PC:</code>, <code>Br:</code>, and <code>Tag:</code> match your Track Sections automatically.</li>
+    </ul>
+
+    <h2 id="shortcuts">8. Default Shortcuts, MIDI &amp; Settings</h2>
+    <table>
+      <thead>
+        <tr><th>Action</th><th>Default Key</th><th>Notes</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Play / Pause</td><td><kbd>Space</kbd></td><td>Starts or pauses playback</td></tr>
+        <tr><td>Stop</td><td><kbd>Esc</kbd></td><td>Stops playback and resets to start</td></tr>
+        <tr><td>Fade Out &amp; Stop</td><td><kbd>F</kbd></td><td>4-second raised-cosine fade-out (press again to hard-stop)</td></tr>
+        <tr><td>Previous / Next Song</td><td><kbd>[</kbd> / <kbd>]</kbd></td><td>Steps through songs in the active setlist</td></tr>
+        <tr><td>Skip Back / Forward Section</td><td><kbd>Left</kbd> / <kbd>Right</kbd></td><td>Selects start section when stopped; queues jump while playing</td></tr>
+        <tr><td>Repeat / Loop Section</td><td><kbd>R</kbd></td><td>Toggles section repeat, click loop, or exits <code>Pre Song</code> loop</td></tr>
+        <tr><td>Tap Tempo</td><td><kbd>T</kbd></td><td>Tap along to set live tempo</td></tr>
+        <tr><td>Open User Guide</td><td><kbd>F1</kbd> or <kbd>Cmd+/</kbd></td><td>Opens in-app Help, live bindings &amp; Guided Tour</td></tr>
+      </tbody>
+    </table>
+    <p>Every action above can be customized with your own keyboard shortcut or bound to a MIDI controller (Note On, CC, or Program Change) using <strong>MIDI Learn</strong> in <strong>Settings</strong>. You can also configure external audio storage, lossless FLAC compression, neural TTS song announcements, and full <code>.zip</code> library backups in Settings.</p>
+
+    <h2 id="troubleshooting">9. Troubleshooting</h2>
+    <ul>
+      <li><strong>No audio output:</strong> Open <strong>Settings</strong> to confirm your Audio Device, then check the output channel buttons below each fader in <strong>Play Live</strong>.</li>
+      <li><strong>Tracks drift or don't line up with the click:</strong> Open the arrangement's <strong>Beat Grid</strong> tab, align the anchor to Beat 1 of a musical bar, and test with <strong>Preview</strong>.</li>
+      <li><strong>Tablet cannot connect to Stage Display:</strong> Ensure both devices are on the same Wi-Fi network, Stage Display is enabled, and macOS Firewall permits incoming connections for Tracks.</li>
+    </ul>
+  </main>
+</div>
+</body>
+</html>

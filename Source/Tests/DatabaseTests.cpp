@@ -74,13 +74,22 @@ void runDatabaseTests() {
     assert(std::abs(loadedS1->clickEighthsGain - 0.65f) < 1e-4f);
     assert(std::abs(loadedS1->clickSixteenthsGain - 0.5f) < 1e-4f);
 
-    db.updateSongClickSubdivisions(s1Id, true, true, 0.8f, 0.4f);
+    db.updateSongClickSubdivisions(s1Id, true, true, 0.8f, 0.4f, false);
     auto updatedClickS1 = db.loadSong(s1Id);
     assert(updatedClickS1.has_value());
+    if (!updatedClickS1 || updatedClickS1->clickAccent != false) {
+        throw std::runtime_error("Expected song clickAccent=false after updateSongClickSubdivisions");
+    }
     assert(updatedClickS1->clickEighths == true);
     assert(updatedClickS1->clickSixteenths == true);
     assert(std::abs(updatedClickS1->clickEighthsGain - 0.8f) < 1e-4f);
     assert(std::abs(updatedClickS1->clickSixteenthsGain - 0.4f) < 1e-4f);
+    // Re-enable accent and verify persistence
+    db.updateSongClickSubdivisions(s1Id, true, true, 0.8f, 0.4f, true);
+    updatedClickS1 = db.loadSong(s1Id);
+    if (!updatedClickS1 || updatedClickS1->clickAccent != true) {
+        throw std::runtime_error("Expected song clickAccent=true after re-enabling");
+    }
     loadedS1 = updatedClickS1;
     assert(loadedS1->tracks.size() == 2);
     assert(loadedS1->tracks[0].name == "Click");
@@ -321,6 +330,83 @@ void runDatabaseTests() {
         requireDb(arrSongAfterParams->arrangements[2].timeSignature == "6/8", "arrangement time signature updated");
         requireDb(arrSongAfterParams->arrangements[2].sections.size() == 2, "arrangement sections preserved intact");
         requireDb(arrSongAfterParams->arrangements[2].tempoPoints.size() == 1, "arrangement tempo points preserved intact");
+
+        // Targeted chord_sheet_path persistence & listSongs/loadSong round-trip
+        db.updateSongChordSheetPath(s1Id, "1_Amazing_Grace/amazing_grace.cho");
+        auto s1WithChart = db.loadSong(s1Id);
+        requireDb(s1WithChart.has_value(), "song with chord sheet loaded");
+        requireDb(s1WithChart->chordSheetPath == "1_Amazing_Grace/amazing_grace.cho",
+                  "chordSheetPath persisted via updateSongChordSheetPath");
+        bool foundInList = false;
+        for (const auto& listed : db.listSongs()) {
+            if (listed.id.has_value() && *listed.id == s1Id) {
+                requireDb(listed.chordSheetPath == "1_Amazing_Grace/amazing_grace.cho",
+                          "chordSheetPath included in listSongs");
+                foundInList = true;
+            }
+        }
+        requireDb(foundInList, "song with chord sheet found in listSongs");
+        db.updateSongChordSheetPath(s1Id, "");
+        requireDb(db.loadSong(s1Id)->chordSheetPath.empty(), "chordSheetPath cleared cleanly");
+
+        // Targeted per-song Printable View settings persistence & saveSong/listSongs/loadSong round-trip
+        auto s1DefaultPrint = db.loadSong(s1Id);
+        requireDb(s1DefaultPrint->printSettings.columns == -1, "default print columns is auto (-1)");
+        requireDb(s1DefaultPrint->printSettings.fontSizePt == 0.0f, "default print font size is auto (0)");
+        requireDb(s1DefaultPrint->printSettings.capoFret == 0, "default print capo is off (0)");
+        requireDb(s1DefaultPrint->printSettings.key.empty(), "default print key is empty");
+
+        tracks::SongPrintSettings ps;
+        ps.columns = 2;
+        ps.fontSizePt = 9.4f;
+        ps.capoFret = 3;
+        ps.key = "Bb";
+        db.updateSongPrintSettings(s1Id, ps);
+
+        auto s1WithPrint = db.loadSong(s1Id);
+        requireDb(s1WithPrint.has_value(), "song with print settings loaded");
+        requireDb(s1WithPrint->printSettings == ps, "print settings persisted via updateSongPrintSettings");
+
+        bool printMatchedInList = false;
+        for (const auto& listed : db.listSongs()) {
+            if (listed.id.has_value() && *listed.id == s1Id) {
+                requireDb(listed.printSettings == ps, "print settings included in listSongs");
+                printMatchedInList = true;
+            }
+        }
+        requireDb(printMatchedInList, "song with print settings found in listSongs");
+
+        // saveSong preserves updated print settings
+        s1WithPrint->notes = "Edited notes after print setup";
+        db.saveSong(*s1WithPrint);
+        auto s1AfterResave = db.loadSong(s1Id);
+        requireDb(s1AfterResave.has_value() && s1AfterResave->printSettings == ps,
+                  "saveSong preserves per-song print settings");
+
+        // Per-set print overrides on setlist_items + updateSetlistItemPrintSettings
+        auto setBefore = db.loadSetlist(setId);
+        requireDb(setBefore.has_value() && setBefore->entries.size() == 1, "setlist loaded for print override test");
+        auto& item = setBefore->entries[0];
+        requireDb(!item.hasAnyPrintOverride() && item.printIncluded, "setlist entry defaults to no print override & included");
+        item.printColumnsOverride = 1;
+        item.printFontSizeOverride = 8.6f;
+        item.printCapoOverride = 2;
+        item.printKeyOverride = "G";
+        item.printIncluded = false;
+        db.updateSetlistItemPrintSettings(*item.id, item);
+
+        auto setAfter = db.loadSetlist(setId);
+        requireDb(setAfter.has_value() && setAfter->entries.size() == 1, "setlist reloaded after print override update");
+        const auto& reloadedItem = setAfter->entries[0];
+        requireDb(reloadedItem.hasAnyPrintOverride(), "setlist entry reports active print override");
+        requireDb(reloadedItem.printColumnsOverride.value_or(-1) == 1, "printColumnsOverride persisted");
+        requireDb(std::abs(reloadedItem.printFontSizeOverride.value_or(0.0f) - 8.6f) < 0.05f, "printFontSizeOverride persisted");
+        requireDb(reloadedItem.printCapoOverride.value_or(-1) == 2, "printCapoOverride persisted");
+        requireDb(reloadedItem.printKeyOverride.value_or("") == "G", "printKeyOverride persisted");
+        requireDb(!reloadedItem.printIncluded, "printIncluded=false persisted");
+        const auto effPrint = reloadedItem.getEffectivePrintSettings();
+        requireDb(effPrint.columns == 1 && effPrint.capoFret == 2 && effPrint.key == "G",
+                  "getEffectivePrintSettings merges setlist overrides over song defaults");
     }
 
     // Test 4: App settings

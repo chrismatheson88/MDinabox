@@ -14,6 +14,7 @@ struct SectionSpan {
     bool isCount = false;
     int startBar = 0; // Metronome bar index (inclusive)
     int endBar = 0;   // Metronome bar index (exclusive)
+    bool isPreSong = false;
 };
 
 struct SectionContext {
@@ -22,23 +23,106 @@ struct SectionContext {
     int boundaryBar = 0;          // Metronome bar where current section finishes
 };
 
+inline int computeLeadingPreSongBars(const std::vector<SongSection>& sections) {
+    int bars = 0;
+    size_t idx = 0;
+    while (idx < sections.size() && sections[idx].isPreSongSection()) {
+        bars += std::max(1, sections[idx].lengthBars);
+        ++idx;
+    }
+    return bars;
+}
+
+inline int computePostPreSongCountBars(const std::vector<SongSection>& sections) {
+    size_t idx = 0;
+    while (idx < sections.size() && sections[idx].isPreSongSection()) {
+        ++idx;
+    }
+    if (idx == 0) return 0;
+    int bars = 0;
+    while (idx < sections.size() && sections[idx].isCountSection()) {
+        bars += std::max(1, sections[idx].lengthBars);
+        ++idx;
+    }
+    return bars;
+}
+
+// Duplicates the section at `index` directly below it (`index + 1`), reindexes orderIndex,
+// and returns the newly inserted index (or -1 if `index` is out of range).
+inline int duplicateSectionAt(std::vector<SongSection>& sections, int index) {
+    const int n = static_cast<int>(sections.size());
+    if (index < 0 || index >= n) return -1;
+    SongSection copy;
+    copy.name = sections[static_cast<size_t>(index)].name;
+    copy.lengthBars = std::max(1, sections[static_cast<size_t>(index)].lengthBars);
+    const int insertIdx = index + 1;
+    sections.insert(sections.begin() + insertIdx, std::move(copy));
+    for (size_t i = 0; i < sections.size(); ++i) {
+        sections[i].orderIndex = static_cast<int>(i);
+    }
+    return insertIdx;
+}
+
+// Reorders the section at `fromIndex` to the drop insertion slot `insertSlot` (in [0, sections.size()]),
+// reindexes orderIndex, and returns the resulting index of the moved section (or -1 if invalid).
+inline int reorderSectionToInsertionSlot(std::vector<SongSection>& sections, int fromIndex, int insertSlot) {
+    const int n = static_cast<int>(sections.size());
+    if (fromIndex < 0 || fromIndex >= n || insertSlot < 0 || insertSlot > n) return -1;
+    int destIndex = (insertSlot > fromIndex) ? (insertSlot - 1) : insertSlot;
+    destIndex = std::clamp(destIndex, 0, n - 1);
+    if (destIndex == fromIndex) return destIndex;
+
+    SongSection moved = std::move(sections[static_cast<size_t>(fromIndex)]);
+    sections.erase(sections.begin() + fromIndex);
+    sections.insert(sections.begin() + destIndex, std::move(moved));
+    for (size_t i = 0; i < sections.size(); ++i) {
+        sections[i].orderIndex = static_cast<int>(i);
+    }
+    return destIndex;
+}
+
+inline int computeLeadingCountBars(const std::vector<SongSection>& sections) {
+    int bars = 0;
+    size_t idx = 0;
+    while (idx < sections.size() && sections[idx].isCountSection()) {
+        bars += std::max(1, sections[idx].lengthBars);
+        ++idx;
+    }
+    return bars;
+}
+
+inline int computePrependedCountBars(int leadingCountBars) {
+    return std::max(0, 2 - std::max(0, leadingCountBars));
+}
+
 inline std::vector<SectionSpan> buildSectionSpans(const std::vector<SongSection>& sections,
-                                                  bool hasLeadingCountSection) {
+                                                  int prependedCountBars) {
     std::vector<SectionSpan> spans;
     spans.reserve(sections.size());
-    int cursorBar = hasLeadingCountSection ? 0 : 2;
+    int cursorBar = std::max(0, prependedCountBars);
     for (const auto& sec : sections) {
         int len = std::max(1, sec.lengthBars);
         SectionSpan span;
         span.name = sec.name;
         span.normalizedKey = sec.normalizedKey();
         span.isCount = sec.isCountSection();
+        span.isPreSong = sec.isPreSongSection();
         span.startBar = cursorBar;
         span.endBar = cursorBar + len;
         spans.push_back(std::move(span));
         cursorBar = span.endBar;
     }
     return spans;
+}
+
+inline std::vector<SectionSpan> buildSectionSpans(const std::vector<SongSection>& sections,
+                                                  bool hasLeadingCountSection) {
+    const int prepended = (computeLeadingPreSongBars(sections) > 0)
+                              ? 0
+                              : (hasLeadingCountSection
+                                     ? computePrependedCountBars(computeLeadingCountBars(sections))
+                                     : 2);
+    return buildSectionSpans(sections, prepended);
 }
 
 inline SectionContext computeSectionContext(const std::vector<SectionSpan>& spans, int currentBar) {
@@ -312,5 +396,218 @@ struct ClickLoopController {
         stopBar = -1;
     }
 };
+
+struct NowNextBannerInfo {
+    enum class NextKind {
+        Normal,
+        Repeat,
+        Jump,
+        Ending,
+        Warning,
+        Idle
+    };
+
+    std::string nowLabel;      // e.g. "Verse 2", "Count In", "Click Loop"
+    std::string nowSubtext;    // e.g. "Bar 3 / 8" or "Ready - 4 bars"
+    std::string nextLabel;     // e.g. "NEXT: Chorus 1" or "REPEAT: Chorus 1"
+    std::string nextCountdown; // e.g. "in 2 bars" or "in 1 bar"
+    int nextSectionBars = 0;   // Length in bars of the upcoming section (0 if N/A)
+    NextKind nextKind = NextKind::Idle;
+    bool isCountIn = false;
+    bool isUrgent = false;     // True on the final bar before a transition
+};
+
+inline std::string formatBarsCountdown(int barsRemaining) {
+    const int b = std::max(1, barsRemaining);
+    return (b == 1) ? "in 1 bar" : ("in " + std::to_string(b) + " bars");
+}
+
+inline NowNextBannerInfo computeNowNextBanner(const std::vector<SectionSpan>& spans,
+                                              bool structuredTimeline,
+                                              bool isPlaying,
+                                              bool isPaused,
+                                              int currentBar,
+                                              int totalTrackBars,
+                                              int queuedSectionIndex,
+                                              int selectedStartSectionIndex,
+                                              bool inSectionStartCountIn,
+                                              bool fadingOut,
+                                              bool clickLoopEnabled,
+                                              bool clickRestartQueued,
+                                              SongTransitionMode transitionMode,
+                                              bool hasNextSong) {
+    using NextKind = NowNextBannerInfo::NextKind;
+    NowNextBannerInfo info;
+    const int secCount = static_cast<int>(spans.size());
+
+    if (structuredTimeline && secCount > 0) {
+        if (!isPlaying) {
+            const int startIdx = (selectedStartSectionIndex >= 0 && selectedStartSectionIndex < secCount)
+                                     ? selectedStartSectionIndex
+                                     : 0;
+            const auto& startSpan = spans[static_cast<size_t>(startIdx)];
+            const int startLen = std::max(1, startSpan.endBar - startSpan.startBar);
+            info.nowLabel = startSpan.name;
+            info.nowSubtext = (selectedStartSectionIndex >= 0 ? "Start here - " : "Ready - ") +
+                              std::to_string(startLen) + (startLen == 1 ? " bar" : " bars");
+            info.isCountIn = startSpan.isCount;
+            if (startIdx + 1 < secCount) {
+                const auto& nextSpan = spans[static_cast<size_t>(startIdx + 1)];
+                info.nextLabel = "NEXT: " + nextSpan.name;
+                info.nextSectionBars = std::max(1, nextSpan.endBar - nextSpan.startBar);
+                info.nextKind = NextKind::Idle;
+            } else {
+                info.nextLabel = "Final section";
+                info.nextKind = NextKind::Idle;
+            }
+            return info;
+        }
+
+        if (inSectionStartCountIn && selectedStartSectionIndex >= 0 && selectedStartSectionIndex < secCount) {
+            const auto& selSpan = spans[static_cast<size_t>(selectedStartSectionIndex)];
+            info.nowLabel = "Count In";
+            info.nowSubtext = isPaused ? "Paused" : "1-bar cue";
+            info.nextLabel = "NEXT: " + selSpan.name;
+            info.nextSectionBars = std::max(1, selSpan.endBar - selSpan.startBar);
+            info.nextCountdown = "in 1 bar";
+            info.nextKind = NextKind::Jump;
+            info.isCountIn = true;
+            info.isUrgent = true;
+            return info;
+        }
+
+        const SectionContext ctx = computeSectionContext(spans, std::max(0, currentBar));
+        const int barsRem = std::max(1, ctx.boundaryBar - std::max(0, currentBar));
+        info.isUrgent = (barsRem == 1);
+
+        if (ctx.currentSectionIndex < 0) {
+            const int countLen = std::max(1, spans.front().startBar);
+            const int barInCount = std::clamp(currentBar + 1, 1, countLen);
+            info.nowLabel = "Count In";
+            info.nowSubtext = "Bar " + std::to_string(barInCount) + " / " + std::to_string(countLen);
+            info.isCountIn = true;
+        } else {
+            const auto& cur = spans[static_cast<size_t>(ctx.currentSectionIndex)];
+            const int secLen = std::max(1, cur.endBar - cur.startBar);
+            const int barInSec = std::clamp(currentBar - cur.startBar + 1, 1, secLen);
+            info.nowLabel = cur.name;
+            info.nowSubtext = isPaused
+                                  ? ("Paused - Bar " + std::to_string(barInSec) + " / " + std::to_string(secLen))
+                                  : ("Bar " + std::to_string(barInSec) + " / " + std::to_string(secLen));
+            info.isCountIn = cur.isCount;
+        }
+
+        if (fadingOut) {
+            info.nextLabel = "FADING OUT";
+            info.nextCountdown = "";
+            info.nextKind = NextKind::Warning;
+            return info;
+        }
+
+        if (queuedSectionIndex >= 0 && queuedSectionIndex < secCount) {
+            const auto& qSpan = spans[static_cast<size_t>(queuedSectionIndex)];
+            if (queuedSectionIndex == ctx.currentSectionIndex) {
+                info.nextLabel = (qSpan.isPreSong ? "LOOP: " : "REPEAT: ") + qSpan.name;
+                info.nextKind = NextKind::Repeat;
+            } else {
+                info.nextLabel = "JUMP -> " + qSpan.name;
+                info.nextKind = NextKind::Jump;
+            }
+            info.nextSectionBars = std::max(1, qSpan.endBar - qSpan.startBar);
+            info.nextCountdown = formatBarsCountdown(barsRem);
+            return info;
+        }
+
+        if (ctx.naturalNextIndex >= 0 && ctx.naturalNextIndex < secCount) {
+            const auto& nextSpan = spans[static_cast<size_t>(ctx.naturalNextIndex)];
+            info.nextLabel = "NEXT: " + nextSpan.name;
+            info.nextSectionBars = std::max(1, nextSpan.endBar - nextSpan.startBar);
+            info.nextCountdown = formatBarsCountdown(barsRem);
+            info.nextKind = NextKind::Normal;
+            return info;
+        }
+
+        // Last section in the song
+        info.nextCountdown = formatBarsCountdown(barsRem);
+        info.nextKind = NextKind::Ending;
+        if (!hasNextSong || transitionMode == SongTransitionMode::StayInCurrentSong) {
+            info.nextLabel = "END OF SONG";
+        } else if (transitionMode == SongTransitionMode::CueNextSong) {
+            info.nextLabel = "CUE NEXT SONG";
+        } else if (transitionMode == SongTransitionMode::AutoplayNextSong) {
+            info.nextLabel = "AUTOPLAY NEXT";
+        } else {
+            info.nextLabel = "CROSSFADE NEXT";
+        }
+        return info;
+    }
+
+    if (structuredTimeline) {
+        info.nowLabel = !isPlaying ? "Tracks Ready" : (isPaused ? "Paused" : (currentBar < 2 ? "Count In" : "Playing Tracks"));
+        info.isCountIn = isPlaying && currentBar < 2;
+        if (isPlaying && totalTrackBars > 0) {
+            const int shownBar = std::max(1, currentBar - 1);
+            info.nowSubtext = (currentBar < 2)
+                                  ? ("Bar " + std::to_string(currentBar + 1) + " / 2")
+                                  : ("Bar " + std::to_string(shownBar) + " / " + std::to_string(totalTrackBars));
+        } else {
+            info.nowSubtext = "No sections configured";
+        }
+        if (fadingOut) {
+            info.nextLabel = "FADING OUT";
+            info.nextKind = NextKind::Warning;
+        } else if (isPlaying && currentBar < 2) {
+            info.nextLabel = "NEXT: Tracks Start";
+            info.nextCountdown = formatBarsCountdown(2 - currentBar);
+            info.nextKind = NextKind::Normal;
+            info.isUrgent = (2 - currentBar == 1);
+        } else {
+            info.nextLabel = isPlaying ? "Add sections in Song Library for cues" : "Ready to play";
+            info.nextKind = NextKind::Idle;
+        }
+        return info;
+    }
+
+    // Pure click-only mode
+    if (!isPlaying) {
+        info.nowLabel = "Click Only";
+        info.nowSubtext = "2-bar count-in";
+        info.nextLabel = clickLoopEnabled ? "LOOP ACTIVE" : "1-BAR CLICK (NO LOOP)";
+        info.nextKind = NextKind::Idle;
+        return info;
+    }
+
+    if (currentBar < 2) {
+        info.nowLabel = "Count In";
+        info.nowSubtext = "Bar " + std::to_string(currentBar + 1) + " / 2";
+        info.isCountIn = true;
+        info.nextLabel = fadingOut ? "FADING OUT" : "NEXT: Click Loop";
+        info.nextCountdown = fadingOut ? "" : formatBarsCountdown(2 - currentBar);
+        info.nextKind = fadingOut ? NextKind::Warning : NextKind::Normal;
+        info.isUrgent = (currentBar == 1);
+        return info;
+    }
+
+    info.nowLabel = isPaused ? "Paused" : "Click Loop";
+    info.nowSubtext = "Bar " + std::to_string(currentBar - 1);
+    if (fadingOut) {
+        info.nextLabel = "FADING OUT";
+        info.nextKind = NextKind::Warning;
+    } else if (clickRestartQueued) {
+        info.nextLabel = "RESTART COUNT";
+        info.nextCountdown = "after this bar";
+        info.nextKind = NextKind::Repeat;
+        info.isUrgent = true;
+    } else if (!clickLoopEnabled) {
+        info.nextLabel = "STOPPING";
+        info.nextCountdown = "after this bar";
+        info.nextKind = NextKind::Warning;
+        info.isUrgent = true;
+    } else {
+        info.nextLabel = "LOOPING";
+        info.nextKind = NextKind::Normal;
+    }
+    return info;
+}
 
 } // namespace tracks

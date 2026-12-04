@@ -3,12 +3,28 @@
 #include "SongTrack.h"
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <string>
 #include <vector>
 #include <optional>
 #include <sstream>
 
 namespace tracks {
+
+struct SongPrintSettings {
+    int columns = -1;        // -1 = auto (1 col if fits on 1 A4 page, else 2 cols), 1 = 1 col, 2 = 2 cols
+    float fontSizePt = 0.0f; // 0.0f = default from viewer font size, else explicit A4 print pt (7.0..15.0)
+    int capoFret = 0;        // 0 = Off, 1..11 = capo fret shown in brackets
+    std::string key;         // "" = follow song/chart key, non-empty = saved printable key override
+
+    bool operator==(const SongPrintSettings& other) const {
+        return columns == other.columns &&
+               std::abs(fontSizePt - other.fontSizePt) < 0.01f &&
+               capoFret == other.capoFret &&
+               key == other.key;
+    }
+    bool operator!=(const SongPrintSettings& other) const { return !(*this == other); }
+};
 
 struct SongSection {
     std::optional<int64_t> id;
@@ -44,6 +60,11 @@ struct SongSection {
     bool isCountSection() const {
         return normalizedKey() == "count";
     }
+
+    bool isPreSongSection() const {
+        const std::string key = normalizedKey();
+        return key == "pre song" || key == "presong";
+    }
 };
 
 struct TempoPoint {
@@ -63,6 +84,7 @@ struct SongArrangement {
     int tempo = 120;
     std::string key = "C";
     std::string timeSignature = "4/4";
+    bool clickAccent = true;
     bool clickEighths = false;
     bool clickSixteenths = false;
     float clickEighthsGain = 1.0f;
@@ -89,7 +111,10 @@ struct Song {
     int tempo = 120;
     std::string key = "C";
     std::string notes;
+    std::string chordSheetPath; // Portable path relative to chord_sheets/ (e.g. "12_Song/chart.cho")
+    SongPrintSettings printSettings; // Per-song A4 Printable View settings (columns, font size, capo, key)
     std::string timeSignature = "4/4";
+    bool clickAccent = true;
     bool clickEighths = false;
     bool clickSixteenths = false;
     float clickEighthsGain = 1.0f;

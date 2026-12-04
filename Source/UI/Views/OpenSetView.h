@@ -3,12 +3,15 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "../../Database/DatabaseService.h"
 #include "../../Audio/AudioEngine.h"
+#include "../../Services/StageDisplayServer.h"
 #include <vector>
 #include <optional>
 
 namespace tracks {
 
-class OpenSetView : public juce::Component, public juce::ListBoxModel {
+class OpenSetView : public juce::Component,
+                    public juce::ListBoxModel,
+                    public juce::DragAndDropContainer {
 public:
     OpenSetView(DatabaseService& db, AudioEngine& audioEngine);
     ~OpenSetView() override;
@@ -21,7 +24,10 @@ public:
     bool canSelectNextSong() const;
     int getSelectedEntryIndex() const { return selectedEntryIndex_; }
     std::string getCurrentSetlistName() const;
+    std::vector<StageSetlistItemSnapshot> getCurrentSetlistItemsSnapshot() const;
     void addSongToCurrentSet(int64_t songId);
+    bool duplicateCurrentSetlist();
+    bool reorderEntry(int fromIndex, int toIndex);
     SongTransitionMode getCurrentSongTransitionMode() const;
     int getCurrentSongCrossfadeBars() const;
     void setCurrentSongTransition(SongTransitionMode mode, int crossfadeBars);
@@ -37,7 +43,9 @@ public:
                                    bool clickEighths,
                                    bool clickSixteenths,
                                    float clickEighthsGain,
-                                   float clickSixteenthsGain);
+                                   float clickSixteenthsGain,
+                                   bool clickAccent = true);
+    void syncTrackMuted(int64_t trackId, bool muted);
     std::optional<Song> getClickOnlyBaselineForCurrentSong() const;
 
     std::function<void(const Song&)> onSongSelectedForPlayback;
@@ -51,6 +59,7 @@ public:
     int getNumRows() override;
     void paintListBoxItem(int rowNumber, juce::Graphics& g, int width, int height, bool rowIsSelected) override;
     void selectedRowsChanged(int lastRowSelected) override;
+    juce::var getDragSourceDescription(const juce::SparseSet<int>& rowsToDescribe) override;
 
     void resized() override;
     void paint(juce::Graphics& g) override;
@@ -69,6 +78,7 @@ private:
     class SongDropdownToggle;
     class SongDropdownOverlay;
     class SetlistPickerLookAndFeel;
+    class DraggableSetlistListBox;
 
     DatabaseService& db_;
     AudioEngine& audioEngine_;
@@ -88,10 +98,13 @@ private:
     juce::TextEditor timeEditor_;
     juce::TextButton timePickerButton_{"Pick"};
     juce::TextButton newSetButton_{"New Set"};
-    juce::TextButton deleteSetButton_{"Delete Set"};
+    juce::TextButton duplicateSetButton_{"Duplicate"};
+    juce::TextButton deleteSetButton_{"Delete"};
+    juce::TextButton printSetButton_{"Printable Set..."};
+    std::unique_ptr<juce::DialogWindow> printSetWindow_;
 
     // Set songs table
-    juce::ListBox entryListBox_;
+    std::unique_ptr<DraggableSetlistListBox> entryListBox_;
     juce::TextButton moveUpButton_{"Move Up"};
     juce::TextButton moveDownButton_{"Move Down"};
     juce::TextButton removeSongButton_{"Remove"};
@@ -118,6 +131,7 @@ private:
     void updateFilteredAddSongList();
     void showCalendarPopup();
     void showTimePopup();
+    void openPrintableSetDialog();
 };
 
 } // namespace tracks

@@ -3,10 +3,13 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "../../Database/DatabaseService.h"
 #include "../../Audio/AudioEngine.h"
+#include "../../Services/AudioAttachmentService.h"
 #include "../../Services/ControlSurfaceService.h"
+#include "../../Services/StageDisplayServer.h"
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <set>
 #include <thread>
 #include <vector>
 
@@ -14,22 +17,34 @@ namespace tracks {
 
 class SettingsView : public juce::Component {
 public:
-    SettingsView(DatabaseService& db, AudioEngine& audioEngine, ControlSurfaceService& controlSurface);
+    SettingsView(DatabaseService& db,
+                 AudioEngine& audioEngine,
+                 ControlSurfaceService& controlSurface,
+                 StageDisplayServer* stageDisplayServer = nullptr);
     ~SettingsView() override;
 
     void refreshSettings();
+    void refreshMidiDeviceState();
+    void refreshStageDisplayStatus();
+    void addOptionalControlRow(ControlAction action);
+    int getVisibleControlRowCount() const { return static_cast<int>(midiRows_.size()); }
     std::function<void()> onLibraryImported;
+    std::function<void()> onStorageChanged;
+    std::function<void()> onControlBindingsChanged;
     std::function<void(bool)> onAnnounceSongNameChanged;
+    std::function<void()> onStageDisplayChanged;
 
     void resized() override;
     void paint(juce::Graphics& g) override;
 
 private:
     class MidiMappingRowComponent;
+    class StageQrCodeComponent;
 
     DatabaseService& db_;
     AudioEngine& audioEngine_;
     ControlSurfaceService& controlSurface_;
+    StageDisplayServer* stageDisplayServer_ = nullptr;
 
     juce::Label titleLabel_{{}, "Audio & System Settings"};
 
@@ -66,6 +81,36 @@ private:
     juce::Label guideVolLabel_{{}, "Guide Volume:"};
     juce::Slider guideVolSlider_;
 
+    // Audio Storage & Lossless FLAC
+    juce::Rectangle<int> storageCardBounds_;
+    juce::Label storageSectionLabel_{{}, "AUDIO STORAGE & FLAC"};
+    juce::Label storagePathLabel_;
+    juce::Label storageStatsLabel_;
+    juce::TextButton chooseStorageButton_{"Choose Folder..."};
+    juce::TextButton resetStorageButton_{"Reset Default"};
+    juce::TextButton compressWavsButton_{"Compress WAVs to FLAC"};
+    juce::Label storageStatusLabel_;
+
+    // Network Stage Display
+    juce::Rectangle<int> stageDisplayCardBounds_;
+    juce::Label stageSectionLabel_{{}, "NETWORK STAGE DISPLAY"};
+    juce::Label stageStatusBadgeLabel_;
+    juce::ToggleButton stageEnableToggle_{"Enable Stage Server"};
+    juce::Label stagePortLabel_{{}, "Port:"};
+    juce::TextEditor stagePortEditor_;
+    juce::TextButton stageConfigureViewsButton_{"Configure Views..."};
+    juce::Label stagePresetLabel_{{}, "View:"};
+    juce::ComboBox stagePresetBox_;
+    juce::TextButton stageCopyUrlButton_{"Copy URL"};
+    juce::TextButton stageOpenBrowserButton_{"Open"};
+    juce::Label stageUrlLabel_;
+    juce::Label stageClickScrollLabel_{{}, "Click Scroll:"};
+    juce::TextEditor stageClickScrollEditor_;
+    juce::Label stageClickScrollHintLabel_{{}, "(m:ss for click-only songs)"};
+    std::unique_ptr<StageQrCodeComponent> stageQrCode_;
+    std::vector<StageViewPreset> stagePresets_;
+    std::unique_ptr<juce::DialogWindow> stagePresetEditorWindow_;
+
     // Library Backup & Restore
     juce::Rectangle<int> backupCardBounds_;
     juce::Label backupSectionLabel_{{}, "LIBRARY BACKUP & RESTORE"};
@@ -82,27 +127,53 @@ private:
     juce::Label midiInputLabel_{{}, "MIDI Input:"};
     juce::ComboBox midiInputBox_;
     juce::TextButton refreshMidiButton_{"Refresh"};
+    juce::Label midiProfileLabel_{{}, "MIDI Profile:"};
+    juce::ComboBox midiProfileBox_;
     juce::Label midiStatusLabel_;
+    juce::Label addControlLabel_{{}, "Add Control:"};
+    juce::ComboBox addControlBox_;
     juce::Viewport midiRowsViewport_;
     std::unique_ptr<juce::Component> midiRowsContainer_;
     std::vector<std::unique_ptr<MidiMappingRowComponent>> midiRows_;
+    std::set<ControlAction> addedOptionalActions_;
     std::vector<MidiInputDeviceInfo> cachedMidiDevices_;
+    std::vector<MidiDeviceProfileInfo> cachedMidiProfiles_;
 
     std::unique_ptr<juce::FileChooser> activeFileChooser_;
     std::thread backupWorker_;
+    std::thread storageWorker_;
     std::atomic<bool> backupBusy_{false};
+    std::atomic<bool> storageBusy_{false};
 
     void populateDevices();
     void populateMidiInputs();
+    void populateMidiProfiles();
+    void populateAddControlDropdown();
+    void rebuildVisibleMidiRows(std::optional<ControlAction> scrollToAction = std::nullopt);
+    void layoutMidiRows();
     void refreshMidiMappingRows();
     void updateMidiStatusLabel(const std::string& activityOverride = "");
     void applySavedChannelRouting();
     void saveSetting(const std::string& key, const std::string& val);
-    void setBackupBusy(bool busy);
+    void refreshStorageInfo();
+    void setFileOperationsBusy(bool busy);
+    void handleChooseStorageFolder();
+    void handleResetStorageFolder();
+    void confirmAndRunStorageMigration(const std::filesystem::path& targetRoot, bool isReset);
+    void runStorageMigration(const std::filesystem::path& targetRoot, StorageMigrationMode mode);
+    void handleCompressWavsToFlac();
+    void runCompressWavsToFlac();
     void handleBackupLibrary();
     void handleImportBackup();
     void runExportBackup(const std::string& destZipPath);
     void runImportBackup(const std::string& srcZipPath);
+    void populateStagePresetBox();
+    void applyStageServerToggle();
+    void applyStageClickScrollSetting();
+    void openStagePresetEditorDialog();
+    void persistStagePresets(const std::vector<StageViewPreset>& presets);
+    std::string getStageViewsLandingUrl() const;
+    std::string getSelectedStageUrl() const;
 };
 
 } // namespace tracks

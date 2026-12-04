@@ -51,6 +51,11 @@ AppTheme::AppTheme() {
     setColour(juce::ComboBox::textColourId, textLight);
     setColour(juce::ComboBox::outlineColourId, borderCol);
     setColour(juce::ComboBox::arrowColourId, textMuted);
+    setColour(juce::PopupMenu::backgroundColourId, bgPanel);
+    setColour(juce::PopupMenu::textColourId, textLight);
+    setColour(juce::PopupMenu::headerTextColourId, primaryBlue.brighter(0.25f));
+    setColour(juce::PopupMenu::highlightedBackgroundColourId, primaryBlue);
+    setColour(juce::PopupMenu::highlightedTextColourId, juce::Colours::white);
     setColour(juce::TextEditor::backgroundColourId, bgInput);
     setColour(juce::TextEditor::textColourId, textLight);
     setColour(juce::TextEditor::outlineColourId, borderCol);

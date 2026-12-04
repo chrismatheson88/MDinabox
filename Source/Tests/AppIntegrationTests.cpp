@@ -5,18 +5,25 @@
 #include "../MainComponent.h"
 #include "../Database/DatabaseService.h"
 #include "../Audio/AudioEngine.h"
+#include "../Services/ChordProService.h"
 #include "../Services/ControlSurfaceService.h"
 #include "../UI/Views/LibraryView.h"
 #include "../UI/Views/OpenSetView.h"
 #include "../UI/Views/SettingsView.h"
 #include "../UI/Widgets/AnchorWaveformComponent.h"
+#include "../UI/Widgets/BatchChordProImportDialog.h"
 #include "../UI/Widgets/BeatPlayheadComponent.h"
+#include "../UI/Widgets/ChordSheetViewerComponent.h"
+#include "../UI/Widgets/SetlistPrintDialogComponent.h"
+#include "../UI/Widgets/HelpDialogComponent.h"
+#include "../UI/Widgets/OnboardingTourOverlay.h"
 #include "../UI/Widgets/OutputMeterComponent.h"
 #include "../UI/Widgets/TransportComponent.h"
 #include <array>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -644,22 +651,35 @@ void testAudioEngineSectionsAndCrossfadeTrigger() {
     waitForTracksLoaded(engine);
     engine.setUseTracks(true);
 
-    // 1. Pre-play select Chorus (index 2, starts at bar 6) -> plays 1-bar muted count-in at bar 5, then enters Chorus at bar 6
+    // 1. Pre-play select Chorus (index 2, starts at bar 6) -> plays 1-bar count-in at bar 5
+    //    while smoothly fading backing tracks in over the count-in bar to reach 100% at bar 6
     engine.selectOrQueueSection(2);
     require(engine.getSelectedStartSectionIndex() == 2, "pre-play start section set to Chorus");
     engine.play();
     require(engine.isInSectionStartCountIn(), "starts in 1-bar section start count-in");
 
-    std::vector<float> peaks;
-    // First 0.9 bar (79,380 samples) inside bar 5 count-in: tracks must be muted
-    renderMultiChannelBlocks(engine, 2, 79380, peaks);
-    require(peaks[0] < 1e-4f, "tracks muted during 1-bar section start count-in");
+    std::vector<float> earlyPeaks;
+    // First 0.25 bar (22,050 samples) of bar 5 count-in: tracks start quietly fading in
+    renderMultiChannelBlocks(engine, 2, 22050, earlyPeaks);
+    require(earlyPeaks[0] > 0.005f && earlyPeaks[0] < 0.25f,
+            "tracks begin fading in gently at start of 1-bar section count-in");
     require(engine.isInSectionStartCountIn(), "still inside section start count-in");
 
-    // Advance 0.3 bar across bar 6 boundary -> count-in ends and Chorus audio enters
+    // Advance middle 0.25 bar (0.25..0.50) and late 0.40 bar (0.50..0.90) -> track peak rises steadily
+    std::vector<float> midPeaks;
+    renderMultiChannelBlocks(engine, 2, 22050, midPeaks);
+    std::vector<float> latePeaks;
+    renderMultiChannelBlocks(engine, 2, 35280, latePeaks);
+    require(latePeaks[0] > earlyPeaks[0] * 2.5f,
+            "backing tracks swell smoothly louder over the 1-bar count-in fade-in");
+    require(engine.isInSectionStartCountIn(), "still inside section start count-in before bar 6");
+
+    // Advance 0.3 bar across bar 6 boundary -> count-in ends and Chorus audio is at full level
+    std::vector<float> peaks;
     renderMultiChannelBlocks(engine, 2, 26460, peaks);
     require(!engine.isInSectionStartCountIn(), "section start count-in cleared at bar 6");
-    require(peaks[0] > 0.1f, "Chorus track audio enters cleanly at bar 6");
+    require(peaks[0] >= latePeaks[0] && peaks[0] > 0.35f,
+            "Chorus track audio reaches full level seamlessly at bar 6");
     require(engine.getTotalBarsElapsed() >= 6.1 && engine.getTotalBarsElapsed() < 6.4, "playhead inside Chorus");
 
     // 2. Live queued jump back to Intro (index 1, bar 2): executes at end of Chorus (bar 10)
@@ -779,6 +799,79 @@ void testTransportAndBeatPlayheadHeadlessUi() {
             juce::Image img(juce::Image::ARGB, 900, 620, true);
             juce::Graphics g(img);
             transport.paintEntireComponent(g, false);
+        }
+
+        // Mute & Solo buttons on Click, Guide, and Track strips
+        {
+            std::vector<tracks::SongTrack> tracksList;
+            tracks::SongTrack t0; t0.id = 501; t0.name = "Drums"; t0.filePath = "/tmp/fake_drums.wav"; t0.numChannels = 2;
+            tracks::SongTrack t1; t1.id = 502; t1.name = "Vocals"; t1.filePath = "/tmp/fake_vocals.wav"; t1.numChannels = 2;
+            tracksList.push_back(t0);
+            tracksList.push_back(t1);
+            arr.tracks = tracksList;
+
+            int64_t lastMutedTrackId = -1;
+            bool lastMutedFlag = false;
+            float lastClickGain = -1.0f;
+            float lastGuideGain = -1.0f;
+            transport.onTrackMutedChanged = [&](int64_t tid, bool m) {
+                lastMutedTrackId = tid;
+                lastMutedFlag = m;
+            };
+            transport.onClickGainChanged = [&](float g) { lastClickGain = g; };
+            transport.onGuideGainChanged = [&](float g) { lastGuideGain = g; };
+
+            transport.syncArrangements({ arr }, 42, false, 68, "E", "4/4", false, false, 1.0f, 1.0f);
+            transport.syncTracksAvailability(102, tracksList, true, arr.sections);
+            transport.resized();
+
+            // Mute Vocals -> fires persistence callback
+            transport.toggleTrackMute(1);
+            require(transport.isTrackMuted(1) && !transport.isTrackMuted(0), "Vocals muted, Drums unmuted");
+            require(lastMutedTrackId == 502 && lastMutedFlag == true, "onTrackMutedChanged fired for Vocals");
+
+            // Solo Drums -> silences Click & Guide until un-soloed
+            transport.toggleTrackSolo(0);
+            require(transport.isTrackSoloed(0) && !transport.isTrackSoloed(1), "Drums soloed");
+            require(lastClickGain == 0.0f && lastGuideGain == 0.0f, "Click & Guide silenced while Drums soloed");
+
+            // Multi-solo Click + Drums -> Click comes back while Guide stays silenced
+            transport.toggleClickSolo();
+            require(transport.isClickSoloed() && lastClickGain > 0.0f && lastGuideGain == 0.0f,
+                    "Click audible when multi-soloed alongside Drums");
+
+            // Un-solo both -> Click & Guide both restored
+            transport.toggleClickSolo();
+            transport.toggleTrackSolo(0);
+            require(lastClickGain > 0.0f && lastGuideGain > 0.0f, "Click & Guide restored after clearing Solo");
+
+            // Paint ExpandedPanel with track M/S buttons active
+            juce::Image img(juce::Image::ARGB, 900, 620, true);
+            juce::Graphics g(img);
+            transport.paintEntireComponent(g, false);
+
+            // Collapse and re-expand the right-side Lyrics panel and verify visibility + callback + full-width repaint
+            bool lastExpandedNotif = true;
+            int notifCount = 0;
+            transport.onLyricsPanelExpandedChanged = [&](bool exp) {
+                lastExpandedNotif = exp;
+                ++notifCount;
+            };
+            require(transport.isLyricsPanelExpanded() && transport.getLiveChordPanel().isVisible(),
+                    "lyrics panel starts expanded and visible");
+            transport.setLyricsPanelExpanded(false, true);
+            require(!transport.isLyricsPanelExpanded() && !transport.getLiveChordPanel().isVisible() &&
+                        !lastExpandedNotif && notifCount == 1,
+                    "collapsing lyrics panel hides chord panel and fires callback");
+            {
+                juce::Image collapsedImg(juce::Image::ARGB, 900, 620, true);
+                juce::Graphics cg(collapsedImg);
+                transport.paintEntireComponent(cg, false);
+            }
+            transport.setLyricsPanelExpanded(true, true);
+            require(transport.isLyricsPanelExpanded() && transport.getLiveChordPanel().isVisible() &&
+                        lastExpandedNotif && notifCount == 2,
+                    "re-expanding lyrics panel restores chord panel");
         }
 
         // Switch to DockedBar mode and repaint
@@ -1211,6 +1304,68 @@ void testBeatGridAnchorAudioAlignmentAndWaveformWidget() {
         require(std::abs(ch0[176400] - 0.85f) < 0.02f, "negative audioStartFrame anchor still lands on Bar 1 Beat 1");
     }
 
+    // 4b. Test Case C: 1-bar leading "Count" section prepends 1 bar for a full 2-bar count-in!
+    //     At 120 BPM 4/4 (1 bar = 88200 frames):
+    //     - Timeline Bar 0 (frames 0..88199): prepended bar 1 of count-in -> WAV is SILENT
+    //     - Timeline Bar 1 (frames 88200..176399): WAV sample 0 starts here (pickup +0.25f plays!)
+    //     - Timeline Bar 2 (frame 176400): Verse 1 Beat 1 (after full 2-bar count-in)
+    {
+        tracks::Song song;
+        song.id = 903;
+        song.title = "In The Presence of The King";
+        song.tempo = 120;
+        song.key = "C";
+        song.timeSignature = "4/4";
+        tracks::SongArrangement arr;
+        arr.id = 9031;
+        arr.name = "Main";
+        arr.tempo = 120;
+        arr.key = "C";
+        arr.timeSignature = "4/4";
+        arr.sections = {
+            { std::nullopt, "Count", 1, 0 },
+            { std::nullopt, "Verse 1", 4, 1 }
+        };
+        tracks::SongTrack tr;
+        tr.name = "Drums";
+        tr.filePath = wavPath.string();
+        tr.outputChannel = 0;
+        tr.stereoOutput = true;
+        tr.gain = 1.0f;
+        tr.numChannels = 2;
+        arr.tracks.push_back(tr);
+        song.arrangements.push_back(arr);
+        song.tracks = arr.tracks;
+        song.sections = arr.sections;
+        song.activeArrangementId = arr.id;
+
+        engine.loadSong(song);
+        waitLoaded("1-bar count song loaded");
+        engine.setUseTracks(true);
+        engine.play();
+
+        std::vector<float> ch0;
+        ch0.reserve(180000);
+        juce::AudioBuffer<float> block(2, 512);
+        juce::AudioIODeviceCallbackContext ctx{};
+        while (static_cast<int>(ch0.size()) < 177000) {
+            block.clear();
+            float* outPtrs[2] = { block.getWritePointer(0), block.getWritePointer(1) };
+            engine.audioDeviceIOCallbackWithContext(nullptr, 0, outPtrs, 2, 512, ctx);
+            for (int i = 0; i < 512; ++i) ch0.push_back(block.getSample(0, i));
+            if ((ch0.size() % 32768) == 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+        }
+        engine.stop();
+
+        // Bar 0 (prepended count-in bar 1 of 2): WAV must be silent
+        require(std::abs(ch0[44100]) < 1e-4f, "WAV silent during prepended count bar 0");
+        // Bar 1 (WAV's 1-bar Count = count-in bar 2 of 2): WAV sample 0 starts right at frame 88200
+        require(std::abs(ch0[88199]) < 1e-4f, "WAV still silent 1 sample before Bar 1");
+        require(std::abs(ch0[88200] - 0.25f) < 0.02f, "WAV sample 0 starts right on Bar 1 Beat 1 (count bar 2 of 2)");
+    }
+
     // 5. AnchorWaveformComponent widget + click-synced AudioEngine preview test
     {
         tracks::AnchorWaveformComponent widget(engine);
@@ -1247,6 +1402,1725 @@ void testBeatGridAnchorAudioAlignmentAndWaveformWidget() {
     fs::remove_all(tmpDir, ec);
 }
 
+void testDuplicateSetReorderAndSleepAssertion() {
+    std::cout << "[Test] OpenSetView: Duplicate Set, Drag-Reorder & MacSleepAssertion RAII..." << std::endl;
+
+    // 1. MacSleepAssertion headless RAII lifecycle
+    {
+        tracks::MacSleepAssertion guard(/*osAssertionEnabled=*/false);
+        require(!guard.isActive(), "sleep assertion starts inactive");
+        guard.setActive(true, "Test");
+        require(guard.isActive(), "sleep assertion activates");
+        guard.setActive(false);
+        require(!guard.isActive(), "sleep assertion releases");
+    }
+
+    // 2. Duplicate Set & Drag-Reorder persistence in OpenSetView
+    const fs::path dbPath = fs::temp_directory_path() / "tracks_dup_reorder_test.sqlite3";
+    std::error_code ec;
+    fs::remove(dbPath, ec);
+    fs::remove(dbPath.string() + "-wal", ec);
+    fs::remove(dbPath.string() + "-shm", ec);
+
+    {
+        tracks::DatabaseService db(dbPath.string());
+        db.ensureSchema();
+
+        tracks::Song s1;
+        s1.title = "Alpha";
+        s1.tempo = 100;
+        s1.key = "C";
+        s1.timeSignature = "4/4";
+        s1 = db.saveSong(s1);
+
+        tracks::Song s2;
+        s2.title = "Beta";
+        s2.tempo = 115;
+        s2.key = "G";
+        s2.timeSignature = "4/4";
+        s2 = db.saveSong(s2);
+
+        tracks::Song s3;
+        s3.title = "Gamma";
+        s3.tempo = 130;
+        s3.key = "D";
+        s3.timeSignature = "4/4";
+        s3 = db.saveSong(s3);
+
+        tracks::Setlist sl;
+        sl.name = "Sunday Live";
+        sl.setDate = "2026-12-06";
+        sl.setTime = "10:00 AM";
+
+        tracks::SetlistEntry e0;
+        e0.songId = *s1.id;
+        e0.orderIndex = 0;
+        e0.overrideTempo = 104;
+        e0.transitionMode = tracks::SongTransitionMode::Crossfade;
+        e0.transitionCrossfadeBars = 2;
+
+        tracks::SetlistEntry e1;
+        e1.songId = *s2.id;
+        e1.orderIndex = 1;
+
+        tracks::SetlistEntry e2;
+        e2.songId = *s3.id;
+        e2.orderIndex = 2;
+
+        sl.entries = { e0, e1, e2 };
+        sl = db.saveSetlist(sl);
+
+        tracks::AudioEngine engine(/*openAudioDevice=*/false);
+        tracks::OpenSetView view(db, engine);
+        view.setBounds(0, 0, 1200, 760);
+        view.resized();
+        view.refreshSetlists();
+
+        // Reorder entry 2 ("Gamma") to index 0 (simulating drag-drop to top)
+        require(view.reorderEntry(2, 0), "reorderEntry(2, 0) succeeded");
+        auto reloaded = db.loadSetlist(*sl.id);
+        require(reloaded.has_value() && reloaded->entries.size() == 3, "reloaded 3 entries after reorder");
+        require(reloaded->entries[0].songId == *s3.id &&
+                    reloaded->entries[1].songId == *s1.id &&
+                    reloaded->entries[2].songId == *s2.id,
+                "song order persisted as Gamma, Alpha, Beta");
+        require(reloaded->entries[1].overrideTempo.value_or(0) == 104,
+                "overrides preserved across drag-reorder");
+
+        // Duplicate current setlist
+        require(view.duplicateCurrentSetlist(), "duplicateCurrentSetlist succeeded");
+        auto allSets = db.listSetlists();
+        require(allSets.size() == 2, "2 setlists exist after duplication");
+        require(view.getCurrentSetlistName() == "Sunday Live (Copy)", "duplicated set selected with (Copy) suffix");
+
+        int64_t dupId = 0;
+        for (const auto& st : allSets) {
+            if (st.id.has_value() && *st.id != *sl.id) {
+                dupId = *st.id;
+            }
+        }
+        require(dupId > 0, "found new duplicated setlist ID");
+        auto dupLoaded = db.loadSetlist(dupId);
+        require(dupLoaded.has_value() && dupLoaded->entries.size() == 3, "duplicated set has all 3 songs");
+        require(dupLoaded->setDate == "2026-12-06" && dupLoaded->setTime == "10:00 AM", "duplicated set keeps date/time");
+        require(dupLoaded->entries[0].songId == *s3.id &&
+                    dupLoaded->entries[1].songId == *s1.id &&
+                    dupLoaded->entries[1].overrideTempo.value_or(0) == 104 &&
+                    dupLoaded->entries[1].transitionMode == tracks::SongTransitionMode::Crossfade &&
+                    dupLoaded->entries[1].transitionCrossfadeBars == 2,
+                "duplicated set preserves order, overrides, and transition config");
+
+        // Offscreen paint sanity check
+        juce::Image img(juce::Image::ARGB, 1200, 760, true);
+        juce::Graphics g(img);
+        view.paintEntireComponent(g, false);
+    }
+
+    fs::remove(dbPath, ec);
+    fs::remove(dbPath.string() + "-wal", ec);
+    fs::remove(dbPath.string() + "-shm", ec);
+}
+
+void testSoloSafetyLibraryAddToSetAndShortcutHints() {
+    std::cout << "[Test] Solo Safety Badge, Library Add-to-Set, Shortcut Hints & Header Pills..." << std::endl;
+    const fs::path dbPath = fs::temp_directory_path() / "tracks_ux_batch2_test.sqlite3";
+    std::error_code ec;
+    fs::remove(dbPath, ec);
+    fs::remove(dbPath.string() + "-wal", ec);
+    fs::remove(dbPath.string() + "-shm", ec);
+
+    {
+        tracks::DatabaseService db(dbPath.string());
+        db.ensureSchema();
+
+        tracks::Song song;
+        song.title = "Build My Life";
+        song.tempo = 72;
+        song.key = "G";
+        song.timeSignature = "4/4";
+        tracks::SongArrangement arr;
+        arr.name = "Main";
+        arr.tempo = 72;
+        arr.key = "G";
+        arr.timeSignature = "4/4";
+        song.arrangements.push_back(arr);
+        song = db.saveSong(song);
+
+        tracks::Setlist sl;
+        sl.name = "Evening Worship";
+        sl.setDate = "2026-12-06";
+        sl = db.saveSetlist(sl);
+
+        // 1. ControlSurfaceService dynamic shortcut hints
+        tracks::ControlSurfaceService cs(db, /*openMidiDevices=*/false);
+        require(cs.formatShortcutHint(tracks::ControlAction::PlayPause) == "[Space]",
+                "default Play/Pause shortcut hint is [Space]");
+        require(cs.formatShortcutHint(tracks::ControlAction::TapTempo) == "[T]",
+                "default Tap Tempo shortcut hint is [T]");
+        require(!cs.getKeyBinding(tracks::ControlAction::BackToStart).has_value() &&
+                    !cs.getKeyBinding(tracks::ControlAction::TempoUp).has_value() &&
+                    !cs.getKeyBinding(tracks::ControlAction::MuteTrack1).has_value() &&
+                    !cs.getKeyBinding(tracks::ControlAction::JumpSection1).has_value() &&
+                    !cs.getKeyBinding(tracks::ControlAction::VolumeMaster).has_value(),
+                "optional live controls are unassigned by default");
+
+        // Continuous MIDI CC fader mapping (values 0..127 including < 64)
+        tracks::MidiBinding cc7;
+        cc7.type = tracks::MidiBindingType::ControlChange;
+        cc7.channel = 1;
+        cc7.data1 = 7;
+        cs.setBinding(tracks::ControlAction::VolumeMaster, cc7);
+        float gotMasterNorm = -1.0f;
+        cs.onContinuousControlChanged = [&](tracks::ControlAction act, float norm) {
+            if (act == tracks::ControlAction::VolumeMaster) gotMasterNorm = norm;
+        };
+        cs.processIncomingMidiMessage(juce::MidiMessage::controllerEvent(1, 7, 32));
+        pumpMessageLoop(40);
+        require(std::abs(gotMasterNorm - (32.0f / 127.0f)) < 1e-3f,
+                "continuous MIDI CC fader dispatches low CC value (<64) smoothly");
+
+        // SettingsView shows 9 core controls + any bound optional controls, and adds more on demand
+        tracks::AudioEngine settingsEng(/*openAudioDevice=*/false);
+        tracks::SettingsView settingsView(db, settingsEng, cs);
+        settingsView.setBounds(0, 0, 1100, 760);
+        settingsView.resized();
+        require(settingsView.getVisibleControlRowCount() == 10,
+                "SettingsView shows 9 core rows + 1 bound optional row (VolumeMaster)");
+        settingsView.addOptionalControlRow(tracks::ControlAction::MuteTrack1);
+        require(settingsView.getVisibleControlRowCount() == 11,
+                "addOptionalControlRow adds MuteTrack1 dynamically");
+        {
+            juce::Image img(juce::Image::ARGB, 1100, 760, true);
+            juce::Graphics g(img);
+            settingsView.paintEntireComponent(g, false);
+        }
+
+        // Per-device MIDI profiles: two devices map the SAME CC 64 to different actions without conflict,
+        // unknown device falls back to Default, and profiles survive full DB reload
+        const std::string mc6Key = tracks::ControlSurfaceService::makeDeviceProfileKey("Morningstar MC6");
+        const std::string lpdKey = tracks::ControlSurfaceService::makeDeviceProfileKey("Akai LPD8");
+        require(mc6Key == "morningstar_mc6" && lpdKey == "akai_lpd8", "device profile key sanitization");
+
+        tracks::MidiBinding cc64Dev;
+        cc64Dev.type = tracks::MidiBindingType::ControlChange;
+        cc64Dev.channel = 1;
+        cc64Dev.data1 = 64;
+        cs.setBindingForProfile(mc6Key, "Morningstar MC6", tracks::ControlAction::PlayPause, cc64Dev);
+        cs.setBindingForProfile(lpdKey, "Akai LPD8", tracks::ControlAction::MuteTrack1, cc64Dev);
+
+        tracks::MidiBinding cc64Fallback = cc64Dev;
+        cs.setBindingForProfile("", "", tracks::ControlAction::FadeOutStop, cc64Fallback);
+
+        std::vector<tracks::ControlAction> fired;
+        cs.onActionTriggered = [&](tracks::ControlAction a) { fired.push_back(a); };
+
+        cs.processIncomingMidiMessage(juce::MidiMessage::controllerEvent(1, 64, 127), "Morningstar MC6");
+        pumpMessageLoop(40);
+        require(fired.size() == 1 && fired[0] == tracks::ControlAction::PlayPause,
+                "Morningstar MC6 CC 64 triggers PlayPause");
+
+        cs.processIncomingMidiMessage(juce::MidiMessage::controllerEvent(1, 64, 127), "Akai LPD8");
+        pumpMessageLoop(40);
+        require(fired.size() == 2 && fired[1] == tracks::ControlAction::MuteTrack1,
+                "Akai LPD8 CC 64 triggers MuteTrack1 independently");
+
+        cs.processIncomingMidiMessage(juce::MidiMessage::controllerEvent(1, 64, 127), "Unknown Controller");
+        pumpMessageLoop(40);
+        require(fired.size() == 3 && fired[2] == tracks::ControlAction::FadeOutStop,
+                "unmapped device falls back cleanly to Default profile");
+
+        // Reload fresh ControlSurfaceService from SQLite and verify both per-device profiles persist
+        {
+            tracks::ControlSurfaceService csReloaded(db, /*openMidiDevices=*/false);
+            auto bMc6 = csReloaded.getBindingForProfile(mc6Key, tracks::ControlAction::PlayPause);
+            auto bLpd = csReloaded.getBindingForProfile(lpdKey, tracks::ControlAction::MuteTrack1);
+            require(bMc6.has_value() && *bMc6 == cc64Dev, "Morningstar MC6 profile persisted in SQLite");
+            require(bLpd.has_value() && *bLpd == cc64Dev, "Akai LPD8 profile persisted in SQLite");
+            auto profiles = csReloaded.getAvailableMidiProfiles();
+            bool foundMc6 = false, foundLpd = false;
+            for (const auto& p : profiles) {
+                if (p.profileKey == mc6Key && p.displayName == "Morningstar MC6" && p.bindingCount == 1) foundMc6 = true;
+                if (p.profileKey == lpdKey && p.displayName == "Akai LPD8" && p.bindingCount == 1) foundLpd = true;
+            }
+            require(foundMc6 && foundLpd, "saved offline device profiles appear in getAvailableMidiProfiles()");
+        }
+        cs.onActionTriggered = nullptr;
+        tracks::MidiBinding cc64;
+        cc64.type = tracks::MidiBindingType::ControlChange;
+        cc64.channel = 1;
+        cc64.data1 = 64;
+        cs.setBinding(tracks::ControlAction::PlayPause, cc64);
+        const std::string combinedHint = cs.formatShortcutHint(tracks::ControlAction::PlayPause);
+        require(combinedHint.find("Space") != std::string::npos && combinedHint.find("MIDI") != std::string::npos,
+                "combined keyboard + MIDI shortcut hint formatted");
+
+        // 2. Solo safety badge + clearAllSolos in TransportComponent
+        tracks::AudioEngine engine(/*openAudioDevice=*/false);
+        tracks::TransportComponent transport(engine);
+        transport.setLayoutMode(tracks::TransportComponent::LayoutMode::ExpandedPanel);
+        transport.setShortcutHints(cs.getAllShortcutHints());
+        transport.setBounds(0, 0, 960, 720);
+        transport.resized();
+        require(!transport.hasActiveSolo(), "no solo active initially");
+        transport.toggleClickSolo();
+        require(transport.hasActiveSolo(), "solo safety banner activates when Click soloed");
+        {
+            juce::Image img(juce::Image::ARGB, 960, 720, true);
+            juce::Graphics g(img);
+            transport.paintEntireComponent(g, false);
+        }
+        transport.clearAllSolos();
+        require(!transport.hasActiveSolo(), "clearAllSolos clears all solos cleanly");
+
+        // 3. LibraryView Add-to-Set appends song + arrangement directly to setlist
+        tracks::LibraryView lib(db, engine);
+        lib.setBounds(0, 0, 1000, 680);
+        lib.resized();
+        lib.selectSong(*song.id);
+        int64_t notifiedSetId = 0;
+        lib.onSongAddedToSetlist = [&](int64_t sid) { notifiedSetId = sid; };
+        require(lib.addCurrentSongToSetlist(*sl.id), "addCurrentSongToSetlist succeeded");
+        require(notifiedSetId == *sl.id, "onSongAddedToSetlist callback invoked with setlist ID");
+        auto updatedSet = db.loadSetlist(*sl.id);
+        require(updatedSet.has_value() && updatedSet->entries.size() == 1 &&
+                    updatedSet->entries[0].songId == *song.id &&
+                    updatedSet->entries[0].arrangementId == song.arrangements[0].id,
+                "song and selected arrangement persisted in target setlist");
+
+        // 4. MainComponent header hardware status pills & Stage Display Settings UI paint cleanly
+        tracks::MainComponent mainComp(dbPath.string(), /*headless=*/true);
+        require(mainComp.getStageDisplayServer() != nullptr &&
+                    mainComp.getStageDisplayServer()->getPresets().size() == 4,
+                "MainComponent initialized StageDisplayServer with 4 default presets");
+        for (auto view : { tracks::MainComponent::ActiveView::OpenSet,
+                           tracks::MainComponent::ActiveView::Settings }) {
+            mainComp.switchView(view);
+            for (int w : { 1400, 960 }) {
+                mainComp.setBounds(0, 0, w, 760);
+                mainComp.resized();
+                juce::Image img(juce::Image::ARGB, w, 760, true);
+                juce::Graphics g(img);
+                mainComp.paintEntireComponent(g, false);
+            }
+        }
+    }
+
+    fs::remove(dbPath, ec);
+    fs::remove(dbPath.string() + "-wal", ec);
+    fs::remove(dbPath.string() + "-shm", ec);
+}
+
+void testChordSheetViewerAndLibraryImport() {
+    std::cout << "[Integration] Testing ChordPro library import and formatted viewer..." << std::endl;
+
+    std::error_code ec;
+    const fs::path tmpDir = fs::temp_directory_path() / "tracks_chord_integration_test";
+    fs::remove_all(tmpDir, ec);
+    fs::create_directories(tmpDir, ec);
+
+    const fs::path dbPath = tmpDir / "test.sqlite3";
+    const fs::path chordStorage = tmpDir / "chord_sheets";
+    const fs::path sampleFile = tmpDir / "Test_Chart.chordpro";
+    const std::string chartText =
+        "{title: Bright Horizon}\n"
+        "{artist: Session Keys}\n"
+        "{key: D}\n"
+        "{tempo: 98}\n"
+        "{time: 4/4}\n"
+        "\n"
+        "{comment: Verse 1}\n"
+        "[D]Walking through the [G]morning rain\n"
+        "[Bm7]Finding peace [A]along the way\n"
+        "\n"
+        "{soc: Chorus}\n"
+        "[D/F#]Lift your [G]eyes and [A]see the light\n"
+        "[Bm7]Every [G]step is [A]made [D]new\n"
+        "{eoc}\n";
+    {
+        std::ofstream out(sampleFile, std::ios::binary);
+        out << chartText;
+    }
+
+    tracks::ChordProService::setChordSheetsRootOverride(chordStorage);
+    auto cleanup = [&]() {
+        tracks::ChordProService::setChordSheetsRootOverride({});
+        fs::remove_all(tmpDir, ec);
+    };
+
+    try {
+        tracks::DatabaseService db(dbPath.string());
+        tracks::AudioEngine engine(/*openAudioDevice=*/false);
+
+        tracks::LibraryView lib(db, engine);
+        lib.setBounds(0, 0, 1040, 720);
+        lib.resized();
+
+        // Import onto a blank library creates song populated from ChordPro headers and stores file
+        std::string err;
+        require(lib.importChordSheetFromFile(sampleFile.string(), &err),
+                "LibraryView::importChordSheetFromFile succeeded: " + err);
+        const auto songId = lib.getSelectedSongId();
+        require(songId.has_value(), "imported chord sheet created and selected a song");
+        const std::string storedPath = lib.getCurrentChordSheetPath();
+        require(!storedPath.empty(), "current song has chordSheetPath");
+        require(fs::exists(tracks::ChordProService::resolveChordSheetPath(storedPath), ec),
+                "copied chord sheet exists in managed storage");
+
+        auto loadedSong = db.loadSong(*songId);
+        require(loadedSong.has_value(), "song persisted in DB");
+        require(loadedSong->title == "Bright Horizon", "song title auto-populated from {title:}");
+        require(loadedSong->artist == "Session Keys", "song artist auto-populated from {artist:}");
+        require(loadedSong->key == "D", "song key auto-populated from {key:}");
+        require(loadedSong->tempo == 98, "song tempo auto-populated from {tempo:}");
+        require(loadedSong->chordSheetPath == storedPath, "chordSheetPath persisted in DB");
+
+        // Auto-saving a title edit must preserve chordSheetPath
+        lib.applyTitleEdit("Bright Horizon (Acoustic)");
+        lib.flushPendingAutoSave();
+        auto afterRename = db.loadSong(*songId);
+        require(afterRename.has_value() && afterRename->chordSheetPath == storedPath,
+                "chordSheetPath preserved across song auto-save");
+
+        // Paint LibraryView with chart badge & Chord Sheet row
+        {
+            juce::Image img(juce::Image::ARGB, 1040, 720, true);
+            juce::Graphics g(img);
+            lib.paintEntireComponent(g, false);
+        }
+
+        // Render ChordSheetViewerComponent in 1-column and 2-column modes + live transposition
+        auto textOpt = tracks::ChordProService::readChordSheetText(storedPath);
+        require(textOpt.has_value(), "read stored chord sheet text");
+        tracks::ChordSheetViewerComponent viewer(*textOpt, afterRename->title, afterRename->artist, "D", "98", "4/4");
+        require(viewer.getDisplayedKey() == "D", "viewer starts in original key D");
+        viewer.setTransposeSemitones(2);
+        require(viewer.getDisplayedKey() == "E", "viewer transposes +2 semitones to E");
+        viewer.setFontSize(17.0f);
+
+        for (bool twoCols : { false, true }) {
+            viewer.setTwoColumnLayout(twoCols);
+            viewer.setBounds(0, 0, 860, 720);
+            viewer.resized();
+            juce::Image img(juce::Image::ARGB, 860, 720, true);
+            juce::Graphics g(img);
+            viewer.paintEntireComponent(g, false);
+        }
+
+        // Edit mode with live preview & save callback updates stored uploaded chart
+        viewer.onSaveText = [&](const std::string& updatedText, std::string* saveErr) -> bool {
+            return lib.saveManualChordSheetText(updatedText, saveErr);
+        };
+        viewer.setEditMode(true);
+        require(viewer.isEditMode(), "viewer switched to split edit mode");
+        const std::string editedChart =
+            "{title: Bright Horizon (Acoustic)}\n"
+            "{artist: Session Keys}\n"
+            "{key: E}\n"
+            "{tempo: 98}\n"
+            "{time: 4/4}\n\n"
+            "{comment: Verse 1}\n"
+            "[E]Updated manual [A]chord line\n";
+        viewer.setRawEditorText(editedChart);
+        require(viewer.hasUnsavedEdits(), "viewer detects unsaved edits");
+        require(viewer.getDocument().key == "E", "live preview re-parsed edited key E");
+        {
+            viewer.setBounds(0, 0, 1060, 760);
+            viewer.resized();
+            juce::Image img(juce::Image::ARGB, 1060, 760, true);
+            juce::Graphics g(img);
+            viewer.paintEntireComponent(g, false);
+        }
+        require(viewer.saveEdits(), "viewer.saveEdits saved edited chart cleanly");
+        require(!viewer.isEditMode(), "viewer returned to view mode after save");
+        auto reRead = tracks::ChordProService::readChordSheetText(lib.getCurrentChordSheetPath());
+        require(reRead.has_value() && reRead->find("Updated manual [A]chord line") != std::string::npos,
+                "edited chord sheet persisted to managed storage");
+
+        // Remove chord sheet cleans up storage and DB column
+        require(lib.removeCurrentChordSheet(), "removeCurrentChordSheet succeeded");
+        require(lib.getCurrentChordSheetPath().empty(), "chordSheetPath cleared on LibraryView");
+        require(db.loadSong(*songId)->chordSheetPath.empty(), "chordSheetPath cleared in DB");
+        require(!fs::exists(tracks::ChordProService::resolveChordSheetPath(storedPath), ec),
+                "stored chord sheet deleted from disk");
+
+        // Creating a brand-new manual chart on a song without any uploaded file
+        const std::string manualChart =
+            tracks::ChordProService::buildChordProTemplate("Bright Horizon (Acoustic)", "Session Keys", "G", 98, "4/4");
+        require(lib.saveManualChordSheetText(manualChart, &err), "manual chart created from scratch: " + err);
+        require(!lib.getCurrentChordSheetPath().empty(), "manual chart path stored on song");
+        auto manualRead = tracks::ChordProService::readChordSheetText(lib.getCurrentChordSheetPath());
+        require(manualRead.has_value() && manualRead->find("{key: G}") != std::string::npos,
+                "manual chart readable from managed storage");
+
+        // LiveChordPanelComponent section matching, transposition & display modes inside TransportComponent
+        tracks::TransportComponent transport(engine);
+        transport.setLayoutMode(tracks::TransportComponent::LayoutMode::ExpandedPanel);
+        transport.setSongInfo("Bright Horizon", "Session Keys", 98, "E", "4/4");
+        std::vector<tracks::SongSection> songSections = {
+            { std::nullopt, "Intro", 4, 0 },
+            { std::nullopt, "Verse 1", 8, 1 },
+            { std::nullopt, "Chorus 1", 8, 2 },
+            { std::nullopt, "Chorus 2", 8, 3 }
+        };
+        transport.syncTracksAvailability(*songId, {}, false, songSections);
+        transport.syncChordSheet(*songId, lib.getCurrentChordSheetPath());
+
+        // Test all 3 display modes & offscreen painting inside ExpandedPanel TransportComponent
+        for (auto mode : { tracks::LiveChordDisplayMode::Both,
+                           tracks::LiveChordDisplayMode::LyricsOnly,
+                           tracks::LiveChordDisplayMode::ChordsOnly }) {
+            transport.setLiveChordDisplayMode(mode);
+            require(transport.getLiveChordDisplayMode() == mode, "transport live chord display mode updated");
+            for (int w : { 820, 1180 }) {
+                transport.setBounds(0, 0, w, 680);
+                transport.resized();
+                juce::Image img(juce::Image::ARGB, w, 680, true);
+                juce::Graphics g(img);
+                transport.paintEntireComponent(g, false);
+            }
+        }
+
+        // Direct LiveChordPanelComponent teleprompter scroll timing & boundary continuity verification
+        tracks::LiveChordPanelComponent livePanel;
+        livePanel.setBounds(0, 0, 440, 320);
+        livePanel.setChordProText(chartText, "D");
+        livePanel.setTargetKey("E");
+        require(livePanel.getTransposeSemitones() == 2, "LiveChordPanel transposes D -> E (+2 semitones)");
+
+        auto spans = tracks::buildSectionSpans(songSections, /*hasLeadingCountSection=*/false);
+        livePanel.setTimelineSpans(spans, true);
+        livePanel.resized();
+        require(livePanel.getSectionCount() == 4, "timeline builds 4 continuous teleprompter blocks");
+
+        // Verify adjacent blocks share exact gap-midpoint boundary coordinates
+        for (int b = 0; b + 1 < livePanel.getSectionCount(); ++b) {
+            require(std::abs(livePanel.getBlockEndBoundaryY(b) - livePanel.getBlockStartBoundaryY(b + 1)) < 0.01f,
+                    "adjacent section boundaries meet at exact gap midpoint");
+        }
+
+        // Prepended 2-bar count-in (bar 1.0 < spans[0].startBar == 2): holds at boundary 0 with UP NEXT badge
+        livePanel.updatePlaybackPosition(1.0, true, -1, false, -1);
+        require(livePanel.isShowingUpcomingPreview(), "prepended count-in displays UP NEXT state");
+        require(std::abs(livePanel.getCurrentFocalY() - livePanel.getBlockStartBoundaryY(0)) < 0.01f,
+                "count-in holds at start boundary of first section");
+
+        // Verse 1 spans bars [6, 14): start (6.0), midpoint (10.0), and boundary handoff to Chorus 1 (13.99 -> 14.0)
+        const float v1Start = livePanel.getBlockStartBoundaryY(1);
+        const float v1End = livePanel.getBlockEndBoundaryY(1);
+        const float ch1Start = livePanel.getBlockStartBoundaryY(2);
+        require(v1End > v1Start + 40.0f, "Verse 1 has non-trivial scroll height");
+        require(std::abs(v1Start - livePanel.getBlockLyricsTopY(1)) < 0.01f,
+                "Verse 1 start boundary aligns directly with first lyric/chord line");
+        require(livePanel.getBlockTitleTopY(1) < v1Start - 20.0f,
+                "Verse 1 title pill sits above the vertical centre at section start");
+
+        livePanel.updatePlaybackPosition(6.0, true, -1, false, -1);
+        require(!livePanel.isShowingUpcomingPreview() && livePanel.getDisplayedSectionHeader() == "Verse 1",
+                "Verse 1 active at bar 6.0");
+        require(std::abs(livePanel.getCurrentFocalY() - v1Start) < 0.01f,
+                "start of Verse 1 places first lyric line at vertical centre with title above");
+
+        livePanel.updatePlaybackPosition(10.0, true, -1, false, -1);
+        const float expectedMid = 0.5f * (v1Start + v1End);
+        require(std::abs(livePanel.getCurrentFocalY() - expectedMid) < 0.5f,
+                "midpoint of Verse 1 scrolls steadily halfway between start and end boundaries");
+        require(livePanel.isBlockLitUp(1) && !livePanel.isBlockLitUp(2),
+                "Verse 1 lit up and Chorus 1 not yet lit at midpoint of Verse 1");
+
+        // Final bar of Verse 1 (bar 13.0..14.0): count-in for Chorus 1 starts -> Chorus 1 lights up immediately!
+        livePanel.updatePlaybackPosition(13.0, true, -1, false, -1);
+        require(livePanel.isBlockLitUp(1) && livePanel.isBlockLitUp(2),
+                "Chorus 1 lights up as soon as its 1-bar count-in starts at bar 13.0");
+
+        // Pre-selected mid-song start section count-in (e.g. starting at Chorus 1): Chorus 1 is lit up during count-in
+        livePanel.updatePlaybackPosition(13.25, true, 2, true, -1);
+        require(livePanel.isBlockLitUp(2) && !livePanel.isBlockLitUp(1),
+                "pre-selected Chorus 1 is lit up during its 1-bar section start count-in");
+
+        livePanel.updatePlaybackPosition(13.99, true, -1, false, -1);
+        const float justBeforeBoundary = livePanel.getCurrentFocalY();
+        livePanel.updatePlaybackPosition(14.0, true, -1, false, -1);
+        const float exactBoundary = livePanel.getCurrentFocalY();
+        require(livePanel.getDisplayedSectionHeader() == "Chorus 1", "Chorus 1 active at bar 14.0");
+        require(livePanel.isBlockLitUp(2) && !livePanel.isBlockLitUp(1),
+                "Chorus 1 stays lit and Verse 1 dims at bar 14.0");
+        require(std::abs(exactBoundary - ch1Start) < 0.01f,
+                "end of Verse 1 / start of Chorus 1 places gap midpoint at exact vertical centre");
+        require(std::abs(exactBoundary - justBeforeBoundary) < 2.0f,
+                "scroll crosses section boundary smoothly with zero jump");
+
+        // Paint livePanel mid-scroll in all 3 display modes
+        for (auto mode : { tracks::LiveChordDisplayMode::Both,
+                           tracks::LiveChordDisplayMode::LyricsOnly,
+                           tracks::LiveChordDisplayMode::ChordsOnly }) {
+            livePanel.setDisplayMode(mode, false);
+            livePanel.updatePlaybackPosition(12.5, true, -1, false, -1);
+            juce::Image img(juce::Image::ARGB, 440, 320, true);
+            juce::Graphics g(img);
+            livePanel.paintEntireComponent(g, false);
+        }
+    } catch (...) {
+        cleanup();
+        throw;
+    }
+
+    cleanup();
+}
+
+void testPreSongLoopAudioGateAndCutoff() {
+    std::cout << "[Test] AudioEngine Headless: Pre Song Default Loop, Manual Count, Audio Gate & Cut-Off..." << std::endl;
+
+    const fs::path tmpDir = fs::temp_directory_path() / "tracks_integration_presong";
+    std::error_code ec;
+    fs::remove_all(tmpDir, ec);
+    fs::create_directories(tmpDir, ec);
+    const fs::path wavPath = tmpDir / "pad.wav";
+
+    // 4-bar stepped-level stereo WAV at 120 BPM 4/4 (44100 Hz -> 88200 frames/bar):
+    //   bar 0 (0.0s-2.0s): 0.20f
+    //   bar 1 (2.0s-4.0s): 0.45f
+    //   bars 2-3 (4.0s-8.0s): 0.75f
+    constexpr int kBarFrames = 88200;
+    {
+        juce::WavAudioFormat wavFmt;
+        juce::File f(wavPath.string());
+        std::unique_ptr<juce::FileOutputStream> fos(f.createOutputStream());
+        require(fos != nullptr && fos->openedOk(), "create Pre Song test wav stream");
+        std::unique_ptr<juce::AudioFormatWriter> writer(
+            wavFmt.createWriterFor(fos.get(), 44100.0, 2, 16, {}, 0));
+        require(writer != nullptr, "create Pre Song test wav writer");
+        fos.release();
+
+        juce::AudioBuffer<float> src(2, kBarFrames * 4);
+        for (int i = 0; i < kBarFrames * 4; ++i) {
+            const float v = (i < kBarFrames) ? 0.20f : ((i < kBarFrames * 2) ? 0.45f : 0.75f);
+            src.setSample(0, i, v);
+            src.setSample(1, i, v);
+        }
+        require(writer->writeFromAudioSampleBuffer(src, 0, src.getNumSamples()), "write Pre Song wav");
+    }
+
+    auto renderCh2 = [](tracks::AudioEngine& eng, int totalFrames, std::vector<float>& outCh2) {
+        constexpr int kBlock = 512;
+        outCh2.reserve(outCh2.size() + static_cast<size_t>(totalFrames));
+        std::vector<float> ch0(kBlock), ch1(kBlock), ch2(kBlock), ch3(kBlock);
+        float* ptrs[4] = { ch0.data(), ch1.data(), ch2.data(), ch3.data() };
+        juce::AudioIODeviceCallbackContext ctx{};
+        int remaining = totalFrames;
+        while (remaining > 0) {
+            const int n = std::min(kBlock, remaining);
+            eng.audioDeviceIOCallbackWithContext(nullptr, 0, ptrs, 4, n, ctx);
+            outCh2.insert(outCh2.end(), ch2.begin(), ch2.begin() + n);
+            remaining -= n;
+        }
+    };
+
+    auto buildPreSong = [&](const std::vector<tracks::SongSection>& s, double anchorSec) {
+        tracks::Song song;
+        song.id = 9101;
+        song.title = "PreSongIntegration";
+        song.tempo = 120;
+        song.timeSignature = "4/4";
+        song.activeArrangementId = 1;
+        tracks::SongArrangement arr;
+        arr.id = 1;
+        arr.name = "Main";
+        arr.tempo = 120;
+        arr.timeSignature = "4/4";
+        arr.audioAnchorSeconds = anchorSec;
+        arr.audioAnchorBar = 1;
+        arr.sections = s;
+        tracks::SongTrack trk;
+        trk.id = 1;
+        trk.name = "Pad";
+        trk.filePath = wavPath.string();
+        trk.gain = 1.0f;
+        trk.outputChannel = 2; // ch 2 & 3, isolated from click (ch 0) & guide (ch 1)
+        trk.stereoOutput = true;
+        arr.tracks = { trk };
+        song.arrangements = { arr };
+        song.sections = arr.sections;
+        song.tracks = arr.tracks;
+        song.audioAnchorSeconds = anchorSec;
+        song.audioAnchorBar = 1;
+        return song;
+    };
+
+    const std::vector<tracks::SongSection> shortCountSecs = {
+        { std::nullopt, "Pre Song", 2, 0 },
+        { std::nullopt, "Count", 1, 1 },
+        { std::nullopt, "Intro", 4, 2 }
+    };
+
+    // Case A: Short Count (1 bar) with 2-bar pre-roll (anchor = 4.0s) -> first bar (0.20f) cut off!
+    {
+        tracks::AudioEngine eng(false);
+        eng.setClickChannel(0);
+        eng.setGuideChannel(1);
+        eng.setMasterGain(1.0f);
+        eng.setUseTracks(true);
+        eng.loadSong(buildPreSong(shortCountSecs, 4.0));
+        waitForTracksLoaded(eng);
+
+        eng.play();
+        require(eng.isPreSongLoopActive(), "Case A: Pre Song loop ON by default on play()");
+        require(eng.getQueuedSectionIndex() == 0, "Case A: Pre Song section 0 queued to loop");
+
+        // Render 2.5 bars while loop is ON -> wraps inside Pre Song [0, 2) with zero track audio
+        std::vector<float> loopOut;
+        renderCh2(eng, (kBarFrames * 5) / 2, loopOut);
+        require(eng.isPreSongLoopActive(), "Case A: Pre Song loop stays active across wrap");
+        require(eng.getCurrentBar() < 2, "Case A: playhead wrapped back inside Pre Song [0, 2)");
+        float maxLoopAudio = 0.0f;
+        for (float v : loopOut) maxLoopAudio = std::max(maxLoopAudio, std::abs(v));
+        require(maxLoopAudio < 1e-5f, "Case A: zero track audio plays during Pre Song even with 2-bar pre-roll");
+
+        // Manually turn loop OFF -> finishes Pre Song, cuts into Count (bar 2) at 0.45f, hits Intro (bar 3) at 0.75f
+        eng.toggleRepeatCurrentSection();
+        require(!eng.isPreSongLoopActive(), "Case A: Pre Song loop turned OFF manually");
+        require(eng.getQueuedSectionIndex() == -1, "Case A: queued section cleared when exiting loop");
+
+        const int remPreSong = kBarFrames * 2 - (kBarFrames / 2);
+        std::vector<float> exitOut;
+        renderCh2(eng, remPreSong + kBarFrames * 2, exitOut);
+
+        float remPreSongPeak = 0.0f;
+        for (int i = 0; i < remPreSong; ++i) {
+            remPreSongPeak = std::max(remPreSongPeak, std::abs(exitOut[static_cast<size_t>(i)]));
+        }
+        require(remPreSongPeak < 1e-5f, "Case A: zero track audio through end of Pre Song");
+
+        const float inCountVal = exitOut[static_cast<size_t>(remPreSong + 1000)];
+        require(std::abs(inCountVal - 0.45f) < 0.01f,
+                "Case A: first bar of pre-roll (0.20) cut off; Count plays second bar (0.45)");
+
+        const float atIntroVal = exitOut[static_cast<size_t>(remPreSong + kBarFrames + 100)];
+        require(std::abs(atIntroVal - 0.75f) < 0.01f,
+                "Case A: Intro Beat 1 aligns dead-on to anchor (0.75)");
+        eng.stop();
+    }
+
+    // Case B: No anchor (0.0s) -> silent during Pre Song AND Count, starts at sample 0 (0.20f) on Intro Beat 1 (bar 3)
+    {
+        tracks::AudioEngine eng(false);
+        eng.setClickChannel(0);
+        eng.setGuideChannel(1);
+        eng.setMasterGain(1.0f);
+        eng.setUseTracks(true);
+        eng.loadSong(buildPreSong(shortCountSecs, 0.0));
+        waitForTracksLoaded(eng);
+
+        eng.play();
+        require(eng.isPreSongLoopActive(), "Case B: Pre Song loop ON by default");
+        eng.toggleRepeatCurrentSection();
+        require(!eng.isPreSongLoopActive(), "Case B: Pre Song loop turned OFF");
+
+        std::vector<float> out;
+        renderCh2(eng, kBarFrames * 4, out);
+        float beforeIntroPeak = 0.0f;
+        for (int i = 0; i < kBarFrames * 3; ++i) {
+            beforeIntroPeak = std::max(beforeIntroPeak, std::abs(out[static_cast<size_t>(i)]));
+        }
+        require(beforeIntroPeak < 1e-5f, "Case B: zero audio during Pre Song and Count when anchor=0");
+        require(std::abs(out[static_cast<size_t>(kBarFrames * 3 + 100)] - 0.20f) < 0.01f,
+                "Case B: audio starts at sample 0 (0.20) on Intro Beat 1");
+        eng.stop();
+    }
+
+    // Case C: Count (2 bars) long enough for 1-bar pre-roll (anchor = 2.0s) -> full pre-roll plays in 2nd bar of Count
+    {
+        const std::vector<tracks::SongSection> longCountSecs = {
+            { std::nullopt, "Pre Song", 2, 0 },
+            { std::nullopt, "Count", 2, 1 },
+            { std::nullopt, "Intro", 4, 2 }
+        };
+        tracks::AudioEngine eng(false);
+        eng.setClickChannel(0);
+        eng.setGuideChannel(1);
+        eng.setMasterGain(1.0f);
+        eng.setUseTracks(true);
+        eng.loadSong(buildPreSong(longCountSecs, 2.0));
+        waitForTracksLoaded(eng);
+
+        eng.play();
+        eng.toggleRepeatCurrentSection();
+
+        std::vector<float> out;
+        renderCh2(eng, kBarFrames * 5, out);
+        float silentPeak = 0.0f;
+        for (int i = 0; i < kBarFrames * 3; ++i) {
+            silentPeak = std::max(silentPeak, std::abs(out[static_cast<size_t>(i)]));
+        }
+        require(silentPeak < 1e-5f, "Case C: silent during Pre Song and first bar of Count");
+        require(std::abs(out[static_cast<size_t>(kBarFrames * 3 + 100)] - 0.20f) < 0.01f,
+                "Case C: full 1-bar pre-roll plays during 2nd bar of Count");
+        require(std::abs(out[static_cast<size_t>(kBarFrames * 4 + 100)] - 0.45f) < 0.01f,
+                "Case C: anchor hits Intro Beat 1 (bar 4) cleanly");
+        eng.stop();
+    }
+
+    // Case D: LiveChordPanelComponent must not assign lyrics to Pre Song or scroll during Pre Song
+    {
+        tracks::LiveChordPanelComponent livePanel;
+        livePanel.setBounds(0, 0, 420, 320);
+        livePanel.setChordProText(
+            "{title: Pre Song Lyric Test}\n{key: G}\n"
+            "Pre-Chorus:\n[C]Do not match Pre Song\n"
+            "Verse 1:\n[G]First verse line one\n[D]First verse line two\n"
+            "Chorus:\n[Em]Chorus line\n",
+            "G");
+
+        const std::vector<tracks::SongSection> lyricSecs = {
+            { std::nullopt, "Pre Song", 2, 0 },
+            { std::nullopt, "Count", 1, 1 },
+            { std::nullopt, "Verse 1", 8, 2 },
+            { std::nullopt, "Chorus", 8, 3 }
+        };
+        const auto spans = tracks::buildSectionSpans(lyricSecs, false);
+        livePanel.setTimelineSpans(spans, true);
+
+        // Pre Song block must occupy zero scroll span (startBoundaryY == endBoundaryY)
+        require(std::abs(livePanel.getBlockStartBoundaryY(0) - livePanel.getBlockEndBoundaryY(0)) < 0.01f,
+                "Case D: Pre Song has zero scroll span");
+
+        // Scrolling through Pre Song (bars 0.0 -> 1.95) must keep focalY completely stationary and light up nothing
+        livePanel.updatePlaybackPosition(0.0, true, -1, false, 0);
+        const float focalAtStart = livePanel.getCurrentFocalY();
+        require(!livePanel.isBlockLitUp(0) && !livePanel.isBlockLitUp(1) && !livePanel.isBlockLitUp(2),
+                "Case D: no block lit up during Pre Song");
+        livePanel.updatePlaybackPosition(1.0, true, -1, false, 0);
+        require(std::abs(livePanel.getCurrentFocalY() - focalAtStart) < 0.01f,
+                "Case D: zero scroll at bar 1.0 of Pre Song");
+        livePanel.updatePlaybackPosition(1.95, true, -1, false, 0);
+        require(std::abs(livePanel.getCurrentFocalY() - focalAtStart) < 0.01f,
+                "Case D: zero scroll at bar 1.95 of Pre Song");
+        require(!livePanel.isBlockLitUp(2), "Case D: Verse 1 not prematurely lit during Pre Song");
+
+        // Entering Count at bar 2.0 begins from the exact same focalY (no jump) and then scrolls cleanly into Verse 1
+        livePanel.updatePlaybackPosition(2.0, true, -1, false, -1);
+        require(std::abs(livePanel.getCurrentFocalY() - focalAtStart) < 0.01f,
+                "Case D: seamless zero-jump handoff from Pre Song to Count at bar 2.0");
+        livePanel.updatePlaybackPosition(2.5, true, -1, false, -1);
+        require(livePanel.getCurrentFocalY() > focalAtStart + 1.0f,
+                "Case D: scrolling resumes once Count begins");
+    }
+
+    fs::remove_all(tmpDir, ec);
+}
+
+void testHelpDialogAndGuidedOnboardingTour() {
+    std::cout << "[Test] HelpDialogComponent, Live Shortcuts Reference & Interactive Spotlight Guided Tour..." << std::endl;
+    TempDbGuard dbGuard("tracks_test_help_and_tour.sqlite3");
+
+    tracks::MainComponent mainComp(dbGuard.path, true /* headless */);
+    mainComp.setBounds(0, 0, 1180, 760);
+    mainComp.resized();
+
+    // 1. HelpDialogComponent category navigation, multi-word search, live shortcuts & offscreen paint
+    {
+        tracks::ControlSurfaceService cs(*mainComp.getDatabase(), false);
+        tracks::HelpDialogComponent helpDlg(&cs, mainComp.getStageDisplayServer(), nullptr, nullptr);
+        helpDlg.setBounds(0, 0, 880, 620);
+        helpDlg.resized();
+
+        require(helpDlg.getCategoryCount() == 7, "HelpDialog has 7 workflow categories");
+        require(helpDlg.getVisibleCardCount() > 0, "Quick Start category shows topic cards");
+
+        for (int i = 0; i < helpDlg.getCategoryCount(); ++i) {
+            helpDlg.selectCategory(i);
+            juce::Image img(juce::Image::ARGB, 880, 620, true);
+            juce::Graphics g(img);
+            helpDlg.paintEntireComponent(g, false);
+        }
+
+        // Search across topics
+        helpDlg.setSearchQuery("Pre Song");
+        require(helpDlg.getVisibleCardCount() >= 1, "searching 'Pre Song' finds matching card");
+        helpDlg.setSearchQuery("zzzznonexistenttopic");
+        require(helpDlg.getVisibleCardCount() == 0, "nonexistent search shows 0 cards");
+        helpDlg.setSearchQuery("");
+        helpDlg.selectCategory(0);
+    }
+
+    // 2. Interactive Spotlight Guided Tour across Library -> OpenSet -> Settings -> Library
+    auto* tour = mainComp.getTourOverlay();
+    require(tour != nullptr, "MainComponent owns OnboardingTourOverlay");
+    require(!tour->isActive(), "tour stays inactive in headless mode until explicitly started");
+
+    mainComp.startGuidedTour();
+    require(tour->isActive(), "tour becomes active when started");
+    require(tour->getStepCount() == 8, "guided tour has 8 steps");
+    require(tour->getCurrentStepIndex() == 0, "starts on step 0");
+    require(mainComp.getActiveView() == tracks::MainComponent::ActiveView::Library, "step 0 shows Library");
+
+    // Step through every step, verifying view transitions & offscreen paint
+    for (int step = 0; step < tour->getStepCount(); ++step) {
+        require(tour->getCurrentStepIndex() == step, "tour step index matches");
+        if (step >= 3 && step <= 5) {
+            require(mainComp.getActiveView() == tracks::MainComponent::ActiveView::OpenSet,
+                    "steps 3-5 show Play Live view");
+        } else if (step == 6) {
+            require(mainComp.getActiveView() == tracks::MainComponent::ActiveView::Settings,
+                    "step 6 shows Settings view");
+        }
+        juce::Image img(juce::Image::ARGB, 1180, 760, true);
+        juce::Graphics g(img);
+        mainComp.paintEntireComponent(g, false);
+
+        if (step == 4) {
+            // Verify Back / Left arrow navigation works cleanly
+            require(mainComp.dispatchKeyPress(juce::KeyPress(juce::KeyPress::leftKey)), "Left arrow steps back");
+            require(tour->getCurrentStepIndex() == 3, "stepped back to step 3");
+            require(mainComp.dispatchKeyPress(juce::KeyPress(juce::KeyPress::rightKey)), "Right arrow steps forward");
+            require(tour->getCurrentStepIndex() == 4, "stepped forward to step 4");
+        }
+
+        if (step + 1 < tour->getStepCount()) {
+            tour->nextStep();
+        } else {
+            tour->nextStep(); // Finish!
+        }
+    }
+
+    require(!tour->isActive(), "tour hides cleanly after final Finish");
+    require(mainComp.getDatabase()->getAppSetting("ui.onboarding_tour_completed", "") == "1",
+            "tour completion persisted in app_settings");
+
+    // 3. New Song -> Enter Manually vs Add from ChordPro (autofills details, creates zero arrangements)
+    {
+        auto* lib = mainComp.getLibraryView();
+        auto* db = mainComp.getDatabase();
+        require(lib != nullptr && db != nullptr, "LibraryView & DB present");
+
+        const fs::path tmpDir = fs::temp_directory_path() / "tracks_test_new_song_chordpro";
+        std::error_code ec;
+        fs::remove_all(tmpDir, ec);
+        fs::create_directories(tmpDir, ec);
+        tracks::ChordProService::setChordSheetsRootOverride(tmpDir / "managed_charts");
+
+        // 3a. Enter Manually opens blank details without creating a phantom row
+        const size_t initialCount = db->listSongs().size();
+        lib->startManualNewSong();
+        require(!lib->getSelectedSongId().has_value(), "Enter Manually clears selected song for blank details");
+        require(db->listSongs().size() == initialCount, "Enter Manually does not create a phantom song before typing");
+        lib->applyTitleEdit("Manual Entry Song");
+        lib->flushPendingAutoSave();
+        require(lib->getSelectedSongId().has_value(), "typing a title auto-saves the new manual song");
+        auto manualLoaded = db->loadSong(*lib->getSelectedSongId());
+        require(manualLoaded.has_value() && manualLoaded->title == "Manual Entry Song" && manualLoaded->arrangements.empty(),
+                "manual song persisted cleanly with no arrangements");
+
+        // 3b. Add from ChordPro autofills all metadata & attaches chart, without creating arrangements
+        const fs::path fullCho = tmpDir / "I_Stand_Amazed.cho";
+        {
+            std::ofstream ofs(fullCho);
+            ofs << "{title: I Stand Amazed}\n"
+                << "{artist: Charles H. Gabriel}\n"
+                << "{key: D#}\n"
+                << "{tempo: 78 BPM}\n"
+                << "{time: 6/8}\n"
+                << "{capo: 2}\n"
+                << "{flow: Verse 1, Chorus, Verse 2, Chorus}\n\n"
+                << "Verse 1:\n[Eb]I stand amazed in the [Ab]presence\n"
+                << "Chorus:\n[Eb]How marvelous, how [Bb]wonderful\n";
+        }
+
+        std::string err;
+        require(lib->createSongFromChordProFile(fullCho.string(), &err),
+                "createSongFromChordProFile succeeds: " + err);
+        require(lib->getSelectedSongId().has_value(), "new ChordPro song selected");
+        auto imported = db->loadSong(*lib->getSelectedSongId());
+        require(imported.has_value(), "imported song loaded from DB");
+        require(imported->title == "I Stand Amazed", "title autofilled from ChordPro");
+        require(imported->artist == "Charles H. Gabriel", "artist autofilled from ChordPro");
+        require(imported->key == "Eb", "D# normalized cleanly to Eb for picker");
+        require(imported->tempo == 78, "tempo parsed from '78 BPM'");
+        require(imported->timeSignature == "6/8", "time signature autofilled from ChordPro");
+        require(imported->notes == "Capo 2", "capo autofilled into notes");
+        require(!imported->chordSheetPath.empty(), "ChordPro file attached to new song");
+        require(imported->arrangements.empty(), "Add from ChordPro must NOT create any arrangements");
+
+        // 3c. Minimal ChordPro with no metadata falls back cleanly to filename stem & defaults
+        const fs::path bareCho = tmpDir / "Simple_Acoustic_Tune.txt";
+        {
+            std::ofstream ofs(bareCho);
+            ofs << "Verse 1:\n[G]Just lyrics and [C]chords\n";
+        }
+        require(lib->createSongFromChordProFile(bareCho.string(), &err),
+                "createSongFromChordProFile succeeds on bare file: " + err);
+        auto bare = db->loadSong(*lib->getSelectedSongId());
+        require(bare.has_value(), "bare song loaded from DB");
+        require(bare->title == "Simple Acoustic Tune", "filename stem underscores replaced with spaces");
+        require(bare->artist.empty() && bare->tempo == 120 && bare->key == "C" && bare->timeSignature == "4/4",
+                "bare file uses sensible defaults for missing metadata");
+        require(bare->arrangements.empty(), "bare ChordPro import creates no arrangements");
+
+        // 3d. Plain-text chords-over-lyrics file is auto-converted to ChordPro BEFORE autofilling song details
+        const fs::path plainTextChart = tmpDir / "Great_Is_Thy_Faithfulness.txt";
+        {
+            std::ofstream ofs(plainTextChart);
+            ofs << "Great Is Thy Faithfulness\n"
+                << "Thomas Chisholm\n"
+                << "Key: D | Tempo: 68 BPM | Time: 3/4\n"
+                << "Capo: 2\n\n"
+                << "[Verse 1]\n"
+                << "D          G         A7          D\n"
+                << "Great is Thy faithfulness, O God my Father\n\n"
+                << "[Chorus]\n"
+                << "A          D         B7       Em\n"
+                << "Great is Thy faithfulness! Great is Thy faithfulness!\n";
+        }
+        require(lib->createSongFromChordProFile(plainTextChart.string(), &err),
+                "createSongFromChordProFile auto-converts plain text chords-over-lyrics: " + err);
+        auto convertedSong = db->loadSong(*lib->getSelectedSongId());
+        require(convertedSong.has_value(), "converted song loaded from DB");
+        require(convertedSong->title == "Great Is Thy Faithfulness", "title autofilled after conversion");
+        require(convertedSong->artist == "Thomas Chisholm", "artist autofilled after conversion");
+        require(convertedSong->key == "D", "key autofilled after conversion");
+        require(convertedSong->tempo == 68, "tempo autofilled after conversion");
+        require(convertedSong->timeSignature == "3/4", "time signature autofilled after conversion");
+        require(convertedSong->notes == "Capo 2", "capo autofilled after conversion");
+        require(convertedSong->arrangements.empty(), "converted song creates no arrangements");
+
+        std::string readStoredErr;
+        auto storedText = tracks::ChordProService::readChordSheetText(convertedSong->chordSheetPath, &readStoredErr);
+        require(storedText.has_value(), "stored converted chart readable");
+        require(tracks::ChordProParser::isChordProFormat(*storedText),
+                "stored file on disk is converted to ChordPro format");
+        require(storedText->find("[D]Great is") != std::string::npos,
+                "stored file contains merged inline ChordPro chords");
+
+        // 3e. Batch ChordPro Import Review Dialog (mixed ChordPro, chords-over-lyrics, duplicate, empty error, inline editing)
+        {
+            const fs::path batchDir = tmpDir / "batch_folder";
+            fs::create_directories(batchDir, ec);
+            {
+                std::ofstream f1(batchDir / "01_How_Great.cho");
+                f1 << "{title: How Great Thou Art}\n{artist: Carl Boberg}\n{key: Bb}\n{tempo: 74}\n{time: 4/4}\n\n"
+                   << "Verse 1:\n[Bb]O Lord my [Eb]God\n";
+            }
+            {
+                std::ofstream f2(batchDir / "02_Be_Thou_My_Vision.txt");
+                f2 << "Be Thou My Vision\nTraditional\nKey: Eb | Tempo: 82 | Time: 3/4\n\n"
+                   << "[Verse 1]\nEb         Ab         Eb\nBe Thou my vision, O Lord of my heart\n";
+            }
+            {
+                // Duplicate of "I Stand Amazed" already in DB
+                std::ofstream f3(batchDir / "03_Duplicate.cho");
+                f3 << "{title: I Stand Amazed}\n{key: Ab}\n\nVerse 1:\n[Ab]Duplicate song\n";
+            }
+            {
+                // Empty broken file
+                std::ofstream f4(batchDir / "04_Broken.txt");
+                f4 << "   \n\n";
+            }
+
+            const auto foundFiles = tracks::BatchChordProImportDialog::collectChordFilesInDirectory(batchDir.string());
+            require(foundFiles.size() == 4, "collected all 4 chord files in directory");
+
+            auto existing = db->listSongs();
+            auto cands = tracks::BatchChordProImportDialog::prepareCandidates(foundFiles, existing);
+            require(cands.size() == 4, "4 batch candidates prepared");
+
+            require(!cands[0].wasConverted && !cands[0].hasError && !cands[0].isDuplicate && cands[0].selected,
+                    "candidate 0: native ChordPro checked by default");
+            require(cands[1].wasConverted && !cands[1].hasError && !cands[1].isDuplicate && cands[1].selected &&
+                        cands[1].title == "Be Thou My Vision" && cands[1].tempo == 82 && cands[1].key == "Eb",
+                    "candidate 1: chords-over-lyrics auto-converted & metadata autofilled");
+            require(cands[2].isDuplicate && !cands[2].selected && !cands[2].hasError,
+                    "candidate 2: duplicate flagged and unchecked by default");
+            require(cands[3].hasError && !cands[3].selected,
+                    "candidate 3: empty file flagged with error and unchecked");
+
+            std::vector<tracks::BatchChordProCandidate> confirmedOut;
+            tracks::BatchChordProImportDialog dlg(
+                cands, existing,
+                [&](std::vector<tracks::BatchChordProCandidate> chosen) { confirmedOut = std::move(chosen); });
+            dlg.setBounds(0, 0, 980, 660);
+            dlg.resized();
+            require(dlg.getSelectedCount() == 2, "2 valid non-duplicate songs selected initially");
+
+            // Paint dialog cleanly across rows
+            for (int r = 0; r < dlg.getCandidateCount(); ++r) {
+                dlg.selectRowForEdit(r);
+                juce::Image img(juce::Image::ARGB, 980, 660, true);
+                juce::Graphics g(img);
+                dlg.paintEntireComponent(g, false);
+            }
+
+            // Inline edit row 1 and uncheck row 0 so only edited row 1 imports
+            dlg.selectRowForEdit(1);
+            dlg.setActiveRowEdits("Be Thou My Vision (Acoustic)", "Irish Hymn", 86, "F", "3/4");
+            dlg.setRowSelected(0, false);
+            dlg.setRowSelected(3, true); // Error row must ignore selection attempt!
+            require(dlg.getSelectedCount() == 1, "only 1 song selected after unchecking row 0 (error row stays disabled)");
+
+            dlg.confirmImport();
+            require(confirmedOut.size() == 1, "confirmImport returned the 1 selected song");
+            const int addedCount = lib->importPreparedChordProCandidates(confirmedOut);
+            require(addedCount == 1, "LibraryView imported 1 song from batch");
+
+            auto batchLoaded = db->loadSong(*lib->getSelectedSongId());
+            require(batchLoaded.has_value(), "batch-imported song loaded");
+            require(batchLoaded->title == "Be Thou My Vision (Acoustic)" &&
+                        batchLoaded->artist == "Irish Hymn" &&
+                        batchLoaded->tempo == 86 &&
+                        batchLoaded->key == "F" &&
+                        batchLoaded->timeSignature == "3/4",
+                    "inline edits from review dialog persisted to new song");
+            require(batchLoaded->arrangements.empty(), "batch-imported song has zero arrangements");
+            std::string batchChartErr;
+            auto batchChart = tracks::ChordProService::readChordSheetText(batchLoaded->chordSheetPath, &batchChartErr);
+            require(batchChart.has_value() && tracks::ChordProParser::isChordProFormat(*batchChart),
+                    "batch-imported chart stored as converted ChordPro");
+        }
+
+        tracks::ChordProService::setChordSheetsRootOverride({});
+        fs::remove_all(tmpDir, ec);
+    }
+}
+
+void testVisualChordEditorAndSourceModeToggle() {
+    std::cout << "[Test] Visual Chords-Over-Lyrics Editor, Snapping, Undo/Redo & Source Mode Sync..." << std::endl;
+
+    const std::string rawChart =
+        "{title: I Stand Amazed}\n"
+        "{artist: Charles H. Gabriel}\n"
+        "{key: Ab}\n"
+        "{flow: V1 Ch V2 Ch}\n"
+        "\n"
+        "Note: Play softly on verse\n"
+        "V1:\n"
+        "I [Ab]stand amazed in the presence\n"
+        "Of [Eb]Jesus the Naza[Ab]rene,\n"
+        "\n"
+        "Ch:\n"
+        "[Ab]How marvelous, [Db]how wonderful\n"
+        "\n"
+        "V2:\n"
+        "For me it was in the garden\n"
+        "\n"
+        "Ch:\n";
+
+    std::string savedResult;
+    tracks::ChordSheetViewerComponent viewer(rawChart, "I Stand Amazed", "Charles H. Gabriel", "Ab", "78", "6/8");
+    viewer.onSaveText = [&](const std::string& newRaw, std::string*) -> bool {
+        savedResult = newRaw;
+        return true;
+    };
+    viewer.setBounds(0, 0, 1080, 760);
+    viewer.resized();
+
+    // Entering Edit mode defaults to Visual mode
+    viewer.setEditMode(true);
+    require(viewer.isEditMode(), "viewer entered edit mode");
+    require(viewer.isVisualEditMode(), "Visual edit mode is the default");
+
+    auto* visual = viewer.getVisualEditor();
+    require(visual != nullptr, "VisualChordEditorComponent exists");
+    require(visual->getEffectiveKey() == "Ab", "Visual editor resolved chart key Ab");
+
+    const auto& pal = visual->getPaletteChords();
+    auto hasPal = [&](const std::string& c) {
+        return std::find(pal.begin(), pal.end(), c) != pal.end();
+    };
+    require(hasPal("Ab") && hasPal("Bbm") && hasPal("Cm") && hasPal("Db") &&
+                hasPal("Eb") && hasPal("Fm") && hasPal("Ab/C") && hasPal("Eb/G"),
+            "Ab chord palette contains diatonic and slash chords");
+
+    // Raw 1-to-1 preservation before edits
+    require(visual->getRawChordProText() == rawChart, "Visual editor loads raw ChordPro 1-to-1 without expanding flow/repeats");
+
+    // Line 14 is "For me it was in the garden" (0-indexed: 0..16)
+    // Insert [Ab] at start (byte 0) and [Db] before "garden" (byte 21)
+    require(visual->insertChordAt(14, 0, "Ab"), "insert [Ab] at start of V2 line");
+    require(visual->insertChordAt(14, 21, "Db"), "insert [Db] before 'garden'");
+    require(visual->getRawChordProText().find("[Ab]For me it was in the [Db]garden") != std::string::npos,
+            "chords inserted at exact character boundaries");
+
+    // Move [Db] (anchor 1 on line 14) to byte 7 ("it was...")
+    require(visual->moveChord(14, 1, 14, 7), "move [Db] along line 14");
+    require(visual->getRawChordProText().find("[Ab]For me [Db]it was in the garden") != std::string::npos,
+            "moved chord snapped to byte 7");
+
+    // Rename [Db] -> [Db2] (and verify song-specific chord Db2 is now automatically in the top palette)
+    require(visual->renameChord(14, 1, "Db2"), "rename [Db] -> [Db2]");
+    require(visual->getRawChordProText().find("[Ab]For me [Db2]it was in the garden") != std::string::npos,
+            "renamed chord reflected in raw output");
+    require(std::find(visual->getPaletteChords().begin(), visual->getPaletteChords().end(), "Db2") !=
+                visual->getPaletteChords().end(),
+            "song-used chord Db2 automatically included in top chord palette");
+
+    // Update lyric line text preserves existing chords
+    require(visual->updateLineText(14, "For me it was in the olive garden"), "update lyric text inline");
+    require(visual->getRawChordProText().find("[Ab]For me [Db2]it was in the olive garden") != std::string::npos,
+            "updating lyric text preserves chord anchors");
+
+    // Remove [Db2]
+    require(visual->removeChord(14, 1), "remove [Db2] chord");
+    require(visual->getRawChordProText().find("[Ab]For me it was in the olive garden") != std::string::npos,
+            "chord removed cleanly");
+
+    // Undo / Redo restores removed chord and re-applies removal
+    require(visual->canUndo(), "undo stack populated");
+    require(visual->undo(), "undo restores [Db2]");
+    require(visual->getRawChordProText().find("[Ab]For me [Db2]it was in the olive garden") != std::string::npos,
+            "undo restored previous line state");
+    require(visual->canRedo() && visual->redo(), "redo re-applies removal");
+    require(visual->getRawChordProText().find("[Ab]For me it was in the olive garden") != std::string::npos,
+            "redo re-applied removal cleanly");
+
+    // Insert a Bridge section header
+    visual->insertSectionHeader("Bridge:");
+    const std::string afterEdits = visual->getRawChordProText();
+    require(afterEdits.find("{flow: V1 Ch V2 Ch}") != std::string::npos, "{flow:} directive preserved verbatim");
+    require(afterEdits.find("Note: Play softly on verse") != std::string::npos, "Note: comment preserved verbatim");
+    require(afterEdits.find("\nCh:\n") != std::string::npos, "empty repeated Ch: stub preserved 1-to-1 (not duplicated)");
+    require(afterEdits.find("Bridge:") != std::string::npos, "Bridge: section header appended");
+
+    // Offscreen paint in Visual mode
+    {
+        viewer.setBounds(0, 0, 1080, 760);
+        viewer.resized();
+        juce::Image img(juce::Image::ARGB, 1080, 760, true);
+        juce::Graphics g(img);
+        viewer.paintEntireComponent(g, false);
+    }
+
+    // Toggle Visual -> Source and verify text synced identically + offscreen paint
+    viewer.setVisualEditMode(false);
+    require(!viewer.isVisualEditMode(), "switched to Source edit mode");
+    require(viewer.getCurrentRawText() == afterEdits, "Source editor received exact Visual editor raw text");
+    {
+        juce::Image img(juce::Image::ARGB, 1080, 760, true);
+        juce::Graphics g(img);
+        viewer.paintEntireComponent(g, false);
+    }
+
+    // Change {key: Ab} -> {key: G} in Source mode, switch back to Visual, verify palette refreshes to Key of G
+    std::string keyChanged = afterEdits;
+    const size_t kPos = keyChanged.find("{key: Ab}");
+    require(kPos != std::string::npos, "found {key: Ab}");
+    keyChanged.replace(kPos, 9, "{key: G}");
+    viewer.setRawEditorText(keyChanged);
+    viewer.setVisualEditMode(true);
+    require(viewer.isVisualEditMode(), "switched back to Visual edit mode");
+    require(visual->getEffectiveKey() == "G", "Visual editor refreshed key to G after Source edit");
+    require(std::find(visual->getPaletteChords().begin(), visual->getPaletteChords().end(), "D/F#") !=
+                visual->getPaletteChords().end(),
+            "Visual palette refreshed to Key of G chords");
+
+    // Save writes exact ChordPro text and exits edit mode
+    require(viewer.hasUnsavedEdits(), "viewer reports unsaved edits before save");
+    require(viewer.saveEdits(), "viewer.saveEdits succeeded");
+    require(!viewer.isEditMode(), "viewer returned to view mode after save");
+    require(savedResult == keyChanged, "onSaveText received exact ChordPro raw text");
+
+    // Re-Convert button flow from View Mode -> Visual Edit Mode -> Undo -> Re-Convert -> Save
+    {
+        const std::string missedLinesChart =
+            "{title: 10,000 Reasons}\n"
+            "{artist: Matt Redman}\n"
+            "{key: G}\n\n"
+            "Verse 1:\n"
+            "The [C/G]sun comes [G]up\n"
+            "C         G                Dsus4D      G      Gsus4G\n"
+            "Let me be singing when the even- ing comes.\n";
+
+        std::string reconvSaved;
+        tracks::ChordSheetViewerComponent rcViewer(missedLinesChart, "10,000 Reasons", "Matt Redman", "G", "73", "4/4");
+        rcViewer.onSaveText = [&](const std::string& t, std::string*) -> bool {
+            reconvSaved = t;
+            return true;
+        };
+        rcViewer.setBounds(0, 0, 1080, 760);
+        rcViewer.resized();
+        require(!rcViewer.isEditMode(), "starts in View mode");
+
+        // Clicking Re-Convert from View mode opens Visual Edit mode and converts the missed line
+        const int converted = rcViewer.reconvertChordLines();
+        require(converted == 1, "reconvertChordLines converted 1 missed line");
+        require(rcViewer.isEditMode() && rcViewer.isVisualEditMode(), "Re-Convert entered Visual Edit mode");
+        require(rcViewer.getCurrentRawText().find("[Dsus4]") != std::string::npos &&
+                    rcViewer.getCurrentRawText().find("[Gsus4]") != std::string::npos,
+                "re-converted text contains split [Dsus4] and [Gsus4] chords");
+        const auto& rcPal = rcViewer.getVisualEditor()->getPaletteChords();
+        require(std::find(rcPal.begin(), rcPal.end(), "C/G") != rcPal.end() &&
+                    std::find(rcPal.begin(), rcPal.end(), "Dsus4") != rcPal.end() &&
+                    std::find(rcPal.begin(), rcPal.end(), "Gsus4") != rcPal.end(),
+                "palette includes song-specific chords C/G, Dsus4, Gsus4 alongside key of G defaults");
+
+        // Undo reverts the Re-Convert cleanly in 1 click
+        require(rcViewer.getVisualEditor()->canUndo(), "Re-Convert pushed Undo snapshot");
+        require(rcViewer.getVisualEditor()->undo(), "Undo reverted Re-Convert");
+        require(rcViewer.getCurrentRawText() == missedLinesChart, "Undo restored original text verbatim");
+
+        // Re-Convert again and Save
+        require(rcViewer.reconvertChordLines() == 1, "second Re-Convert succeeds");
+        require(rcViewer.saveEdits(), "saveEdits persists re-converted chart");
+        require(tracks::ChordProParser::countUnconvertedChordLines(reconvSaved) == 0,
+                "saved chart has zero remaining unconverted chord lines");
+    }
+
+    // Bar-line Chord Grid rendering across ChordSheetViewerComponent, VisualChordEditorComponent & LiveChordPanelComponent
+    {
+        const std::string gridChart =
+            "{title: Bar Line Anthem}\n"
+            "{key: G}\n\n"
+            "{sog: Intro}\n"
+            "|: G . D/F# . | Em7 . C2 . :| (2x)\n"
+            "| G / D / | % ||\n"
+            "{eog}\n\n"
+            "Verse 1:\n"
+            "[G]Sing a new [D]song\n"
+            "| [G]  [D/F#] | [Em7]  [C2] |\n";
+
+        tracks::ChordSheetViewerComponent gv(gridChart, "Bar Line Anthem", "", "G", "120", "4/4");
+        gv.onSaveText = [](const std::string&, std::string*) { return true; };
+        gv.setBounds(0, 0, 1040, 720);
+        gv.resized();
+
+        // Offscreen paint in View mode (both original key G and transposed to A)
+        for (int shift : { 0, 2 }) {
+            gv.setTransposeSemitones(shift);
+            juce::Image img(juce::Image::ARGB, 1040, 720, true);
+            juce::Graphics g(img);
+            gv.paintEntireComponent(g, false);
+        }
+
+        // Visual Edit mode + insertChordGrid() + draggable "|" and "/" pills + offscreen paint
+        gv.setEditMode(true);
+        auto* gvVis = gv.getVisualEditor();
+        gvVis->insertChordGrid();
+        require(gv.getCurrentRawText().find("{sog}") != std::string::npos &&
+                    gv.getCurrentRawText().find("{eog}") != std::string::npos,
+                "insertChordGrid inserted {sog}...{eog} block");
+
+        // Build an inline bar-line progression from scratch using | and / pills + chords
+        const std::string barBuildBase = "{title: Bar Builder}\n{key: G}\n\n";
+        gvVis->setRawChordProText(barBuildBase, "G");
+        // Line 2 is empty; insert "|", [G], "/", [D], "|"
+        require(gvVis->insertGridSymbolAt(2, 0, "|", false), "insert leading | on blank line");
+        require(gvVis->insertChordAt(2, 2, "G"), "insert [G] after |");
+        require(gvVis->insertGridSymbolAt(2, 2, "/", true), "insert / after [G]");
+        require(gvVis->insertChordAt(2, 5, "D"), "insert [D] after /");
+        require(gvVis->insertGridSymbolAt(2, 5, "|", true), "insert closing | after [D]");
+        const std::string builtRaw = gvVis->getRawChordProText();
+        const auto builtDoc = tracks::ChordProParser::parse(builtRaw);
+        bool foundBuiltGrid = false;
+        for (const auto& ln : builtDoc.lines) {
+            if (ln.kind == tracks::ChordProLineKind::ChordGrid) {
+                foundBuiltGrid = true;
+                const auto grp = tracks::ChordProParser::groupGridTokensIntoMeasures(ln.gridTokens);
+                require(grp.bars.size() == 1 && grp.bars[0].beats.size() == 3 &&
+                            grp.bars[0].beats[0].text == "G" &&
+                            grp.bars[0].beats[1].kind == tracks::ChordProGridTokenKind::BeatSlash &&
+                            grp.bars[0].beats[2].text == "D",
+                        "built | [G] / [D] | line parses cleanly as a ChordGrid measure");
+            }
+        }
+        require(foundBuiltGrid, "inline line built with | and / pills renders as ChordGrid");
+
+        // Remove the "/" symbol and undo it back
+        const size_t slashIdx = tracks::ChordProParser::parseInlineChordLine(
+            builtRaw.substr(builtRaw.rfind('\n', builtRaw.size() - 2) + 1)).plainLyrics.find('/');
+        require(slashIdx != std::string::npos, "found / in plainLyrics");
+        require(gvVis->removeGridSymbol(2, slashIdx), "removeGridSymbol removes / cleanly");
+        require(gvVis->getRawChordProText().find('/') == std::string::npos, "/ removed from line");
+        require(gvVis->undo() && gvVis->getRawChordProText().find('/') != std::string::npos,
+                "Undo restored removed / symbol");
+
+        // Drop a "/" and chord directly into a {sog}...{eog} grid line
+        gvVis->setRawChordProText("{title: SOG Drop}\n{key: G}\n{sog}\n| G . |\n{eog}\n", "G");
+        require(gvVis->insertGridSymbolAt(3, 2, "/", false), "insert / into {sog} grid line");
+        require(gvVis->insertChordAt(3, 3, "D"), "insert bare D chord into {sog} grid line");
+        require(gvVis->getRawChordProText().find("| G / D . |") != std::string::npos,
+                "{sog} grid line updated cleanly with / and D");
+
+        {
+            juce::Image img(juce::Image::ARGB, 1040, 720, true);
+            juce::Graphics g(img);
+            gv.paintEntireComponent(g, false);
+        }
+
+        // LiveChordPanelComponent renders grid in Both & ChordsOnly, skips cleanly in LyricsOnly
+        tracks::LiveChordPanelComponent liveGrid;
+        liveGrid.setBounds(0, 0, 440, 320);
+        liveGrid.setChordProText(gridChart, "G");
+        liveGrid.setTargetKey("A");
+        for (auto mode : { tracks::LiveChordDisplayMode::Both,
+                           tracks::LiveChordDisplayMode::ChordsOnly,
+                           tracks::LiveChordDisplayMode::LyricsOnly }) {
+            liveGrid.setDisplayMode(mode, false);
+            liveGrid.resized();
+            juce::Image img(juce::Image::ARGB, 440, 320, true);
+            juce::Graphics g(img);
+            liveGrid.paintEntireComponent(g, false);
+        }
+
+        // Click-only timed auto-scroll + Auto-Scroll toggle / manual-scroll disengage
+        liveGrid.setDisplayMode(tracks::LiveChordDisplayMode::Both, false);
+        liveGrid.setTimelineSpans({}, false); // Click-only / Just-Click mode
+        liveGrid.setClickScrollDurationSeconds(120); // 2:00 total scroll
+        liveGrid.setPlaybackMeterContext(120, 4, false); // 120 BPM 4/4 -> 2.0 sec/bar -> 60 bars = 120s
+        require(liveGrid.isAutoScrollEnabled(), "Auto-Scroll starts enabled");
+
+        const float topY = liveGrid.getBlockStartBoundaryY(0);
+        const float botY = liveGrid.getBlockEndBoundaryY(liveGrid.getSectionCount() - 1);
+        require(botY > topY + 20.0f, "click-only chart has non-zero scroll span");
+
+        // During 2-bar count-in (bar 1.0): holds at topY
+        liveGrid.updatePlaybackPosition(1.0, true, -1, false, -1);
+        require(std::abs(liveGrid.getCurrentFocalY() - topY) < 0.5f,
+                "click-only auto-scroll holds at top during 2-bar count-in");
+
+        // At bar 32.0 (30 bars after count-in = 60s = 50% of 120s): scrolled halfway!
+        liveGrid.updatePlaybackPosition(32.0, true, -1, false, -1);
+        const float expectedMidY = topY + 0.5f * (botY - topY);
+        require(std::abs(liveGrid.getCurrentFocalY() - expectedMidY) < 1.5f,
+                "click-only auto-scroll reaches 50% at half of configured default scroll time");
+
+        // Disengaging Auto-Scroll holds manual focal position even as playback advances
+        liveGrid.setAutoScrollEnabled(false);
+        require(!liveGrid.isAutoScrollEnabled(), "Auto-Scroll switched off");
+        const float heldY = liveGrid.getCurrentFocalY();
+        liveGrid.updatePlaybackPosition(50.0, true, -1, false, -1);
+        require(std::abs(liveGrid.getCurrentFocalY() - heldY) < 0.01f,
+                "manual mode holds scroll position while playback continues");
+
+        // Re-enabling Auto-Scroll snaps to live timed scroll position
+        liveGrid.setAutoScrollEnabled(true);
+        require(liveGrid.isAutoScrollEnabled(), "Auto-Scroll re-enabled");
+        require(liveGrid.getCurrentFocalY() > heldY + 5.0f,
+                "re-enabling Auto-Scroll resumes live timed scroll position");
+
+        // Native in-window A4 Portrait Printable View: smart 1-vs-2-column default, explicit override, Fit 1 Page & paint
+        {
+            // Short song -> defaults to 1 column and fits on 1 A4 page inside the same window
+            tracks::ChordSheetViewerComponent shortViewer(gridChart, "Bar Line Anthem", "Studio", "G", "120", "4/4");
+            shortViewer.setBounds(0, 0, 1020, 760);
+            shortViewer.resized();
+            shortViewer.setTransposeSemitones(2); // G -> A
+            shortViewer.setPrintableMode(true);
+            require(shortViewer.isPrintableMode(), "short song entered in-window Printable Mode");
+            require(!shortViewer.isPrintableTwoColumns(), "short song defaults to 1 column on A4 portrait");
+            require(shortViewer.getPrintablePageCount() == 1, "short song fits on 1 A4 page");
+            {
+                juce::Image img(juce::Image::ARGB, 1020, 760, true);
+                juce::Graphics g(img);
+                shortViewer.paintEntireComponent(g, false);
+            }
+            // Explicit 2-column choice on short song is honored
+            shortViewer.setTwoColumnLayout(true, true);
+            require(shortViewer.isPrintableTwoColumns(), "explicit 2-column selection honored on short song");
+            shortViewer.setPrintableMode(false);
+            require(!shortViewer.isPrintableMode(), "exited Printable Mode cleanly back to normal view");
+
+            // Long song that overflows 1 A4 sheet in 1 column -> automatically defaults to 2 columns!
+            std::ostringstream longOss;
+            longOss << "{title: Long Worship Anthem}\n{artist: Choir}\n{key: G}\n{tempo: 78}\n{time: 4/4}\n\n";
+            for (int v = 1; v <= 6; ++v) {
+                longOss << "{comment: Verse " << v << "}\n"
+                        << "[G]Line one of verse " << v << " with [Dsus4]chords above the [D]lyrics\n"
+                        << "[C]Line two of verse " << v << " with [Em7]harmony and [D]grace\n"
+                        << "[G]Line three of verse " << v << " [C]continuing the [G]melody\n"
+                        << "[Em7]Line four of verse " << v << " [D]leading to the [G]end\n\n";
+            }
+            tracks::ChordSheetViewerComponent longViewer(longOss.str(), "Long Worship Anthem", "Choir", "G", "78", "4/4");
+            longViewer.setBounds(0, 0, 1020, 760);
+            longViewer.resized();
+            longViewer.setPrintableMode(true);
+            require(longViewer.isPrintableMode() && longViewer.isPrintableTwoColumns(),
+                    "long song automatically selects 2 columns in Printable Mode");
+            require(longViewer.getPrintablePageCount() == 1,
+                    "long song fits onto a single A4 portrait sheet in 2 columns");
+            {
+                juce::Image img(juce::Image::ARGB, 1020, 760, true);
+                juce::Graphics g(img);
+                longViewer.paintEntireComponent(g, false);
+            }
+
+            // Explicit 1-column choice overrides the 2-column default and flows cleanly onto 2 A4 pages
+            longViewer.setTwoColumnLayout(false, true);
+            require(!longViewer.isPrintableTwoColumns(),
+                    "explicit 1-column selection overrides automatic 2-column default");
+            require(longViewer.getPrintablePageCount() >= 2,
+                    "long song in 1 column spans multiple A4 pages");
+            {
+                juce::Image img(juce::Image::ARGB, 1020, 760, true);
+                juce::Graphics g(img);
+                longViewer.paintEntireComponent(g, false);
+            }
+            // Entering Printable Mode again after explicit 1-col choice still honors 1 column
+            longViewer.setPrintableMode(false);
+            longViewer.setPrintableMode(true);
+            require(!longViewer.isPrintableTwoColumns(),
+                    "re-entering Printable Mode continues honoring explicit 1-column choice");
+
+            // Capo'd chords in Printable Mode: math, enharmonic spelling, non-chord skip, UI & paint
+            require(tracks::ChordProParser::transposeKeyName("Bb", -3) == "G",
+                    "Bb with Capo 3 plays in G");
+            require(tracks::ChordProParser::transposeKeyName("G", -2) == "F",
+                    "G with Capo 2 plays in F");
+            require(tracks::ChordProParser::computeCapoChord("Bb", 0, 3, false) == "G",
+                    "Capo 3 of Bb is G");
+            require(tracks::ChordProParser::computeCapoChord("F/A", 0, 3, false) == "D/F#",
+                    "Capo 3 of F/A uses sharps in capo key G -> D/F#");
+            require(tracks::ChordProParser::computeCapoChord("C2", 0, 2, true) == "Bb2",
+                    "Capo 2 of C2 uses flats in capo key F -> Bb2");
+            require(tracks::ChordProParser::computeCapoChord("G", 2, 2, false) == "G",
+                    "Transposed +2 (G->A) with Capo 2 plays G shape");
+            require(tracks::ChordProParser::computeCapoChord("N.C.", 0, 2, false).empty(),
+                    "Non-chord N.C. is not given a bracketed capo chord");
+            require(tracks::ChordProParser::computeCapoChord("|", 0, 2, false).empty(),
+                    "Bar-line token is not given a bracketed capo chord");
+            require(tracks::ChordProParser::computeCapoChord("G", 0, 0, false).empty(),
+                    "Capo 0 (Off) produces no capo chord");
+
+            shortViewer.setPrintableMode(true);
+            shortViewer.setPrintableCapoFret(2); // Displayed key A -> Capo 2 plays G
+            require(shortViewer.getPrintableCapoFret() == 2, "Printable Capo fret set to 2");
+            require(shortViewer.getPrintableCapoKey() == "G", "Displayed key A with Capo 2 plays G");
+            {
+                juce::Image img(juce::Image::ARGB, 1020, 760, true);
+                juce::Graphics g(img);
+                shortViewer.paintEntireComponent(g, false);
+            }
+            // Transposing while capo is active updates the played capo key dynamically
+            shortViewer.setTransposeSemitones(3); // G -> Bb, Capo 2 -> Ab
+            require(shortViewer.getPrintableCapoKey() == "Ab",
+                    "Transposing to Bb with Capo 2 dynamically updates capo key to Ab");
+            shortViewer.setPrintableCapoFret(3); // Bb with Capo 3 -> G
+            require(shortViewer.getPrintableCapoKey() == "G",
+                    "Bb with Capo 3 plays in G");
+            {
+                juce::Image img(juce::Image::ARGB, 860, 760, true);
+                shortViewer.setBounds(0, 0, 860, 760);
+                shortViewer.resized();
+                juce::Graphics g(img);
+                shortViewer.paintEntireComponent(g, false);
+            }
+            shortViewer.setPrintableCapoFret(0);
+            require(shortViewer.getPrintableCapoFret() == 0 && shortViewer.getPrintableCapoKey().empty(),
+                    "Setting Capo back to Off clears capo fret and capo key");
+
+            // End-to-end per-song Printable View settings auto-save & restore across viewer sessions
+            {
+                const std::string printDbPath = "/tmp/tracks_print_settings_test.sqlite3";
+                std::filesystem::remove(printDbPath);
+                std::filesystem::remove(printDbPath + "-wal");
+                std::filesystem::remove(printDbPath + "-shm");
+                tracks::DatabaseService printDb(printDbPath);
+
+                tracks::Song song;
+                song.title = "Bar Line Anthem";
+                song.artist = "Studio";
+                song.tempo = 120;
+                song.key = "G";
+                song.timeSignature = "4/4";
+                song = printDb.saveSong(song);
+                const int64_t songId = *song.id;
+
+                int saveCallbacks = 0;
+                tracks::ChordSheetViewerComponent editorViewer(gridChart, song.title, song.artist, song.key, "120", "4/4");
+                editorViewer.setBounds(0, 0, 960, 760);
+                editorViewer.resized();
+                editorViewer.setSavedPrintSettings(song.printSettings);
+                editorViewer.onPrintSettingsChanged = [&](const tracks::SongPrintSettings& s) {
+                    ++saveCallbacks;
+                    printDb.updateSongPrintSettings(songId, s);
+                };
+
+                editorViewer.setPrintableMode(true);
+                editorViewer.setTwoColumnLayout(true, true);   // columns -> 2
+                editorViewer.setPrintableFontSizePt(9.2f);     // fontSizePt -> 9.2
+                editorViewer.setTransposeSemitones(3);         // G -> Bb
+                editorViewer.setPrintableCapoFret(3);          // Capo 3 (play G)
+                require(saveCallbacks == 4, "Each Printable View setting change auto-saved once");
+
+                // Exiting Printable Mode restores Normal View key while preserving saved printable settings
+                editorViewer.setPrintableMode(false);
+                require(editorViewer.getDisplayedKey() == "G",
+                        "Exiting Printable Mode restores Normal View key");
+
+                // Reopen a fresh viewer from the persisted SQLite song record
+                auto reloaded = printDb.loadSong(songId);
+                require(reloaded.has_value(), "Song reloaded from DB");
+                require(reloaded->printSettings.columns == 2, "Saved columns=2 loaded from DB");
+                require(std::abs(reloaded->printSettings.fontSizePt - 9.2f) < 0.05f, "Saved fontSizePt=9.2 loaded from DB");
+                require(reloaded->printSettings.capoFret == 3, "Saved capoFret=3 loaded from DB");
+                require(reloaded->printSettings.key == "Bb", "Saved key=Bb loaded from DB");
+
+                tracks::ChordSheetViewerComponent reopenedViewer(gridChart, reloaded->title, reloaded->artist, reloaded->key, "120", "4/4");
+                reopenedViewer.setBounds(0, 0, 960, 760);
+                reopenedViewer.resized();
+                reopenedViewer.setSavedPrintSettings(reloaded->printSettings);
+                reopenedViewer.setPrintableMode(true);
+
+                require(reopenedViewer.isPrintableTwoColumns(), "Reopened Printable View restores 2 columns");
+                require(std::abs(reopenedViewer.getPrintableFontSizePt() - 9.2f) < 0.05f,
+                        "Reopened Printable View restores print font size");
+                require(reopenedViewer.getDisplayedKey() == "Bb", "Reopened Printable View restores print key Bb");
+                require(reopenedViewer.getPrintableCapoFret() == 3, "Reopened Printable View restores Capo 3");
+                require(reopenedViewer.getPrintableCapoKey() == "G", "Reopened Printable View restores Capo key G");
+
+                std::filesystem::remove(printDbPath);
+                std::filesystem::remove(printDbPath + "-wal");
+                std::filesystem::remove(printDbPath + "-shm");
+            }
+
+            // Whole-Set Printable Packet: stacked pages, jump-to-song, per-song overrides, Reset & Save to Song
+            {
+                const std::string setPrintDbPath = "/tmp/tracks_set_print_test.sqlite3";
+                const std::filesystem::path setSheetsRoot = "/tmp/tracks_set_print_sheets";
+                std::filesystem::remove(setPrintDbPath);
+                std::filesystem::remove(setPrintDbPath + "-wal");
+                std::filesystem::remove(setPrintDbPath + "-shm");
+                std::filesystem::remove_all(setSheetsRoot);
+                tracks::ChordProService::setChordSheetsRootOverride(setSheetsRoot);
+                tracks::DatabaseService setDb(setPrintDbPath);
+
+                tracks::Song song1;
+                song1.title = "Short Opener";
+                song1.artist = "Band";
+                song1.tempo = 120;
+                song1.key = "G";
+                song1.timeSignature = "4/4";
+                song1 = setDb.saveSong(song1);
+                auto p1 = tracks::ChordProService::saveChordSheetTextForSong(
+                    *song1.id, song1.title, gridChart);
+                require(p1.has_value(), "saved chart 1 for set print test");
+                setDb.updateSongChordSheetPath(*song1.id, *p1);
+
+                tracks::Song song2;
+                song2.title = "Long Worship Anthem";
+                song2.artist = "Choir";
+                song2.tempo = 78;
+                song2.key = "G";
+                song2.timeSignature = "4/4";
+                song2 = setDb.saveSong(song2);
+                auto p2 = tracks::ChordProService::saveChordSheetTextForSong(
+                    *song2.id, song2.title, longOss.str());
+                require(p2.has_value(), "saved chart 2 for set print test");
+                setDb.updateSongChordSheetPath(*song2.id, *p2);
+
+                tracks::Song song3;
+                song3.title = "Click Track Interlude";
+                song3.artist = "Band";
+                song3.tempo = 90;
+                song3.key = "D";
+                song3.timeSignature = "4/4";
+                song3 = setDb.saveSong(song3); // intentionally no chord sheet
+
+                tracks::Setlist sl;
+                sl.name = "Sunday Morning";
+                sl.setDate = "2026-12-06";
+                sl.setTime = "10:00 AM";
+
+                tracks::SetlistEntry e1;
+                e1.songId = *song1.id;
+                e1.orderIndex = 0;
+                e1.overrideKey = "Bb"; // Set overrides G -> Bb
+                sl.entries.push_back(e1);
+
+                tracks::SetlistEntry e2;
+                e2.songId = *song2.id;
+                e2.orderIndex = 1;
+                sl.entries.push_back(e2);
+
+                tracks::SetlistEntry e3;
+                e3.songId = *song3.id;
+                e3.orderIndex = 2;
+                sl.entries.push_back(e3);
+
+                sl = setDb.saveSetlist(sl);
+                auto loadedSl = setDb.loadSetlist(*sl.id);
+                require(loadedSl.has_value() && loadedSl->entries.size() == 3, "setlist loaded for printable set test");
+
+                tracks::SetlistPrintDialogComponent dlg(*loadedSl, setDb);
+                dlg.setBounds(0, 0, 1140, 800);
+                dlg.resized();
+
+                require(dlg.getSongCount() == 3, "printable set has all 3 songs");
+                require(dlg.getSelectedSongIndex() == 0, "first song with chart selected by default");
+                require(dlg.getSelectedSongKey() == "Bb", "printable set respects setlist overrideKey (Bb)");
+                require(!dlg.isSelectedSongTwoColumns(), "short song 1 defaults to 1 column");
+                require(dlg.getSongPageCount(0) == 1, "song 1 takes 1 A4 page");
+                require(dlg.getSongPageCount(1) == 1, "long song 2 auto-defaults to 2 columns on 1 A4 page");
+                require(dlg.getSongPageCount(2) == 0, "song 3 without chord sheet takes 0 pages");
+                require(dlg.getTotalPacketPageCount() == 2, "stacked packet starts with 2 A4 pages total");
+
+                // Configure song 1 individually: Capo 3 (play G) + explicit 2 columns
+                dlg.setSelectedSongCapoFret(3);
+                dlg.setSelectedSongColumns(true);
+                require(dlg.selectedSongHasSetOverride(), "song 1 now has set-level print overrides");
+
+                // Jump to song 2 -> stacked viewport scrolls down to song 2's page!
+                dlg.selectSong(1, true);
+                require(dlg.getSelectedSongIndex() == 1, "selected song 2");
+                require(dlg.getViewportScrollY() > 200, "selecting song 2 scrolled stacked preview to song 2 page");
+
+                // Force song 2 to 1 column -> expands to >= 2 pages, updating total packet page count
+                dlg.setSelectedSongColumns(false);
+                require(dlg.getSongPageCount(1) >= 2, "song 2 in 1 column spans multiple A4 pages");
+                require(dlg.getTotalPacketPageCount() == 1 + dlg.getSongPageCount(1),
+                        "stacked packet total pages reflects per-song override");
+
+                // Exclude song 2 -> total packet pages drops back to 1 (only song 1)
+                dlg.setSongIncluded(1, false);
+                require(!dlg.isSongIncluded(1), "song 2 excluded from print packet");
+                require(dlg.getTotalPacketPageCount() == 1, "excluding song 2 reduces stacked packet to 1 page");
+                dlg.setSongIncluded(1, true);
+                require(dlg.getTotalPacketPageCount() >= 3, "re-including song 2 restores all pages");
+
+                // Paint the full stacked dialog offscreen & verify batch page image export
+                {
+                    juce::Image img(juce::Image::ARGB, 1140, 800, true);
+                    juce::Graphics g(img);
+                    dlg.paintEntireComponent(g, false);
+                }
+                auto renderedBatch = dlg.renderAllIncludedPages(595, 842);
+                require(static_cast<int>(renderedBatch.size()) == dlg.getTotalPacketPageCount(),
+                        "batch page export matches stacked packet page count");
+
+                // Promote song 1's Capo 3 + 2 columns to Library Song defaults via Save to Song
+                dlg.selectSong(0, false);
+                dlg.saveSelectedSongSettingsToLibrary();
+                auto song1AfterSave = setDb.loadSong(*song1.id);
+                require(song1AfterSave.has_value(), "song 1 reloaded after Save to Song");
+                require(song1AfterSave->printSettings.capoFret == 3 &&
+                        song1AfterSave->printSettings.columns == 2,
+                        "Save to Song persisted Capo 3 and 2 columns to Library song defaults");
+
+                // Reopen a fresh dialog from DB and verify song 2's per-set 1-column override persisted
+                auto reloadedSl = setDb.loadSetlist(*sl.id);
+                tracks::SetlistPrintDialogComponent dlg2(*reloadedSl, setDb);
+                dlg2.setBounds(0, 0, 1140, 800);
+                dlg2.resized();
+                require(dlg2.getSelectedSongCapoFret() == 3 && dlg2.isSelectedSongTwoColumns(),
+                        "reopened set dialog inherits song 1 saved Library print defaults");
+                dlg2.selectSong(1, false);
+                require(!dlg2.isSelectedSongTwoColumns() && dlg2.selectedSongHasSetOverride(),
+                        "reopened set dialog preserves song 2 per-set 1-column override");
+
+                // Reset song 2 overrides -> reverts back to auto 2-column single page
+                dlg2.resetSelectedSongOverrides();
+                require(!dlg2.selectedSongHasSetOverride() && dlg2.isSelectedSongTwoColumns() &&
+                        dlg2.getSongPageCount(1) == 1,
+                        "Reset clears set-level overrides and reverts song 2 to auto 2-col 1 page");
+
+                tracks::ChordProService::removeSongChordSheet(*song1.id);
+                tracks::ChordProService::removeSongChordSheet(*song2.id);
+                tracks::ChordProService::setChordSheetsRootOverride({});
+                std::filesystem::remove_all(setSheetsRoot);
+                std::filesystem::remove(setPrintDbPath);
+                std::filesystem::remove(setPrintDbPath + "-wal");
+                std::filesystem::remove(setPrintDbPath + "-shm");
+            }
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1263,6 +3137,12 @@ int main() {
         testLibraryViewSearchAutoSaveAndPaint();
         testMainComponentTabsShortcutsAndAnnouncements();
         testBeatGridAnchorAudioAlignmentAndWaveformWidget();
+        testDuplicateSetReorderAndSleepAssertion();
+        testSoloSafetyLibraryAddToSetAndShortcutHints();
+        testChordSheetViewerAndLibraryImport();
+        testPreSongLoopAudioGateAndCutoff();
+        testHelpDialogAndGuidedOnboardingTour();
+        testVisualChordEditorAndSourceModeToggle();
         std::cout << "[Test] All AppIntegrationTests passed!" << std::endl;
         return 0;
     } catch (const std::exception& e) {

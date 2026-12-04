@@ -43,7 +43,45 @@ struct SetlistEntry {
     bool justClick = false;
     SongTransitionMode transitionMode = SongTransitionMode::StayInCurrentSong;
     int transitionCrossfadeBars = 1;
+
+    // Optional per-set Printable View overrides (nullopt inherits from song->printSettings / entry key)
+    std::optional<int> printColumnsOverride;     // 1 or 2
+    std::optional<float> printFontSizeOverride;  // 7.0..15.0 pt
+    std::optional<int> printCapoOverride;        // 0..11
+    std::optional<std::string> printKeyOverride; // Non-empty overrides set effective key for printing
+    bool printIncluded = true;
+
     std::optional<Song> song;
+
+    bool hasAnyPrintOverride() const {
+        return printColumnsOverride.has_value() ||
+               printFontSizeOverride.has_value() ||
+               printCapoOverride.has_value() ||
+               (printKeyOverride.has_value() && !printKeyOverride->empty());
+    }
+
+    SongPrintSettings getEffectivePrintSettings() const {
+        SongPrintSettings eff = song.has_value() ? song->printSettings : SongPrintSettings{};
+        if (printColumnsOverride.has_value()) {
+            const int c = *printColumnsOverride;
+            eff.columns = (c == 1 || c == 2) ? c : -1;
+        }
+        if (printFontSizeOverride.has_value()) {
+            eff.fontSizePt = (*printFontSizeOverride > 0.0f)
+                ? std::clamp(*printFontSizeOverride, 7.0f, 15.0f)
+                : 0.0f;
+        }
+        if (printCapoOverride.has_value()) {
+            eff.capoFret = std::clamp(*printCapoOverride, 0, 11);
+        }
+        if (printKeyOverride.has_value() && !printKeyOverride->empty()) {
+            eff.key = *printKeyOverride;
+        } else {
+            // In a setlist, default print key follows the setlist entry's effective key
+            eff.key = getEffectiveKey();
+        }
+        return eff;
+    }
 
     const SongArrangement* getSelectedArrangement() const {
         if (justClick || !song.has_value()) return nullptr;

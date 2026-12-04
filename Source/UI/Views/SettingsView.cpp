@@ -1,10 +1,173 @@
 #include "SettingsView.h"
 #include "../../Common/AppTheme.h"
+#include "../../Common/QrCodeGenerator.h"
 #include "../../Services/AudioAttachmentService.h"
 #include "../../Services/LibraryBackupService.h"
 #include <cmath>
 
 namespace tracks {
+
+class SettingsView::StageQrCodeComponent : public juce::Component,
+                                           public juce::SettableTooltipClient {
+public:
+    explicit StageQrCodeComponent(bool allowEnlarge = true)
+        : allowEnlarge_(allowEnlarge) {
+        setWantsKeyboardFocus(false);
+        if (allowEnlarge_) {
+            setMouseCursor(juce::MouseCursor::PointingHandCursor);
+        }
+    }
+
+    void setUrl(const std::string& url, bool serverRunning) {
+        const bool urlChanged = (url != url_);
+        const bool stateChanged = (serverRunning != serverRunning_);
+        if (!urlChanged && !stateChanged) return;
+
+        url_ = url;
+        serverRunning_ = serverRunning;
+        if (urlChanged) {
+            matrix_ = url_.empty() ? QrCodeMatrix{} : QrCodeGenerator::encodeText(url_);
+        }
+
+        if (allowEnlarge_) {
+            juce::String tip = "Scan to open " + juce::String(url_) + " (click to enlarge)";
+            if (!serverRunning_) {
+                tip += " - enable Stage Server to connect";
+            }
+            setTooltip(tip);
+        }
+        repaint();
+    }
+
+    void paint(juce::Graphics& g) override {
+        auto bounds = getLocalBounds();
+        const int captionH = allowEnlarge_ ? 14 : 0;
+        auto qrArea = bounds.withTrimmedBottom(captionH);
+        const int side = std::min(qrArea.getWidth(), qrArea.getHeight());
+        auto qrBox = qrArea.withSizeKeepingCentre(side, side);
+
+        // Crisp pure-white rounded card for maximum scanner contrast
+        g.setColour(juce::Colours::white);
+        g.fillRoundedRectangle(qrBox.toFloat(), 5.0f);
+
+        const juce::Colour borderCol = serverRunning_
+            ? AppTheme::accentGreen.withAlpha(0.75f)
+            : (isHovered_ ? AppTheme::primaryBlue.withAlpha(0.7f) : AppTheme::borderCol);
+        g.setColour(borderCol);
+        g.drawRoundedRectangle(qrBox.toFloat().reduced(0.5f), 5.0f, 1.25f);
+
+        if (!matrix_.empty() && side >= 24) {
+            // Guarantee >= 3 modules of white quiet zone around the QR matrix
+            const int modulePx = std::max(1, side / (matrix_.size + 6));
+            const int gridPx = matrix_.size * modulePx;
+            const int originX = qrBox.getX() + (qrBox.getWidth() - gridPx) / 2;
+            const int originY = qrBox.getY() + (qrBox.getHeight() - gridPx) / 2;
+
+            g.setColour(juce::Colours::black);
+            for (int y = 0; y < matrix_.size; ++y) {
+                for (int x = 0; x < matrix_.size; ++x) {
+                    if (matrix_.getModule(x, y)) {
+                        g.fillRect(originX + x * modulePx,
+                                   originY + y * modulePx,
+                                   modulePx,
+                                   modulePx);
+                    }
+                }
+            }
+        } else {
+            g.setColour(juce::Colour(0xFF475569));
+            g.setFont(juce::FontOptions(10.5f, juce::Font::plain));
+            g.drawText("No QR", qrBox, juce::Justification::centred);
+        }
+
+        if (allowEnlarge_) {
+            auto capArea = bounds.removeFromBottom(captionH);
+            g.setColour(serverRunning_ ? AppTheme::textLight : AppTheme::textMuted);
+            g.setFont(juce::FontOptions(10.0f, juce::Font::bold));
+            g.drawText("Scan /views", capArea, juce::Justification::centred, false);
+        }
+    }
+
+    void mouseEnter(const juce::MouseEvent&) override {
+        if (!allowEnlarge_) return;
+        isHovered_ = true;
+        repaint();
+    }
+
+    void mouseExit(const juce::MouseEvent&) override {
+        if (!allowEnlarge_) return;
+        isHovered_ = false;
+        repaint();
+    }
+
+    void mouseUp(const juce::MouseEvent& e) override {
+        if (!allowEnlarge_ || matrix_.empty()) return;
+        if (!getLocalBounds().contains(e.getPosition())) return;
+
+        class LargeQrPopup : public juce::Component {
+        public:
+            LargeQrPopup(const std::string& url, bool running) {
+                titleLabel_.setText("Stage Display - All Views", juce::dontSendNotification);
+                titleLabel_.setFont(juce::FontOptions(13.5f, juce::Font::bold));
+                titleLabel_.setColour(juce::Label::textColourId, AppTheme::textLight);
+                titleLabel_.setJustificationType(juce::Justification::centred);
+                addAndMakeVisible(titleLabel_);
+
+                qr_.setUrl(url, running);
+                addAndMakeVisible(qr_);
+
+                urlLabel_.setText(juce::String(url), juce::dontSendNotification);
+                urlLabel_.setFont(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 11.5f, juce::Font::plain));
+                urlLabel_.setColour(juce::Label::textColourId,
+                                    running ? juce::Colour(0xFF7DD3FC) : AppTheme::textMuted);
+                urlLabel_.setJustificationType(juce::Justification::centred);
+                addAndMakeVisible(urlLabel_);
+
+                hintLabel_.setText(running
+                                       ? "Point your phone or tablet camera to open /views"
+                                       : "Enable Stage Server in Settings before scanning",
+                                   juce::dontSendNotification);
+                hintLabel_.setFont(juce::FontOptions(11.0f, juce::Font::plain));
+                hintLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
+                hintLabel_.setJustificationType(juce::Justification::centred);
+                addAndMakeVisible(hintLabel_);
+
+                setSize(288, 332);
+            }
+
+            void paint(juce::Graphics& g) override {
+                g.fillAll(AppTheme::bgPanel);
+            }
+
+            void resized() override {
+                auto r = getLocalBounds().reduced(12, 10);
+                titleLabel_.setBounds(r.removeFromTop(20));
+                r.removeFromTop(6);
+                hintLabel_.setBounds(r.removeFromBottom(18));
+                urlLabel_.setBounds(r.removeFromBottom(20));
+                r.removeFromBottom(6);
+                const int qrSide = std::min(r.getWidth(), r.getHeight());
+                qr_.setBounds(r.withSizeKeepingCentre(qrSide, qrSide));
+            }
+
+        private:
+            juce::Label titleLabel_;
+            StageQrCodeComponent qr_{false};
+            juce::Label urlLabel_;
+            juce::Label hintLabel_;
+        };
+
+        auto popup = std::make_unique<LargeQrPopup>(url_, serverRunning_);
+        juce::CallOutBox::launchAsynchronously(std::move(popup), getScreenBounds(), nullptr);
+    }
+
+private:
+    bool allowEnlarge_ = true;
+    bool serverRunning_ = false;
+    bool isHovered_ = false;
+    std::string url_;
+    QrCodeMatrix matrix_;
+};
 
 class SettingsView::MidiMappingRowComponent : public juce::Component {
 public:
@@ -14,6 +177,8 @@ public:
                             std::function<void(ControlAction)> onLearnClicked,
                             std::function<void(ControlAction)> onClearClicked)
         : action_(meta.action),
+          isDefaultVisible_(meta.isDefaultVisible),
+          isContinuousCc_(meta.isContinuousCc),
           onKeyLearnClicked_(std::move(onKeyLearnClicked)),
           onKeyClearClicked_(std::move(onKeyClearClicked)),
           onLearnClicked_(std::move(onLearnClicked)),
@@ -22,18 +187,27 @@ public:
         nameLabel_.setFont(juce::Font(11.5f, juce::Font::bold));
         nameLabel_.setColour(juce::Label::textColourId, AppTheme::textLight);
         nameLabel_.setJustificationType(juce::Justification::centredLeft);
+        nameLabel_.setMinimumHorizontalScale(0.75f);
         addAndMakeVisible(nameLabel_);
 
         keyButton_.setWantsKeyboardFocus(false);
-        keyButton_.setTooltip("Click to assign keyboard shortcut (right-click to clear)");
-        keyButton_.onClick = [this]() {
-            if (onKeyLearnClicked_) onKeyLearnClicked_(action_);
-        };
-        keyButton_.addMouseListener(this, false);
+        if (isContinuousCc_) {
+            keyButton_.setButtonText("MIDI CC Only");
+            keyButton_.setEnabled(false);
+            keyButton_.setTooltip("Continuous volume faders can only be mapped to a MIDI CC (0-127)");
+        } else {
+            keyButton_.setTooltip("Click to assign keyboard shortcut (right-click to clear)");
+            keyButton_.onClick = [this]() {
+                if (onKeyLearnClicked_) onKeyLearnClicked_(action_);
+            };
+            keyButton_.addMouseListener(this, false);
+        }
         addAndMakeVisible(keyButton_);
 
         midiButton_.setWantsKeyboardFocus(false);
-        midiButton_.setTooltip("Click to learn MIDI trigger (right-click to clear)");
+        midiButton_.setTooltip(isContinuousCc_
+                                   ? "Click to learn MIDI CC fader/knob (0-127) (right-click to clear)"
+                                   : "Click to learn MIDI trigger (right-click to clear)");
         midiButton_.onClick = [this]() {
             if (onLearnClicked_) onLearnClicked_(action_);
         };
@@ -41,7 +215,7 @@ public:
         addAndMakeVisible(midiButton_);
 
         clearButton_.setWantsKeyboardFocus(false);
-        clearButton_.setTooltip("Clear MIDI mapping");
+        clearButton_.setTooltip(isDefaultVisible_ ? "Clear MIDI mapping" : "Clear mapping / remove optional control");
         clearButton_.onClick = [this]() {
             if (onClearClicked_) onClearClicked_(action_);
         };
@@ -57,7 +231,7 @@ public:
 
     void mouseUp(const juce::MouseEvent& e) override {
         if (!e.mods.isPopupMenu()) return;
-        if (e.eventComponent == &keyButton_ && !isKeyLearning_) {
+        if (e.eventComponent == &keyButton_ && !isKeyLearning_ && !isContinuousCc_) {
             if (onKeyClearClicked_) onKeyClearClicked_(action_);
         } else if (e.eventComponent == &midiButton_ && !isMidiLearning_) {
             if (onClearClicked_) onClearClicked_(action_);
@@ -70,14 +244,22 @@ public:
                      bool isMidiLearning) {
         isKeyLearning_ = isKeyLearning;
         isMidiLearning_ = isMidiLearning;
+        const bool hasKey = !isContinuousCc_ && keyBinding.has_value() && keyBinding->isValid();
+        const bool hasBind = binding.has_value() && binding->isValid();
 
-        if (isKeyLearning) {
+        if (isContinuousCc_) {
+            keyButton_.setButtonText("MIDI CC Only");
+            keyButton_.setEnabled(false);
+            keyButton_.setColour(juce::TextButton::buttonColourId, AppTheme::bgPanel);
+            keyButton_.setColour(juce::TextButton::textColourOffId, AppTheme::textMuted.withAlpha(0.65f));
+        } else if (isKeyLearning) {
+            keyButton_.setEnabled(true);
             keyButton_.setButtonText("Cancel");
             keyButton_.setColour(juce::TextButton::buttonColourId, AppTheme::warningAmber.darker(0.25f));
             keyButton_.setColour(juce::TextButton::textColourOffId, juce::Colours::white);
             keyButton_.setTooltip("Click to cancel key assignment");
         } else {
-            const bool hasKey = keyBinding.has_value() && keyBinding->isValid();
+            keyButton_.setEnabled(true);
             keyButton_.setButtonText(hasKey ? keyBinding->toDisplayString() : "No Key Set");
             keyButton_.setColour(juce::TextButton::buttonColourId, AppTheme::bgInput);
             keyButton_.setColour(juce::TextButton::textColourOffId, hasKey ? AppTheme::textLight : AppTheme::textMuted);
@@ -88,15 +270,25 @@ public:
             midiButton_.setButtonText("Cancel");
             midiButton_.setColour(juce::TextButton::buttonColourId, AppTheme::warningAmber.darker(0.25f));
             midiButton_.setColour(juce::TextButton::textColourOffId, juce::Colours::white);
-            midiButton_.setTooltip("Waiting for MIDI input - click to cancel");
+            midiButton_.setTooltip(isContinuousCc_
+                                       ? "Move a MIDI fader/knob (CC) to assign - click to cancel"
+                                       : "Waiting for MIDI input - click to cancel");
         } else {
-            const bool hasBind = binding.has_value() && binding->isValid();
             midiButton_.setButtonText(hasBind ? binding->toDisplayString() : "No MIDI Set");
             midiButton_.setColour(juce::TextButton::buttonColourId, AppTheme::bgInput);
             midiButton_.setColour(juce::TextButton::textColourOffId, hasBind ? AppTheme::accentGreen : AppTheme::textMuted);
-            midiButton_.setTooltip("Click to learn MIDI trigger (right-click to clear)");
+            midiButton_.setTooltip(isContinuousCc_
+                                       ? "Click to learn MIDI CC fader/knob (0-127) (right-click to clear)"
+                                       : "Click to learn MIDI trigger (right-click to clear)");
         }
-        clearButton_.setEnabled(!isMidiLearning && binding.has_value() && binding->isValid());
+
+        if (isDefaultVisible_) {
+            clearButton_.setEnabled(!isMidiLearning && hasBind);
+            clearButton_.setTooltip("Clear MIDI mapping");
+        } else {
+            clearButton_.setEnabled(!isMidiLearning && !isKeyLearning);
+            clearButton_.setTooltip((hasBind || hasKey) ? "Clear assigned shortcut" : "Remove optional control from list");
+        }
         repaint();
     }
 
@@ -110,7 +302,7 @@ public:
         clearButton_.setBounds(area.removeFromRight(24));
         area.removeFromRight(6);
 
-        nameLabel_.setBounds(area.removeFromLeft(134));
+        nameLabel_.setBounds(area.removeFromLeft(144));
         area.removeFromLeft(8);
         const int keyW = std::clamp(area.getWidth() * 40 / 100, 76, 108);
         keyButton_.setBounds(area.removeFromLeft(keyW));
@@ -120,6 +312,8 @@ public:
 
 private:
     ControlAction action_;
+    bool isDefaultVisible_ = true;
+    bool isContinuousCc_ = false;
     bool isKeyLearning_ = false;
     bool isMidiLearning_ = false;
     juce::Label nameLabel_;
@@ -132,8 +326,11 @@ private:
     std::function<void(ControlAction)> onClearClicked_;
 };
 
-SettingsView::SettingsView(DatabaseService& db, AudioEngine& audioEngine, ControlSurfaceService& controlSurface)
-    : db_(db), audioEngine_(audioEngine), controlSurface_(controlSurface) {
+SettingsView::SettingsView(DatabaseService& db,
+                           AudioEngine& audioEngine,
+                           ControlSurfaceService& controlSurface,
+                           StageDisplayServer* stageDisplayServer)
+    : db_(db), audioEngine_(audioEngine), controlSurface_(controlSurface), stageDisplayServer_(stageDisplayServer) {
     setOpaque(true);
 
     titleLabel_.setFont(juce::Font(18.0f, juce::Font::bold));
@@ -274,6 +471,42 @@ SettingsView::SettingsView(DatabaseService& db, AudioEngine& audioEngine, Contro
         saveSetting("volume.guide_db", std::to_string(dbVal));
     };
 
+    // Audio Storage & Lossless FLAC section
+    setupSection(storageSectionLabel_);
+    storagePathLabel_.setFont(juce::Font(11.0f, juce::Font::bold));
+    storagePathLabel_.setColour(juce::Label::textColourId, AppTheme::textLight);
+    storagePathLabel_.setJustificationType(juce::Justification::centredLeft);
+    storagePathLabel_.setMinimumHorizontalScale(0.75f);
+    addAndMakeVisible(storagePathLabel_);
+
+    storageStatsLabel_.setFont(juce::Font(11.0f, juce::Font::plain));
+    storageStatsLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
+    storageStatsLabel_.setJustificationType(juce::Justification::centredLeft);
+    addAndMakeVisible(storageStatsLabel_);
+
+    chooseStorageButton_.setWantsKeyboardFocus(false);
+    chooseStorageButton_.setColour(juce::TextButton::buttonColourId, AppTheme::primaryBlue);
+    chooseStorageButton_.setTooltip("Select a local or external drive folder for song audio stems (e.g. an external SSD)");
+    chooseStorageButton_.onClick = [this]() { handleChooseStorageFolder(); };
+    addAndMakeVisible(chooseStorageButton_);
+
+    resetStorageButton_.setWantsKeyboardFocus(false);
+    resetStorageButton_.setColour(juce::TextButton::buttonColourId, AppTheme::bgPanel.brighter(0.08f));
+    resetStorageButton_.setTooltip("Return audio storage to the default app folder");
+    resetStorageButton_.onClick = [this]() { handleResetStorageFolder(); };
+    addAndMakeVisible(resetStorageButton_);
+
+    compressWavsButton_.setWantsKeyboardFocus(false);
+    compressWavsButton_.setColour(juce::TextButton::buttonColourId, AppTheme::accentGreen.darker(0.25f));
+    compressWavsButton_.setTooltip("Losslessly convert existing WAV stems in your library to FLAC (typically 60-75% smaller with zero quality loss)");
+    compressWavsButton_.onClick = [this]() { handleCompressWavsToFlac(); };
+    addAndMakeVisible(compressWavsButton_);
+
+    storageStatusLabel_.setFont(juce::Font(11.0f, juce::Font::plain));
+    storageStatusLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
+    storageStatusLabel_.setJustificationType(juce::Justification::topLeft);
+    addAndMakeVisible(storageStatusLabel_);
+
     // Library Backup & Restore section
     setupSection(backupSectionLabel_);
     backupInfoLabel_.setFont(juce::Font(11.5f, juce::Font::plain));
@@ -302,6 +535,7 @@ SettingsView::SettingsView(DatabaseService& db, AudioEngine& audioEngine, Contro
     keyboardShortcutsToggle_.setTooltip("Enable global keyboard shortcuts (disabled automatically while typing)");
     keyboardShortcutsToggle_.onClick = [this]() {
         controlSurface_.setKeyboardShortcutsEnabled(keyboardShortcutsToggle_.getToggleState());
+        if (onControlBindingsChanged) onControlBindingsChanged();
     };
     addAndMakeVisible(keyboardShortcutsToggle_);
 
@@ -311,6 +545,7 @@ SettingsView::SettingsView(DatabaseService& db, AudioEngine& audioEngine, Contro
         controlSurface_.resetDefaultKeyBindings();
         refreshMidiMappingRows();
         updateMidiStatusLabel();
+        if (onControlBindingsChanged) onControlBindingsChanged();
     };
     addAndMakeVisible(resetKeysButton_);
 
@@ -327,89 +562,167 @@ SettingsView::SettingsView(DatabaseService& db, AudioEngine& audioEngine, Contro
                 controlSurface_.selectMidiInput(cachedMidiDevices_[idx].identifier);
             }
         }
+        populateMidiProfiles();
+        rebuildVisibleMidiRows();
         updateMidiStatusLabel();
+        if (onControlBindingsChanged) onControlBindingsChanged();
     };
     addAndMakeVisible(midiInputBox_);
 
     refreshMidiButton_.setWantsKeyboardFocus(false);
     refreshMidiButton_.onClick = [this]() {
         controlSurface_.refreshMidiInputs();
-        populateMidiInputs();
-        updateMidiStatusLabel();
+        refreshMidiDeviceState();
     };
     addAndMakeVisible(refreshMidiButton_);
+
+    setupField(midiProfileLabel_);
+    midiProfileBox_.setWantsKeyboardFocus(false);
+    midiProfileBox_.setTooltip("Each MIDI device remembers its own set of control mappings automatically when attached");
+    midiProfileBox_.onChange = [this]() {
+        const int selId = midiProfileBox_.getSelectedId();
+        if (selId < 200) return;
+        const size_t idx = static_cast<size_t>(selId - 200);
+        if (idx < cachedMidiProfiles_.size()) {
+            const auto& prof = cachedMidiProfiles_[idx];
+            controlSurface_.selectMidiProfile(prof.profileKey, prof.displayName);
+            rebuildVisibleMidiRows();
+            updateMidiStatusLabel();
+            if (onControlBindingsChanged) onControlBindingsChanged();
+        }
+    };
+    addAndMakeVisible(midiProfileBox_);
 
     midiStatusLabel_.setFont(juce::Font(11.0f, juce::Font::plain));
     midiStatusLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
     midiStatusLabel_.setJustificationType(juce::Justification::centredLeft);
     addAndMakeVisible(midiStatusLabel_);
 
+    setupField(addControlLabel_);
+    addControlBox_.setWantsKeyboardFocus(false);
+    addControlBox_.setTextWhenNothingSelected("Select additional live control to assign...");
+    addControlBox_.setTooltip("Add optional Play Live buttons or MIDI CC volume faders to assign shortcuts");
+    addControlBox_.onChange = [this]() {
+        const int selId = addControlBox_.getSelectedId();
+        if (selId <= 0) return;
+        const int actionIndex = selId - 1000;
+        addControlBox_.setSelectedId(0, juce::dontSendNotification);
+        if (actionIndex >= 0 && actionIndex < static_cast<int>(ControlAction::Count)) {
+            addOptionalControlRow(static_cast<ControlAction>(actionIndex));
+        }
+    };
+    addAndMakeVisible(addControlBox_);
+
     midiRowsViewport_.setScrollBarsShown(true, false);
     midiRowsViewport_.setScrollBarThickness(7);
     midiRowsContainer_ = std::make_unique<juce::Component>();
-    for (const auto& meta : getAllControlActionMeta()) {
-        auto row = std::make_unique<MidiMappingRowComponent>(
-            meta,
-            [this](ControlAction act) {
-                auto cur = controlSurface_.getLearningKeyAction();
-                if (cur.has_value() && *cur == act) {
-                    controlSurface_.cancelKeyLearn();
-                } else {
-                    controlSurface_.startKeyLearn(act);
-                    if (auto* parent = getParentComponent()) {
-                        parent->grabKeyboardFocus();
-                    }
-                }
-                refreshMidiMappingRows();
-                updateMidiStatusLabel();
-            },
-            [this](ControlAction act) {
-                controlSurface_.clearKeyBinding(act);
-                refreshMidiMappingRows();
-                updateMidiStatusLabel();
-            },
-            [this](ControlAction act) {
-                auto cur = controlSurface_.getLearningAction();
-                if (cur.has_value() && *cur == act) {
-                    controlSurface_.cancelMidiLearn();
-                } else {
-                    controlSurface_.startMidiLearn(act);
-                }
-                refreshMidiMappingRows();
-                updateMidiStatusLabel();
-            },
-            [this](ControlAction act) {
-                controlSurface_.clearBinding(act);
-                refreshMidiMappingRows();
-                updateMidiStatusLabel();
-            });
-        midiRowsContainer_->addAndMakeVisible(row.get());
-        midiRows_.push_back(std::move(row));
-    }
     midiRowsViewport_.setViewedComponent(midiRowsContainer_.get(), false);
     addAndMakeVisible(midiRowsViewport_);
 
     juce::Component::SafePointer<SettingsView> safeThis(this);
     controlSurface_.onMidiLearned = [safeThis](ControlAction, MidiBinding) {
         if (safeThis == nullptr) return;
-        safeThis->refreshMidiMappingRows();
+        safeThis->populateMidiProfiles();
+        safeThis->rebuildVisibleMidiRows();
         safeThis->updateMidiStatusLabel();
+        if (safeThis->onControlBindingsChanged) safeThis->onControlBindingsChanged();
     };
     controlSurface_.onMidiActivity = [safeThis](const std::string& desc) {
         if (safeThis == nullptr) return;
         safeThis->updateMidiStatusLabel(desc);
     };
 
+    rebuildVisibleMidiRows();
+
+    // Network Stage Display card
+    setupSection(stageSectionLabel_);
+    stageStatusBadgeLabel_.setFont(juce::FontOptions(11.5f, juce::Font::bold));
+    stageStatusBadgeLabel_.setJustificationType(juce::Justification::centredRight);
+    addAndMakeVisible(stageStatusBadgeLabel_);
+
+    stageEnableToggle_.setWantsKeyboardFocus(false);
+    stageEnableToggle_.setTooltip("Host read-only live stage views over local Wi-Fi for phones, tablets, and TVs");
+    stageEnableToggle_.onClick = [this]() { applyStageServerToggle(); };
+    addAndMakeVisible(stageEnableToggle_);
+
+    setupField(stagePortLabel_);
+    stagePortEditor_.setJustification(juce::Justification::centred);
+    stagePortEditor_.setInputRestrictions(5, "0123456789");
+    stagePortEditor_.onReturnKey = [this]() { applyStageServerToggle(); };
+    stagePortEditor_.onFocusLost = [this]() {
+        if (stageEnableToggle_.getToggleState()) applyStageServerToggle();
+        else saveSetting(StageDisplayServer::kPortSettingKey, stagePortEditor_.getText().toStdString());
+    };
+    addAndMakeVisible(stagePortEditor_);
+
+    stageConfigureViewsButton_.setWantsKeyboardFocus(false);
+    stageConfigureViewsButton_.setColour(juce::TextButton::buttonColourId, AppTheme::primaryBlue);
+    stageConfigureViewsButton_.setTooltip("Create and customize Stage Display view presets");
+    stageConfigureViewsButton_.onClick = [this]() { openStagePresetEditorDialog(); };
+    addAndMakeVisible(stageConfigureViewsButton_);
+
+    setupField(stagePresetLabel_);
+    stagePresetBox_.setWantsKeyboardFocus(false);
+    stagePresetBox_.onChange = [this]() { refreshStageDisplayStatus(); };
+    addAndMakeVisible(stagePresetBox_);
+
+    stageCopyUrlButton_.setWantsKeyboardFocus(false);
+    stageCopyUrlButton_.setTooltip("Copy the selected Stage Display URL to clipboard");
+    stageCopyUrlButton_.onClick = [this]() {
+        const std::string url = getSelectedStageUrl();
+        if (!url.empty()) {
+            juce::SystemClipboard::copyTextToClipboard(juce::String(url));
+            stageStatusBadgeLabel_.setColour(juce::Label::textColourId, AppTheme::accentGreen);
+            stageStatusBadgeLabel_.setText("URL Copied!", juce::dontSendNotification);
+        }
+    };
+    addAndMakeVisible(stageCopyUrlButton_);
+
+    stageOpenBrowserButton_.setWantsKeyboardFocus(false);
+    stageOpenBrowserButton_.setTooltip("Open this Stage Display view in your web browser");
+    stageOpenBrowserButton_.onClick = [this]() {
+        const std::string url = getSelectedStageUrl();
+        if (!url.empty()) {
+            juce::URL(juce::String(url)).launchInDefaultBrowser();
+        }
+    };
+    addAndMakeVisible(stageOpenBrowserButton_);
+
+    stageUrlLabel_.setFont(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 11.5f, juce::Font::plain));
+    stageUrlLabel_.setColour(juce::Label::textColourId, juce::Colour(0xFF7DD3FC));
+    stageUrlLabel_.setJustificationType(juce::Justification::centredLeft);
+    addAndMakeVisible(stageUrlLabel_);
+
+    setupField(stageClickScrollLabel_);
+    stageClickScrollEditor_.setJustification(juce::Justification::centred);
+    stageClickScrollEditor_.setInputRestrictions(6, "0123456789:");
+    stageClickScrollEditor_.setTooltip("Default auto-scroll duration for click-only songs (m:ss or seconds, e.g. 4:00 or 240)");
+    stageClickScrollEditor_.onReturnKey = [this]() { applyStageClickScrollSetting(); };
+    stageClickScrollEditor_.onFocusLost = [this]() { applyStageClickScrollSetting(); };
+    addAndMakeVisible(stageClickScrollEditor_);
+
+    stageClickScrollHintLabel_.setFont(juce::FontOptions(11.0f));
+    stageClickScrollHintLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
+    stageClickScrollHintLabel_.setJustificationType(juce::Justification::centredLeft);
+    addAndMakeVisible(stageClickScrollHintLabel_);
+
+    stageQrCode_ = std::make_unique<StageQrCodeComponent>(true);
+    addAndMakeVisible(stageQrCode_.get());
+
     refreshSettings();
 }
 
 SettingsView::~SettingsView() {
+    stagePresetEditorWindow_.reset();
     controlSurface_.cancelMidiLearn();
     controlSurface_.cancelKeyLearn();
     controlSurface_.onMidiLearned = nullptr;
     controlSurface_.onMidiActivity = nullptr;
     if (backupWorker_.joinable()) {
         backupWorker_.join();
+    }
+    if (storageWorker_.joinable()) {
+        storageWorker_.join();
     }
 }
 
@@ -465,6 +778,184 @@ void SettingsView::populateMidiInputs() {
     midiInputBox_.setSelectedId(chosenComboId, juce::dontSendNotification);
 }
 
+void SettingsView::populateMidiProfiles() {
+    cachedMidiProfiles_ = controlSurface_.getAvailableMidiProfiles();
+    const std::string activeKey = controlSurface_.getActiveMidiProfileKey();
+
+    midiProfileBox_.clear(juce::dontSendNotification);
+    int selectedId = 200;
+    for (size_t i = 0; i < cachedMidiProfiles_.size(); ++i) {
+        const auto& prof = cachedMidiProfiles_[i];
+        const int itemId = 200 + static_cast<int>(i);
+        juce::String label(prof.displayName);
+        if (!prof.profileKey.empty()) {
+            label += prof.isConnected ? " (Connected" : " (Saved";
+            if (prof.bindingCount > 0) {
+                label += ", " + juce::String(prof.bindingCount) + " mapped";
+            }
+            label += ")";
+        } else if (prof.bindingCount > 0) {
+            label += " (" + juce::String(prof.bindingCount) + " mapped)";
+        }
+        midiProfileBox_.addItem(label, itemId);
+        if (prof.profileKey == activeKey) {
+            selectedId = itemId;
+        }
+    }
+    if (!cachedMidiProfiles_.empty()) {
+        midiProfileBox_.setSelectedId(selectedId, juce::dontSendNotification);
+    }
+}
+
+void SettingsView::refreshMidiDeviceState() {
+    populateMidiInputs();
+    populateMidiProfiles();
+    rebuildVisibleMidiRows();
+    updateMidiStatusLabel();
+}
+
+void SettingsView::addOptionalControlRow(ControlAction action) {
+    const auto& meta = getControlActionMeta(action);
+    if (!meta.isDefaultVisible) {
+        addedOptionalActions_.insert(action);
+    }
+    rebuildVisibleMidiRows(action);
+}
+
+void SettingsView::populateAddControlDropdown() {
+    addControlBox_.clear(juce::dontSendNotification);
+    std::string lastCategory;
+    int availableCount = 0;
+
+    for (const auto& meta : getAllControlActionMeta()) {
+        if (meta.isDefaultVisible) continue;
+        const bool hasKey = controlSurface_.getKeyBinding(meta.action).has_value();
+        const bool hasMidi = controlSurface_.getBinding(meta.action).has_value();
+        const bool alreadyVisible = hasKey || hasMidi ||
+                                    (addedOptionalActions_.find(meta.action) != addedOptionalActions_.end());
+        if (alreadyVisible) continue;
+
+        const std::string cat = meta.category ? meta.category : "Additional";
+        if (cat != lastCategory) {
+            if (!lastCategory.empty()) {
+                addControlBox_.addSeparator();
+            }
+            addControlBox_.addSectionHeading(cat);
+            lastCategory = cat;
+        }
+        addControlBox_.addItem(meta.displayName, 1000 + static_cast<int>(meta.action));
+        ++availableCount;
+    }
+
+    addControlBox_.setSelectedId(0, juce::dontSendNotification);
+    addControlBox_.setEnabled(availableCount > 0);
+    addControlBox_.setTextWhenNothingSelected(
+        availableCount > 0 ? "Select additional live control to assign..." : "All live controls added");
+}
+
+void SettingsView::rebuildVisibleMidiRows(std::optional<ControlAction> scrollToAction) {
+    midiRows_.clear();
+    if (midiRowsContainer_) {
+        midiRowsContainer_->removeAllChildren();
+    } else {
+        midiRowsContainer_ = std::make_unique<juce::Component>();
+        midiRowsViewport_.setViewedComponent(midiRowsContainer_.get(), false);
+    }
+
+    int scrollTargetIndex = -1;
+    for (const auto& meta : getAllControlActionMeta()) {
+        const bool hasKey = controlSurface_.getKeyBinding(meta.action).has_value();
+        const bool hasMidi = controlSurface_.getBinding(meta.action).has_value();
+        const bool visible = meta.isDefaultVisible || hasKey || hasMidi ||
+                             (addedOptionalActions_.find(meta.action) != addedOptionalActions_.end());
+        if (!visible) continue;
+
+        if (scrollToAction.has_value() && *scrollToAction == meta.action) {
+            scrollTargetIndex = static_cast<int>(midiRows_.size());
+        }
+
+        auto row = std::make_unique<MidiMappingRowComponent>(
+            meta,
+            [this](ControlAction act) {
+                if (getControlActionMeta(act).isContinuousCc) return;
+                auto cur = controlSurface_.getLearningKeyAction();
+                if (cur.has_value() && *cur == act) {
+                    controlSurface_.cancelKeyLearn();
+                } else {
+                    controlSurface_.startKeyLearn(act);
+                    if (auto* parent = getParentComponent()) {
+                        parent->grabKeyboardFocus();
+                    }
+                }
+                refreshMidiMappingRows();
+                updateMidiStatusLabel();
+            },
+            [this](ControlAction act) {
+                controlSurface_.clearKeyBinding(act);
+                refreshMidiMappingRows();
+                updateMidiStatusLabel();
+                if (onControlBindingsChanged) onControlBindingsChanged();
+            },
+            [this](ControlAction act) {
+                auto cur = controlSurface_.getLearningAction();
+                if (cur.has_value() && *cur == act) {
+                    controlSurface_.cancelMidiLearn();
+                } else {
+                    controlSurface_.startMidiLearn(act);
+                }
+                refreshMidiMappingRows();
+                updateMidiStatusLabel();
+            },
+            [this](ControlAction act) {
+                const auto& m = getControlActionMeta(act);
+                const bool hadMidi = controlSurface_.getBinding(act).has_value();
+                const bool hadKey = controlSurface_.getKeyBinding(act).has_value();
+                if (hadMidi) {
+                    controlSurface_.clearBinding(act);
+                    populateMidiProfiles();
+                } else if (!m.isDefaultVisible && hadKey) {
+                    controlSurface_.clearKeyBinding(act);
+                } else if (!m.isDefaultVisible) {
+                    addedOptionalActions_.erase(act);
+                    rebuildVisibleMidiRows();
+                    updateMidiStatusLabel();
+                    return;
+                }
+                refreshMidiMappingRows();
+                updateMidiStatusLabel();
+                if (onControlBindingsChanged) onControlBindingsChanged();
+            });
+        midiRowsContainer_->addAndMakeVisible(row.get());
+        midiRows_.push_back(std::move(row));
+    }
+
+    populateAddControlDropdown();
+    refreshMidiMappingRows();
+    layoutMidiRows();
+
+    if (scrollTargetIndex >= 0) {
+        const int rowHeight = 26;
+        const int targetY = std::max(0, (scrollTargetIndex + 1) * rowHeight - midiRowsViewport_.getHeight());
+        midiRowsViewport_.setViewPosition(0, targetY);
+    }
+}
+
+void SettingsView::layoutMidiRows() {
+    const int rowHeight = 26;
+    const int totalRowsH = static_cast<int>(midiRows_.size()) * rowHeight;
+    const int viewH = midiRowsViewport_.getHeight();
+    const bool needsScroll = totalRowsH > viewH;
+    const int contentW = std::max(100, midiRowsViewport_.getWidth() - (needsScroll ? midiRowsViewport_.getScrollBarThickness() + 2 : 0));
+    if (midiRowsContainer_) {
+        midiRowsContainer_->setSize(contentW, totalRowsH);
+        int y = 0;
+        for (auto& row : midiRows_) {
+            row->setBounds(0, y, contentW, rowHeight);
+            y += rowHeight;
+        }
+    }
+}
+
 void SettingsView::refreshMidiMappingRows() {
     const auto learningKey = controlSurface_.getLearningKeyAction();
     const auto learningMidi = controlSurface_.getLearningAction();
@@ -488,9 +979,12 @@ void SettingsView::updateMidiStatusLabel(const std::string& activityOverride) {
     }
 
     if (auto learning = controlSurface_.getLearningAction(); learning.has_value()) {
+        const auto& meta = getControlActionMeta(*learning);
         midiStatusLabel_.setColour(juce::Label::textColourId, AppTheme::warningAmber);
-        midiStatusLabel_.setText("Press a MIDI pedal or key to assign to " +
-                                     juce::String(getControlActionMeta(*learning).displayName) +
+        midiStatusLabel_.setText(juce::String(meta.isContinuousCc
+                                                  ? "Move a MIDI fader or knob (CC) to assign to "
+                                                  : "Press a MIDI pedal or key to assign to ") +
+                                     juce::String(meta.displayName) +
                                      " (click Cancel to abort)",
                                  juce::dontSendNotification);
         return;
@@ -526,9 +1020,23 @@ void SettingsView::refreshSettings() {
     populateDevices();
     applySavedChannelRouting();
     keyboardShortcutsToggle_.setToggleState(controlSurface_.isKeyboardShortcutsEnabled(), juce::dontSendNotification);
-    populateMidiInputs();
-    refreshMidiMappingRows();
-    updateMidiStatusLabel();
+    refreshMidiDeviceState();
+
+    // Sync Network Stage Display controls
+    stagePresets_ = stageDisplayServer_
+        ? stageDisplayServer_->getPresets()
+        : StageDisplayServer::parsePresetsFromJson(db_.getAppSetting(StageDisplayServer::kPresetsSettingKey, ""));
+    const std::string portStr = db_.getAppSetting(StageDisplayServer::kPortSettingKey,
+                                                  std::to_string(StageDisplayServer::kDefaultPort));
+    stagePortEditor_.setText(juce::String(portStr), false);
+    const int savedClickScrollSecs = StageDisplayServer::parseScrollDurationSeconds(
+        db_.getAppSetting(StageDisplayServer::kClickScrollSecondsSettingKey,
+                          std::to_string(StageDisplayServer::kDefaultClickScrollSeconds)));
+    stageClickScrollEditor_.setText(juce::String(StageDisplayServer::formatScrollDurationMmSs(savedClickScrollSecs)), false);
+    const bool serverRunning = stageDisplayServer_ ? stageDisplayServer_->isRunning() : false;
+    stageEnableToggle_.setToggleState(serverRunning, juce::dontSendNotification);
+    populateStagePresetBox();
+    refreshStageDisplayStatus();
 
     // Populate Click Sound packs (supports WAV, MP3, M4A)
     auto clickPacks = audioEngine_.getAvailableClickPacks();
@@ -598,20 +1106,245 @@ void SettingsView::refreshSettings() {
     float guideDb = 0.0f;
     try { guideDb = std::stof(db_.getAppSetting("volume.guide_db", "0.0")); } catch (...) {}
     guideVolSlider_.setValue(guideDb, juce::dontSendNotification);
+
+    refreshStorageInfo();
 }
 
 void SettingsView::saveSetting(const std::string& key, const std::string& val) {
     db_.setAppSetting(key, val);
 }
 
-void SettingsView::setBackupBusy(bool busy) {
-    backupBusy_.store(busy);
+void SettingsView::refreshStorageInfo() {
+    const auto root = AudioAttachmentService::getAudioStorageRoot();
+    const bool isCustom = AudioAttachmentService::isUsingCustomAudioStorageRoot();
+    const auto stats = AudioAttachmentService::computeStorageStats();
+    const bool busy = backupBusy_.load() || storageBusy_.load();
+
+    std::string displayPath = root.string();
+    storagePathLabel_.setTooltip(displayPath);
+    if (displayPath.size() > 54) {
+        displayPath = "..." + displayPath.substr(displayPath.size() - 51);
+    }
+    storagePathLabel_.setText((isCustom ? "External/Custom: " : "Default: ") + displayPath,
+                              juce::dontSendNotification);
+    storagePathLabel_.setColour(juce::Label::textColourId,
+                                stats.available ? AppTheme::textLight : AppTheme::warningAmber);
+
+    if (!stats.available) {
+        storageStatsLabel_.setColour(juce::Label::textColourId, AppTheme::warningAmber);
+        storageStatsLabel_.setText("Drive not connected - click-only mode remains available",
+                                   juce::dontSendNotification);
+    } else if (stats.totalFiles == 0) {
+        storageStatsLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
+        storageStatsLabel_.setText("No audio stems stored yet (new WAVs auto-save as lossless FLAC)",
+                                   juce::dontSendNotification);
+    } else {
+        std::string summary = std::to_string(stats.totalFiles) +
+                              (stats.totalFiles == 1 ? " stem (" : " stems (") +
+                              AudioAttachmentService::formatByteSize(stats.totalBytes) + ")";
+        if (stats.wavFiles > 0) {
+            summary += " - " + std::to_string(stats.wavFiles) +
+                       (stats.wavFiles == 1 ? " WAV (" : " WAVs (") +
+                       AudioAttachmentService::formatByteSize(stats.wavBytes) + ") can compress";
+            storageStatsLabel_.setColour(juce::Label::textColourId, AppTheme::warningAmber);
+        } else {
+            summary += " - Lossless FLAC ready";
+            storageStatsLabel_.setColour(juce::Label::textColourId, AppTheme::accentGreen);
+        }
+        storageStatsLabel_.setText(summary, juce::dontSendNotification);
+    }
+
+    chooseStorageButton_.setEnabled(!busy);
+    resetStorageButton_.setEnabled(!busy && isCustom);
+    compressWavsButton_.setEnabled(!busy && stats.available && stats.wavFiles > 0);
+    compressWavsButton_.setButtonText(stats.wavFiles > 0
+                                          ? ("Compress " + juce::String(stats.wavFiles) +
+                                             (stats.wavFiles == 1 ? " WAV to FLAC" : " WAVs to FLAC"))
+                                          : "All Tracks Compressed (FLAC)");
+}
+
+void SettingsView::setFileOperationsBusy(bool busy) {
     backupLibraryButton_.setEnabled(!busy);
     importBackupButton_.setEnabled(!busy);
+    chooseStorageButton_.setEnabled(!busy);
+    resetStorageButton_.setEnabled(!busy && AudioAttachmentService::isUsingCustomAudioStorageRoot());
+    if (busy) {
+        compressWavsButton_.setEnabled(false);
+    }
+}
+
+void SettingsView::handleChooseStorageFolder() {
+    if (backupBusy_.load() || storageBusy_.load()) return;
+
+    auto currentRoot = AudioAttachmentService::getAudioStorageRoot();
+    juce::File initialDir(currentRoot.string());
+    if (!initialDir.exists()) {
+        initialDir = juce::File::getSpecialLocation(juce::File::userHomeDirectory);
+    }
+
+    activeFileChooser_ = std::make_unique<juce::FileChooser>(
+        "Select Audio Storage Folder (Local or External Drive)",
+        initialDir);
+
+    juce::Component::SafePointer<SettingsView> safeThis(this);
+    activeFileChooser_->launchAsync(
+        juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+        [safeThis](const juce::FileChooser& chooser) {
+            if (safeThis == nullptr) return;
+            auto chosen = chooser.getResult();
+            if (!chosen.isDirectory()) return;
+            safeThis->confirmAndRunStorageMigration(std::filesystem::path(chosen.getFullPathName().toStdString()), false);
+        });
+}
+
+void SettingsView::handleResetStorageFolder() {
+    if (backupBusy_.load() || storageBusy_.load()) return;
+    if (!AudioAttachmentService::isUsingCustomAudioStorageRoot()) return;
+    confirmAndRunStorageMigration(AudioAttachmentService::getDefaultAudioStorageRoot(), true);
+}
+
+void SettingsView::confirmAndRunStorageMigration(const std::filesystem::path& targetRoot, bool isReset) {
+    const auto stats = AudioAttachmentService::computeStorageStats();
+    const auto currentRoot = AudioAttachmentService::getAudioStorageRoot();
+    if (currentRoot.lexically_normal() == targetRoot.lexically_normal()) {
+        storageStatusLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
+        storageStatusLabel_.setText("Audio storage is already using that folder.", juce::dontSendNotification);
+        return;
+    }
+
+    if (!stats.available || stats.totalFiles == 0) {
+        runStorageMigration(targetRoot, StorageMigrationMode::PointOnly);
+        return;
+    }
+
+    juce::Component::SafePointer<SettingsView> safeThis(this);
+    juce::String title = isReset ? "Reset Audio Storage to Default" : "Change Audio Storage Folder";
+    juce::String body = "You currently have " + juce::String(stats.totalFiles) +
+                        (stats.totalFiles == 1 ? " audio file (" : " audio files (") +
+                        juce::String(AudioAttachmentService::formatByteSize(stats.totalBytes)) +
+                        ") stored in the current folder.\n\nNew location:\n" +
+                        juce::String(targetRoot.string()) +
+                        "\n\nMove existing audio files to the new folder, or just switch the folder pointer?";
+
+    juce::AlertWindow::showYesNoCancelBox(
+        juce::MessageBoxIconType::QuestionIcon,
+        title,
+        body,
+        "Move Audio",
+        "Switch Only",
+        "Cancel",
+        this,
+        juce::ModalCallbackFunction::create([safeThis, targetRoot](int result) {
+            if (safeThis == nullptr || result == 0) return;
+            const auto mode = (result == 1) ? StorageMigrationMode::MoveFiles : StorageMigrationMode::PointOnly;
+            safeThis->runStorageMigration(targetRoot, mode);
+        }));
+}
+
+void SettingsView::runStorageMigration(const std::filesystem::path& targetRoot, StorageMigrationMode mode) {
+    if (storageWorker_.joinable()) {
+        storageWorker_.join();
+    }
+    storageBusy_.store(true);
+    setFileOperationsBusy(true);
+    storageStatusLabel_.setColour(juce::Label::textColourId, AppTheme::warningAmber);
+    storageStatusLabel_.setText("Updating audio storage folder...", juce::dontSendNotification);
+
+    juce::Component::SafePointer<SettingsView> safeThis(this);
+    storageWorker_ = std::thread([this, safeThis, targetRoot, mode]() {
+        audioEngine_.clearAllCachedAudio();
+
+        auto progressCb = [safeThis](const std::string& msg) {
+            juce::MessageManager::callAsync([safeThis, msg]() {
+                if (safeThis == nullptr) return;
+                safeThis->storageStatusLabel_.setColour(juce::Label::textColourId, AppTheme::warningAmber);
+                safeThis->storageStatusLabel_.setText(msg, juce::dontSendNotification);
+            });
+        };
+
+        auto res = AudioAttachmentService::migrateAudioStorage(db_, targetRoot, mode, progressCb);
+
+        juce::MessageManager::callAsync([safeThis, res]() {
+            if (safeThis == nullptr) return;
+            safeThis->storageBusy_.store(false);
+            safeThis->setFileOperationsBusy(safeThis->backupBusy_.load());
+            safeThis->refreshStorageInfo();
+            safeThis->storageStatusLabel_.setColour(juce::Label::textColourId,
+                                                    res.success ? AppTheme::accentGreen : AppTheme::dangerRed);
+            safeThis->storageStatusLabel_.setText(res.message, juce::dontSendNotification);
+            if (res.success && safeThis->onStorageChanged) {
+                safeThis->onStorageChanged();
+            }
+        });
+    });
+}
+
+void SettingsView::handleCompressWavsToFlac() {
+    if (backupBusy_.load() || storageBusy_.load()) return;
+
+    const auto stats = AudioAttachmentService::computeStorageStats();
+    if (!stats.available || stats.wavFiles <= 0) {
+        refreshStorageInfo();
+        return;
+    }
+
+    juce::Component::SafePointer<SettingsView> safeThis(this);
+    juce::AlertWindow::showOkCancelBox(
+        juce::MessageBoxIconType::QuestionIcon,
+        "Compress WAVs to Lossless FLAC",
+        "Convert " + juce::String(stats.wavFiles) +
+            (stats.wavFiles == 1 ? " WAV file (" : " WAV files (") +
+            juce::String(AudioAttachmentService::formatByteSize(stats.wavBytes)) +
+            ") to lossless FLAC?\n\nAudio quality and sample-exact Beat Grid timing remain 100% identical, while typically saving 60-75% disk space. Original WAV files are removed only after each FLAC is verified.",
+        "Compress",
+        "Cancel",
+        this,
+        juce::ModalCallbackFunction::create([safeThis](int result) {
+            if (safeThis == nullptr || result == 0) return;
+            safeThis->runCompressWavsToFlac();
+        }));
+}
+
+void SettingsView::runCompressWavsToFlac() {
+    if (storageWorker_.joinable()) {
+        storageWorker_.join();
+    }
+    storageBusy_.store(true);
+    setFileOperationsBusy(true);
+    storageStatusLabel_.setColour(juce::Label::textColourId, AppTheme::warningAmber);
+    storageStatusLabel_.setText("Compressing WAV tracks to lossless FLAC...", juce::dontSendNotification);
+
+    juce::Component::SafePointer<SettingsView> safeThis(this);
+    storageWorker_ = std::thread([this, safeThis]() {
+        audioEngine_.clearAllCachedAudio();
+
+        auto progressCb = [safeThis](const std::string& msg) {
+            juce::MessageManager::callAsync([safeThis, msg]() {
+                if (safeThis == nullptr) return;
+                safeThis->storageStatusLabel_.setColour(juce::Label::textColourId, AppTheme::warningAmber);
+                safeThis->storageStatusLabel_.setText(msg, juce::dontSendNotification);
+            });
+        };
+
+        auto res = AudioAttachmentService::compressLibraryWavsToFlac(db_, progressCb);
+
+        juce::MessageManager::callAsync([safeThis, res]() {
+            if (safeThis == nullptr) return;
+            safeThis->storageBusy_.store(false);
+            safeThis->setFileOperationsBusy(safeThis->backupBusy_.load());
+            safeThis->refreshStorageInfo();
+            safeThis->storageStatusLabel_.setColour(juce::Label::textColourId,
+                                                    res.success ? AppTheme::accentGreen : AppTheme::dangerRed);
+            safeThis->storageStatusLabel_.setText(res.message, juce::dontSendNotification);
+            if (res.success && res.convertedFiles > 0 && safeThis->onStorageChanged) {
+                safeThis->onStorageChanged();
+            }
+        });
+    });
 }
 
 void SettingsView::handleBackupLibrary() {
-    if (backupBusy_.load()) return;
+    if (backupBusy_.load() || storageBusy_.load()) return;
 
     auto now = juce::Time::getCurrentTime();
     juce::String defaultName = "Tracks_Backup_" + now.formatted("%Y-%m-%d") + ".zip";
@@ -639,7 +1372,7 @@ void SettingsView::handleBackupLibrary() {
 }
 
 void SettingsView::handleImportBackup() {
-    if (backupBusy_.load()) return;
+    if (backupBusy_.load() || storageBusy_.load()) return;
 
     auto defaultDir = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
     activeFileChooser_ = std::make_unique<juce::FileChooser>(
@@ -676,11 +1409,12 @@ void SettingsView::runExportBackup(const std::string& destZipPath) {
     if (backupWorker_.joinable()) {
         backupWorker_.join();
     }
-    setBackupBusy(true);
+    backupBusy_.store(true);
+    setFileOperationsBusy(true);
     backupStatusLabel_.setColour(juce::Label::textColourId, AppTheme::warningAmber);
     backupStatusLabel_.setText("Starting library backup...", juce::dontSendNotification);
 
-    const auto tracksRoot = AudioAttachmentService::getProjectRoot() / "uploaded_tracks";
+    const auto tracksRoot = AudioAttachmentService::getAudioStorageRoot();
     juce::Component::SafePointer<SettingsView> safeThis(this);
 
     backupWorker_ = std::thread([this, safeThis, destZipPath, tracksRoot]() {
@@ -696,7 +1430,9 @@ void SettingsView::runExportBackup(const std::string& destZipPath) {
 
         juce::MessageManager::callAsync([safeThis, res]() {
             if (safeThis == nullptr) return;
-            safeThis->setBackupBusy(false);
+            safeThis->backupBusy_.store(false);
+            safeThis->setFileOperationsBusy(safeThis->storageBusy_.load());
+            safeThis->refreshStorageInfo();
             safeThis->backupStatusLabel_.setColour(juce::Label::textColourId,
                                                    res.success ? AppTheme::accentGreen : AppTheme::dangerRed);
             safeThis->backupStatusLabel_.setText(res.message, juce::dontSendNotification);
@@ -708,11 +1444,12 @@ void SettingsView::runImportBackup(const std::string& srcZipPath) {
     if (backupWorker_.joinable()) {
         backupWorker_.join();
     }
-    setBackupBusy(true);
+    backupBusy_.store(true);
+    setFileOperationsBusy(true);
     backupStatusLabel_.setColour(juce::Label::textColourId, AppTheme::warningAmber);
     backupStatusLabel_.setText("Starting backup import...", juce::dontSendNotification);
 
-    const auto tracksRoot = AudioAttachmentService::getProjectRoot() / "uploaded_tracks";
+    const auto tracksRoot = AudioAttachmentService::getAudioStorageRoot();
     juce::Component::SafePointer<SettingsView> safeThis(this);
 
     backupWorker_ = std::thread([this, safeThis, srcZipPath, tracksRoot]() {
@@ -732,7 +1469,9 @@ void SettingsView::runImportBackup(const std::string& srcZipPath) {
 
         juce::MessageManager::callAsync([safeThis, res]() {
             if (safeThis == nullptr) return;
-            safeThis->setBackupBusy(false);
+            safeThis->backupBusy_.store(false);
+            safeThis->setFileOperationsBusy(safeThis->storageBusy_.load());
+            safeThis->refreshStorageInfo();
             safeThis->backupStatusLabel_.setColour(juce::Label::textColourId,
                                                    res.success ? AppTheme::accentGreen : AppTheme::dangerRed);
             safeThis->backupStatusLabel_.setText(res.message, juce::dontSendNotification);
@@ -746,21 +1485,530 @@ void SettingsView::runImportBackup(const std::string& srcZipPath) {
 void SettingsView::paint(juce::Graphics& g) {
     AppTheme::paintTintedPageBackground(g, getLocalBounds(), AppTheme::pageBgSettings, AppTheme::tabSettingsAccent);
 
-    if (!backupCardBounds_.isEmpty()) {
-        auto r = backupCardBounds_.toFloat().reduced(0.5f);
+    auto drawCard = [&](const juce::Rectangle<int>& bounds) {
+        if (bounds.isEmpty()) return;
+        auto r = bounds.toFloat().reduced(0.5f);
         g.setColour(AppTheme::bgPanel.interpolatedWith(AppTheme::pageBgSettings, 0.35f));
         g.fillRoundedRectangle(r, 6.0f);
         g.setColour(AppTheme::borderCol.interpolatedWith(AppTheme::tabSettingsAccent, 0.25f));
         g.drawRoundedRectangle(r, 6.0f, 1.0f);
+    };
+
+    drawCard(storageCardBounds_);
+    drawCard(stageDisplayCardBounds_);
+    drawCard(backupCardBounds_);
+    drawCard(midiCardBounds_);
+}
+
+void SettingsView::populateStagePresetBox() {
+    const int prevIdx = stagePresetBox_.getSelectedItemIndex();
+    stagePresetBox_.clear(juce::dontSendNotification);
+    stagePresetBox_.addItem("All Views (/views)", 1);
+    for (size_t i = 0; i < stagePresets_.size(); ++i) {
+        stagePresetBox_.addItem(juce::String::fromUTF8(stagePresets_[i].name.c_str()),
+                                static_cast<int>(i + 2));
+    }
+    const int maxIdx = stagePresetBox_.getNumItems() - 1;
+    const int targetIdx = (prevIdx >= 0 && prevIdx <= maxIdx) ? prevIdx : 0;
+    stagePresetBox_.setSelectedItemIndex(targetIdx, juce::dontSendNotification);
+}
+
+std::string SettingsView::getStageViewsLandingUrl() const {
+    int port = StageDisplayServer::kDefaultPort;
+    if (stageDisplayServer_ && stageDisplayServer_->isRunning()) {
+        port = stageDisplayServer_->getPort();
+    } else {
+        try {
+            port = std::clamp(std::stoi(stagePortEditor_.getText().toStdString()), 1024, 65535);
+        } catch (...) {
+            port = StageDisplayServer::kDefaultPort;
+        }
+    }
+    return "http://" + StageDisplayServer::detectLocalLanIpAddress() + ":" + std::to_string(port) + "/views";
+}
+
+std::string SettingsView::getSelectedStageUrl() const {
+    const std::string viewsUrl = getStageViewsLandingUrl();
+    const int selId = stagePresetBox_.getSelectedId();
+    if (selId >= 2) {
+        const size_t idx = static_cast<size_t>(selId - 2);
+        if (idx < stagePresets_.size()) {
+            const auto pos = viewsUrl.rfind("/views");
+            const std::string base = (pos != std::string::npos) ? viewsUrl.substr(0, pos) : viewsUrl;
+            return base + "/view/" + StageViewPreset::sanitizeSlug(stagePresets_[idx].id);
+        }
+    }
+    return viewsUrl;
+}
+
+void SettingsView::refreshStageDisplayStatus() {
+    const bool running = stageDisplayServer_ && stageDisplayServer_->isRunning();
+    const int clients = running ? stageDisplayServer_->getConnectedClientCount() : 0;
+
+    if (running) {
+        stageStatusBadgeLabel_.setColour(juce::Label::textColourId, AppTheme::accentGreen);
+        const juce::String msg = (clients == 0)
+            ? "Running (0 viewers)"
+            : ("Running (" + juce::String(clients) + (clients == 1 ? " viewer)" : " viewers)"));
+        stageStatusBadgeLabel_.setText(msg, juce::dontSendNotification);
+    } else {
+        stageStatusBadgeLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
+        stageStatusBadgeLabel_.setText("Stopped", juce::dontSendNotification);
     }
 
-    if (!midiCardBounds_.isEmpty()) {
-        auto r = midiCardBounds_.toFloat().reduced(0.5f);
-        g.setColour(AppTheme::bgPanel.interpolatedWith(AppTheme::pageBgSettings, 0.35f));
-        g.fillRoundedRectangle(r, 6.0f);
-        g.setColour(AppTheme::borderCol.interpolatedWith(AppTheme::tabSettingsAccent, 0.25f));
-        g.drawRoundedRectangle(r, 6.0f, 1.0f);
+    const std::string url = getSelectedStageUrl();
+    stageUrlLabel_.setText(juce::String(url), juce::dontSendNotification);
+    stageUrlLabel_.setColour(juce::Label::textColourId,
+                             running ? juce::Colour(0xFF7DD3FC) : AppTheme::textMuted);
+    stageOpenBrowserButton_.setEnabled(running);
+
+    if (stageQrCode_) {
+        stageQrCode_->setUrl(getStageViewsLandingUrl(), running);
     }
+}
+
+void SettingsView::applyStageServerToggle() {
+    if (!stageDisplayServer_) return;
+
+    int port = StageDisplayServer::kDefaultPort;
+    try {
+        port = std::clamp(std::stoi(stagePortEditor_.getText().toStdString()), 1024, 65535);
+    } catch (...) {
+        port = StageDisplayServer::kDefaultPort;
+    }
+    stagePortEditor_.setText(juce::String(port), false);
+    saveSetting(StageDisplayServer::kPortSettingKey, std::to_string(port));
+
+    const bool wantEnabled = stageEnableToggle_.getToggleState();
+    if (wantEnabled) {
+        if (!stageDisplayServer_->isRunning() || stageDisplayServer_->getPort() != port) {
+            std::string err;
+            if (!stageDisplayServer_->start(port, &err)) {
+                stageEnableToggle_.setToggleState(false, juce::dontSendNotification);
+                saveSetting(StageDisplayServer::kEnabledSettingKey, "0");
+                stageStatusBadgeLabel_.setColour(juce::Label::textColourId, AppTheme::dangerRed);
+                stageStatusBadgeLabel_.setText(err.empty() ? "Failed to start server" : juce::String(err),
+                                               juce::dontSendNotification);
+                return;
+            }
+        }
+        saveSetting(StageDisplayServer::kEnabledSettingKey, "1");
+    } else {
+        stageDisplayServer_->stop();
+        saveSetting(StageDisplayServer::kEnabledSettingKey, "0");
+    }
+
+    refreshStageDisplayStatus();
+    if (onStageDisplayChanged) {
+        onStageDisplayChanged();
+    }
+}
+
+void SettingsView::applyStageClickScrollSetting() {
+    const int secs = StageDisplayServer::parseScrollDurationSeconds(
+        stageClickScrollEditor_.getText().toStdString(),
+        StageDisplayServer::kDefaultClickScrollSeconds);
+    stageClickScrollEditor_.setText(juce::String(StageDisplayServer::formatScrollDurationMmSs(secs)), false);
+    saveSetting(StageDisplayServer::kClickScrollSecondsSettingKey, std::to_string(secs));
+    if (onStageDisplayChanged) {
+        onStageDisplayChanged();
+    }
+}
+
+void SettingsView::persistStagePresets(const std::vector<StageViewPreset>& presets) {
+    stagePresets_ = presets.empty() ? getDefaultStageViewPresets() : presets;
+    saveSetting(StageDisplayServer::kPresetsSettingKey, serializeStageViewPresetsToJson(stagePresets_));
+    if (stageDisplayServer_) {
+        stageDisplayServer_->setPresets(stagePresets_);
+    }
+    populateStagePresetBox();
+    refreshStageDisplayStatus();
+    if (onStageDisplayChanged) {
+        onStageDisplayChanged();
+    }
+}
+
+void SettingsView::openStagePresetEditorDialog() {
+    class StagePresetEditorContent : public juce::Component, public juce::ListBoxModel {
+    public:
+        StagePresetEditorContent(std::vector<StageViewPreset> initialPresets,
+                                 std::string baseUrl,
+                                 bool serverRunning,
+                                 std::function<void(const std::vector<StageViewPreset>&)> onChanged,
+                                 std::function<void()> onClose)
+            : presets_(std::move(initialPresets)),
+              baseUrl_(std::move(baseUrl)),
+              serverRunning_(serverRunning),
+              onChanged_(std::move(onChanged)),
+              onClose_(std::move(onClose)) {
+            if (presets_.empty()) presets_ = getDefaultStageViewPresets();
+
+            listBox_.setModel(this);
+            listBox_.setRowHeight(30);
+            addAndMakeVisible(listBox_);
+
+            auto setupBtn = [this](juce::TextButton& b) {
+                b.setWantsKeyboardFocus(false);
+                addAndMakeVisible(b);
+            };
+            setupBtn(addBtn_);
+            setupBtn(dupBtn_);
+            setupBtn(delBtn_);
+            setupBtn(copyBtn_);
+            setupBtn(openBtn_);
+            setupBtn(closeBtn_);
+            delBtn_.setColour(juce::TextButton::buttonColourId, AppTheme::dangerRed);
+            closeBtn_.setColour(juce::TextButton::buttonColourId, AppTheme::primaryBlue);
+            openBtn_.setEnabled(serverRunning_);
+
+            addBtn_.onClick = [this]() {
+                StageViewPreset p;
+                p.name = "Custom View " + std::to_string(presets_.size() + 1);
+                p.id = makeUniqueSlug(p.name, -1);
+                presets_.push_back(std::move(p));
+                selectedIdx_ = static_cast<int>(presets_.size()) - 1;
+                notifyAndRefreshList();
+            };
+            dupBtn_.onClick = [this]() {
+                if (selectedIdx_ < 0 || selectedIdx_ >= static_cast<int>(presets_.size())) return;
+                StageViewPreset copy = presets_[static_cast<size_t>(selectedIdx_)];
+                copy.name += " Copy";
+                copy.id = makeUniqueSlug(copy.name, -1);
+                presets_.push_back(std::move(copy));
+                selectedIdx_ = static_cast<int>(presets_.size()) - 1;
+                notifyAndRefreshList();
+            };
+            delBtn_.onClick = [this]() {
+                if (presets_.size() <= 1 || selectedIdx_ < 0 || selectedIdx_ >= static_cast<int>(presets_.size())) return;
+                presets_.erase(presets_.begin() + selectedIdx_);
+                selectedIdx_ = std::clamp(selectedIdx_, 0, static_cast<int>(presets_.size()) - 1);
+                notifyAndRefreshList();
+            };
+            copyBtn_.onClick = [this]() {
+                juce::SystemClipboard::copyTextToClipboard(urlLabel_.getText());
+            };
+            openBtn_.onClick = [this]() {
+                juce::URL(urlLabel_.getText()).launchInDefaultBrowser();
+            };
+            closeBtn_.onClick = [this]() {
+                if (onClose_) onClose_();
+            };
+
+            auto setupLbl = [this](juce::Label& l, bool section = false) {
+                l.setFont(juce::FontOptions(section ? 12.0f : 11.5f, juce::Font::bold));
+                l.setColour(juce::Label::textColourId, section ? AppTheme::textLight : AppTheme::textMuted);
+                addAndMakeVisible(l);
+            };
+            setupLbl(nameLabel_);
+            setupLbl(urlTitleLabel_);
+            setupLbl(widgetsHeading_, true);
+            setupLbl(appearanceHeading_, true);
+            setupLbl(chordModeLabel_);
+            setupLbl(themeLabel_);
+            setupLbl(fontSizeLabel_);
+
+            nameEditor_.onTextChange = [this]() {
+                if (loading_ || selectedIdx_ < 0 || selectedIdx_ >= static_cast<int>(presets_.size())) return;
+                auto& p = presets_[static_cast<size_t>(selectedIdx_)];
+                p.name = nameEditor_.getText().toStdString();
+                if (!p.name.empty()) {
+                    p.id = makeUniqueSlug(p.name, selectedIdx_);
+                }
+                updateUrlPreview();
+                listBox_.repaint();
+                if (onChanged_) onChanged_(presets_);
+            };
+            addAndMakeVisible(nameEditor_);
+
+            urlLabel_.setFont(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 11.5f, juce::Font::plain));
+            urlLabel_.setColour(juce::Label::textColourId, juce::Colour(0xFF7DD3FC));
+            addAndMakeVisible(urlLabel_);
+
+            auto wireToggle = [this](juce::ToggleButton& tb, bool StageViewPreset::*member) {
+                tb.setWantsKeyboardFocus(false);
+                tb.onClick = [this, &tb, member]() {
+                    if (loading_ || selectedIdx_ < 0 || selectedIdx_ >= static_cast<int>(presets_.size())) return;
+                    presets_[static_cast<size_t>(selectedIdx_)].*member = tb.getToggleState();
+                    chordModeBox_.setEnabled(showLyricsToggle_.getToggleState());
+                    if (onChanged_) onChanged_(presets_);
+                };
+                addAndMakeVisible(tb);
+            };
+            wireToggle(showHeaderToggle_, &StageViewPreset::showSongHeader);
+            wireToggle(showBannerToggle_, &StageViewPreset::showNowNextBanner);
+            wireToggle(showBeatToggle_, &StageViewPreset::showBeatPulse);
+            wireToggle(showWaveformToggle_, &StageViewPreset::showWaveformTimeline);
+            wireToggle(showLyricsToggle_, &StageViewPreset::showLyricsChords);
+            wireToggle(showSetlistToggle_, &StageViewPreset::showSetlistSidebar);
+            wireToggle(lockControlsToggle_, &StageViewPreset::lockViewerControls);
+
+            chordModeBox_.addItem("Lyrics & Chords", 1);
+            chordModeBox_.addItem("Lyrics Only", 2);
+            chordModeBox_.addItem("Chords Only", 3);
+            chordModeBox_.onChange = [this]() {
+                if (loading_ || selectedIdx_ < 0 || selectedIdx_ >= static_cast<int>(presets_.size())) return;
+                const int id = chordModeBox_.getSelectedId();
+                presets_[static_cast<size_t>(selectedIdx_)].chordMode =
+                    (id == 2) ? "lyrics" : ((id == 3) ? "chords" : "both");
+                if (onChanged_) onChanged_(presets_);
+            };
+            addAndMakeVisible(chordModeBox_);
+
+            themeBox_.addItem("Tracks Dark", 1);
+            themeBox_.addItem("Pure Black Stage", 2);
+            themeBox_.onChange = [this]() {
+                if (loading_ || selectedIdx_ < 0 || selectedIdx_ >= static_cast<int>(presets_.size())) return;
+                presets_[static_cast<size_t>(selectedIdx_)].theme =
+                    (themeBox_.getSelectedId() == 2) ? "black" : "dark";
+                if (onChanged_) onChanged_(presets_);
+            };
+            addAndMakeVisible(themeBox_);
+
+            fontSizeBox_.addItem("Small", 1);
+            fontSizeBox_.addItem("Medium", 2);
+            fontSizeBox_.addItem("Large", 3);
+            fontSizeBox_.addItem("Extra Large", 4);
+            fontSizeBox_.onChange = [this]() {
+                if (loading_ || selectedIdx_ < 0 || selectedIdx_ >= static_cast<int>(presets_.size())) return;
+                const int id = fontSizeBox_.getSelectedId();
+                presets_[static_cast<size_t>(selectedIdx_)].fontSize =
+                    (id == 1) ? "small" : ((id == 2) ? "medium" : ((id == 4) ? "xl" : "large"));
+                if (onChanged_) onChanged_(presets_);
+            };
+            addAndMakeVisible(fontSizeBox_);
+
+            listBox_.updateContent();
+            listBox_.selectRow(0);
+            loadSelectedPreset();
+        }
+
+        int getNumRows() override { return static_cast<int>(presets_.size()); }
+
+        void paintListBoxItem(int row, juce::Graphics& g, int w, int h, bool selected) override {
+            if (row < 0 || row >= static_cast<int>(presets_.size())) return;
+            if (selected) {
+                g.setColour(AppTheme::primaryBlue.withAlpha(0.28f));
+                g.fillRect(0, 0, w, h);
+            }
+            g.setColour(AppTheme::textLight);
+            g.setFont(juce::FontOptions(12.5f, selected ? juce::Font::bold : juce::Font::plain));
+            g.drawText(juce::String::fromUTF8(presets_[static_cast<size_t>(row)].name.c_str()),
+                       10, 0, w - 16, h, juce::Justification::centredLeft, true);
+        }
+
+        void selectedRowsChanged(int lastRowSelected) override {
+            if (lastRowSelected >= 0 && lastRowSelected < static_cast<int>(presets_.size())) {
+                selectedIdx_ = lastRowSelected;
+                loadSelectedPreset();
+            }
+        }
+
+        void paint(juce::Graphics& g) override {
+            g.fillAll(AppTheme::bgDark);
+            g.setColour(AppTheme::borderCol);
+            g.drawVerticalLine(206, 12.0f, static_cast<float>(getHeight() - 12));
+        }
+
+        void resized() override {
+            auto area = getLocalBounds().reduced(14);
+            auto left = area.removeFromLeft(184);
+            auto leftBtns = left.removeFromBottom(28);
+            const int bw = (leftBtns.getWidth() - 8) / 3;
+            addBtn_.setBounds(leftBtns.removeFromLeft(bw));
+            leftBtns.removeFromLeft(4);
+            dupBtn_.setBounds(leftBtns.removeFromLeft(bw));
+            leftBtns.removeFromLeft(4);
+            delBtn_.setBounds(leftBtns);
+            left.removeFromBottom(8);
+            listBox_.setBounds(left);
+
+            area.removeFromLeft(18);
+            auto footer = area.removeFromBottom(30);
+            closeBtn_.setBounds(footer.removeFromRight(84));
+
+            area.removeFromBottom(8);
+            auto nameRow = area.removeFromTop(26);
+            nameLabel_.setBounds(nameRow.removeFromLeft(66));
+            nameEditor_.setBounds(nameRow);
+
+            area.removeFromTop(8);
+            auto urlRow = area.removeFromTop(26);
+            urlTitleLabel_.setBounds(urlRow.removeFromLeft(66));
+            openBtn_.setBounds(urlRow.removeFromRight(58));
+            urlRow.removeFromRight(6);
+            copyBtn_.setBounds(urlRow.removeFromRight(60));
+            urlRow.removeFromRight(6);
+            urlLabel_.setBounds(urlRow);
+
+            area.removeFromTop(14);
+            widgetsHeading_.setBounds(area.removeFromTop(20));
+            area.removeFromTop(6);
+            showHeaderToggle_.setBounds(area.removeFromTop(24));
+            showBannerToggle_.setBounds(area.removeFromTop(24));
+            showBeatToggle_.setBounds(area.removeFromTop(24));
+            showWaveformToggle_.setBounds(area.removeFromTop(24));
+
+            auto lyricsRow = area.removeFromTop(26);
+            showLyricsToggle_.setBounds(lyricsRow.removeFromLeft(205));
+            chordModeLabel_.setBounds(lyricsRow.removeFromLeft(48));
+            chordModeBox_.setBounds(lyricsRow);
+
+            showSetlistToggle_.setBounds(area.removeFromTop(24));
+
+            area.removeFromTop(14);
+            appearanceHeading_.setBounds(area.removeFromTop(20));
+            area.removeFromTop(6);
+
+            auto themeRow = area.removeFromTop(26);
+            themeLabel_.setBounds(themeRow.removeFromLeft(78));
+            themeBox_.setBounds(themeRow.removeFromLeft(170));
+
+            area.removeFromTop(8);
+            auto fsRow = area.removeFromTop(26);
+            fontSizeLabel_.setBounds(fsRow.removeFromLeft(78));
+            fontSizeBox_.setBounds(fsRow.removeFromLeft(170));
+
+            area.removeFromTop(8);
+            lockControlsToggle_.setBounds(area.removeFromTop(24));
+        }
+
+    private:
+        std::string makeUniqueSlug(const std::string& name, int ignoreIdx) const {
+            std::string base = StageViewPreset::sanitizeSlug(name);
+            std::string candidate = base;
+            int suffix = 2;
+            auto exists = [&](const std::string& s) {
+                for (size_t i = 0; i < presets_.size(); ++i) {
+                    if (static_cast<int>(i) == ignoreIdx) continue;
+                    if (presets_[i].id == s) return true;
+                }
+                return false;
+            };
+            while (exists(candidate)) {
+                candidate = base + "-" + std::to_string(suffix++);
+            }
+            return candidate;
+        }
+
+        void updateUrlPreview() {
+            if (selectedIdx_ < 0 || selectedIdx_ >= static_cast<int>(presets_.size())) return;
+            urlLabel_.setText(juce::String(baseUrl_ + "/view/" + presets_[static_cast<size_t>(selectedIdx_)].id),
+                              juce::dontSendNotification);
+        }
+
+        void loadSelectedPreset() {
+            if (selectedIdx_ < 0 || selectedIdx_ >= static_cast<int>(presets_.size())) return;
+            loading_ = true;
+            const auto& p = presets_[static_cast<size_t>(selectedIdx_)];
+            nameEditor_.setText(juce::String::fromUTF8(p.name.c_str()), false);
+            updateUrlPreview();
+            showHeaderToggle_.setToggleState(p.showSongHeader, juce::dontSendNotification);
+            showBannerToggle_.setToggleState(p.showNowNextBanner, juce::dontSendNotification);
+            showBeatToggle_.setToggleState(p.showBeatPulse, juce::dontSendNotification);
+            showWaveformToggle_.setToggleState(p.showWaveformTimeline, juce::dontSendNotification);
+            showLyricsToggle_.setToggleState(p.showLyricsChords, juce::dontSendNotification);
+            showSetlistToggle_.setToggleState(p.showSetlistSidebar, juce::dontSendNotification);
+            lockControlsToggle_.setToggleState(p.lockViewerControls, juce::dontSendNotification);
+
+            int cmId = (p.chordMode == "lyrics") ? 2 : ((p.chordMode == "chords") ? 3 : 1);
+            chordModeBox_.setSelectedId(cmId, juce::dontSendNotification);
+            chordModeBox_.setEnabled(p.showLyricsChords);
+            themeBox_.setSelectedId(p.theme == "black" ? 2 : 1, juce::dontSendNotification);
+            int fsId = (p.fontSize == "small") ? 1 : ((p.fontSize == "medium") ? 2 : ((p.fontSize == "xl") ? 4 : 3));
+            fontSizeBox_.setSelectedId(fsId, juce::dontSendNotification);
+            delBtn_.setEnabled(presets_.size() > 1);
+            loading_ = false;
+        }
+
+        void notifyAndRefreshList() {
+            listBox_.updateContent();
+            listBox_.selectRow(selectedIdx_);
+            loadSelectedPreset();
+            if (onChanged_) onChanged_(presets_);
+        }
+
+        std::vector<StageViewPreset> presets_;
+        std::string baseUrl_;
+        bool serverRunning_ = false;
+        std::function<void(const std::vector<StageViewPreset>&)> onChanged_;
+        std::function<void()> onClose_;
+        int selectedIdx_ = 0;
+        bool loading_ = false;
+
+        juce::ListBox listBox_;
+        juce::TextButton addBtn_{"+ New"};
+        juce::TextButton dupBtn_{"Dup"};
+        juce::TextButton delBtn_{"Delete"};
+
+        juce::Label nameLabel_{{}, "Name:"};
+        juce::TextEditor nameEditor_;
+        juce::Label urlTitleLabel_{{}, "URL:"};
+        juce::Label urlLabel_;
+        juce::TextButton copyBtn_{"Copy"};
+        juce::TextButton openBtn_{"Open"};
+
+        juce::Label widgetsHeading_{{}, "WIDGETS TO DISPLAY"};
+        juce::ToggleButton showHeaderToggle_{"Song Header (Title, BPM, Key)"};
+        juce::ToggleButton showBannerToggle_{"NOW / NEXT Section Banner & Countdown"};
+        juce::ToggleButton showBeatToggle_{"Beat / Count-In Pulse Indicator"};
+        juce::ToggleButton showWaveformToggle_{"Waveform & Section Timeline"};
+        juce::ToggleButton showLyricsToggle_{"Scrolling Lyrics / Chords"};
+        juce::Label chordModeLabel_{{}, "Mode:"};
+        juce::ComboBox chordModeBox_;
+        juce::ToggleButton showSetlistToggle_{"Read-Only Setlist Sidebar"};
+
+        juce::Label appearanceHeading_{{}, "APPEARANCE & LOCK"};
+        juce::Label themeLabel_{{}, "Theme:"};
+        juce::ComboBox themeBox_;
+        juce::Label fontSizeLabel_{{}, "Text Size:"};
+        juce::ComboBox fontSizeBox_;
+        juce::ToggleButton lockControlsToggle_{"Lock viewer controls (hide gear icon for TVs)"};
+        juce::TextButton closeBtn_{"Done"};
+    };
+
+    class StagePresetDialogWindow : public juce::DialogWindow {
+    public:
+        StagePresetDialogWindow(std::function<void()> onClose)
+            : juce::DialogWindow("Configure Stage Display Views", AppTheme::bgDark, true, true),
+              onClose_(std::move(onClose)) {}
+        void closeButtonPressed() override {
+            if (onClose_) onClose_();
+        }
+    private:
+        std::function<void()> onClose_;
+    };
+
+    int port = StageDisplayServer::kDefaultPort;
+    if (stageDisplayServer_ && stageDisplayServer_->isRunning()) {
+        port = stageDisplayServer_->getPort();
+    } else {
+        try { port = std::clamp(std::stoi(stagePortEditor_.getText().toStdString()), 1024, 65535); } catch (...) {}
+    }
+    const std::string baseUrl = "http://" + StageDisplayServer::detectLocalLanIpAddress() + ":" + std::to_string(port);
+    const bool running = stageDisplayServer_ && stageDisplayServer_->isRunning();
+
+    juce::Component::SafePointer<SettingsView> safeThis(this);
+    auto content = std::make_unique<StagePresetEditorContent>(
+        stagePresets_,
+        baseUrl,
+        running,
+        [safeThis](const std::vector<StageViewPreset>& updated) {
+            if (safeThis != nullptr) safeThis->persistStagePresets(updated);
+        },
+        [safeThis]() {
+            if (safeThis != nullptr) safeThis->stagePresetEditorWindow_.reset();
+        });
+
+    stagePresetEditorWindow_ = std::make_unique<StagePresetDialogWindow>([safeThis]() {
+        if (safeThis != nullptr) safeThis->stagePresetEditorWindow_.reset();
+    });
+    stagePresetEditorWindow_->setUsingNativeTitleBar(true);
+    stagePresetEditorWindow_->setResizable(true, true);
+    stagePresetEditorWindow_->setResizeLimits(580, 440, 1000, 760);
+    content->setSize(680, 500);
+    stagePresetEditorWindow_->setContentOwned(content.release(), true);
+    stagePresetEditorWindow_->centreAroundComponent(this, 680, 500);
+    stagePresetEditorWindow_->setVisible(true);
 }
 
 void SettingsView::resized() {
@@ -833,26 +2081,101 @@ void SettingsView::resized() {
     guideVolLabel_.setBounds(vRow3.removeFromLeft(120));
     guideVolSlider_.setBounds(vRow3);
 
-    // Right column top: Library Backup & Restore card
-    backupCardBounds_ = rightCol.removeFromTop(std::min(168, rightCol.getHeight()));
-    {
-        auto card = backupCardBounds_.reduced(14);
-        backupSectionLabel_.setBounds(card.removeFromTop(20));
-        card.removeFromTop(6);
-        backupInfoLabel_.setBounds(card.removeFromTop(38));
-        card.removeFromTop(10);
+    area.removeFromTop(sectionGap);
 
-        auto btnRow = card.removeFromTop(30);
+    // Left column bottom: Audio Storage & Lossless FLAC card
+    storageCardBounds_ = area.removeFromTop(std::min(206, area.getHeight()));
+    if (storageCardBounds_.getHeight() >= 120) {
+        auto card = storageCardBounds_.reduced(12, 10);
+        storageSectionLabel_.setBounds(card.removeFromTop(18));
+        card.removeFromTop(5);
+        storagePathLabel_.setBounds(card.removeFromTop(18));
+        card.removeFromTop(3);
+        storageStatsLabel_.setBounds(card.removeFromTop(18));
+        card.removeFromTop(8);
+
+        auto folderRow = card.removeFromTop(26);
+        const int chooseW = std::min(148, (folderRow.getWidth() - 8) / 2);
+        chooseStorageButton_.setBounds(folderRow.removeFromLeft(chooseW));
+        folderRow.removeFromLeft(8);
+        resetStorageButton_.setBounds(folderRow.removeFromLeft(std::min(126, folderRow.getWidth())));
+
+        card.removeFromTop(7);
+        auto flacRow = card.removeFromTop(26);
+        compressWavsButton_.setBounds(flacRow.removeFromLeft(std::min(220, flacRow.getWidth())));
+
+        card.removeFromTop(6);
+        storageStatusLabel_.setBounds(card);
+    }
+
+    // Right column top: Network Stage Display card
+    stageDisplayCardBounds_ = rightCol.removeFromTop(std::min(176, rightCol.getHeight()));
+    if (stageDisplayCardBounds_.getHeight() >= 100) {
+        auto card = stageDisplayCardBounds_.reduced(12, 10);
+
+        if (stageQrCode_) {
+            const int qrW = std::min(126, std::max(84, card.getHeight() - 12));
+            auto qrSlot = card.removeFromRight(qrW);
+            card.removeFromRight(10);
+            stageQrCode_->setBounds(qrSlot);
+        }
+
+        auto hdrRow = card.removeFromTop(20);
+        stageStatusBadgeLabel_.setBounds(hdrRow.removeFromRight(142));
+        stageSectionLabel_.setBounds(hdrRow);
+
+        card.removeFromTop(6);
+        auto topCtrlRow = card.removeFromTop(26);
+        stageConfigureViewsButton_.setBounds(topCtrlRow.removeFromRight(118));
+        topCtrlRow.removeFromRight(6);
+        stagePortEditor_.setBounds(topCtrlRow.removeFromRight(52));
+        topCtrlRow.removeFromRight(4);
+        stagePortLabel_.setBounds(topCtrlRow.removeFromRight(34));
+        topCtrlRow.removeFromRight(6);
+        stageEnableToggle_.setBounds(topCtrlRow);
+
+        card.removeFromTop(6);
+        auto presetRow = card.removeFromTop(26);
+        stagePresetLabel_.setBounds(presetRow.removeFromLeft(38));
+        stageOpenBrowserButton_.setBounds(presetRow.removeFromRight(50));
+        presetRow.removeFromRight(6);
+        stageCopyUrlButton_.setBounds(presetRow.removeFromRight(68));
+        presetRow.removeFromRight(6);
+        stagePresetBox_.setBounds(presetRow);
+
+        card.removeFromTop(6);
+        auto scrollRow = card.removeFromTop(24);
+        stageClickScrollLabel_.setBounds(scrollRow.removeFromLeft(78));
+        stageClickScrollEditor_.setBounds(scrollRow.removeFromLeft(56));
+        scrollRow.removeFromLeft(8);
+        stageClickScrollHintLabel_.setBounds(scrollRow);
+
+        card.removeFromTop(5);
+        stageUrlLabel_.setBounds(card.removeFromTop(18));
+    }
+
+    rightCol.removeFromTop(10);
+
+    // Right column middle: Library Backup & Restore card
+    backupCardBounds_ = rightCol.removeFromTop(std::min(136, rightCol.getHeight()));
+    {
+        auto card = backupCardBounds_.reduced(12, 10);
+        backupSectionLabel_.setBounds(card.removeFromTop(18));
+        card.removeFromTop(4);
+        backupInfoLabel_.setBounds(card.removeFromTop(32));
+        card.removeFromTop(6);
+
+        auto btnRow = card.removeFromTop(28);
         const int btnW = std::min(160, (btnRow.getWidth() - 10) / 2);
         backupLibraryButton_.setBounds(btnRow.removeFromLeft(btnW));
         btnRow.removeFromLeft(10);
         importBackupButton_.setBounds(btnRow.removeFromLeft(btnW));
 
-        card.removeFromTop(8);
+        card.removeFromTop(4);
         backupStatusLabel_.setBounds(card);
     }
 
-    rightCol.removeFromTop(14);
+    rightCol.removeFromTop(10);
 
     // Right column bottom: MIDI & Keyboard Controls card
     midiCardBounds_ = rightCol;
@@ -865,30 +2188,28 @@ void SettingsView::resized() {
         midiSectionLabel_.setBounds(hdrRow);
 
         card.removeFromTop(8);
-        auto devRow = card.removeFromTop(26);
-        midiInputLabel_.setBounds(devRow.removeFromLeft(78));
+        auto devRow = card.removeFromTop(24);
+        midiInputLabel_.setBounds(devRow.removeFromLeft(82));
         refreshMidiButton_.setBounds(devRow.removeFromRight(74));
         devRow.removeFromRight(8);
         midiInputBox_.setBounds(devRow);
 
+        card.removeFromTop(5);
+        auto profRow = card.removeFromTop(24);
+        midiProfileLabel_.setBounds(profRow.removeFromLeft(82));
+        midiProfileBox_.setBounds(profRow);
+
         card.removeFromTop(4);
         midiStatusLabel_.setBounds(card.removeFromTop(16));
 
-        card.removeFromTop(8);
-        midiRowsViewport_.setBounds(card);
+        card.removeFromTop(5);
+        auto addRow = card.removeFromTop(24);
+        addControlLabel_.setBounds(addRow.removeFromLeft(82));
+        addControlBox_.setBounds(addRow);
 
-        const int rowHeight = 26;
-        const int totalRowsH = static_cast<int>(midiRows_.size()) * rowHeight;
-        const bool needsScroll = totalRowsH > card.getHeight();
-        const int contentW = std::max(100, card.getWidth() - (needsScroll ? midiRowsViewport_.getScrollBarThickness() + 2 : 0));
-        if (midiRowsContainer_) {
-            midiRowsContainer_->setSize(contentW, totalRowsH);
-            int y = 0;
-            for (auto& row : midiRows_) {
-                row->setBounds(0, y, contentW, rowHeight);
-                y += rowHeight;
-            }
-        }
+        card.removeFromTop(6);
+        midiRowsViewport_.setBounds(card);
+        layoutMidiRows();
     }
 }
 

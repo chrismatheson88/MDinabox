@@ -5,11 +5,17 @@
 #include "../Audio/MidiTempoImporter.h"
 #include "../Audio/PitchShiftUtils.h"
 #include "../Audio/SectionJumpUtils.h"
+#include "../Audio/TapTempoUtils.h"
+#include "../Audio/BpmDetector.h"
+#include "../Common/QrCodeGenerator.h"
 #include "../Models/AvailableSections.h"
+#include "../Models/ChordProParser.h"
 #include "../Models/MidiBinding.h"
 #include "../Database/DatabaseService.h"
 #include "../Services/AudioAttachmentService.h"
+#include "../Services/ChordProService.h"
 #include "../Services/LibraryBackupService.h"
+#include "../Services/StageDisplayServer.h"
 #include "../Services/YouTubeStemService.h"
 #include <signalsmith-stretch.h>
 #include <cassert>
@@ -223,6 +229,35 @@ void testMetronomeCalculations() {
     assert(met.getScheduledGuideCueForBeat(6, 2) == "three");
     assert(met.getScheduledGuideCueForBeat(6, 3) == "four");
 
+    // Case C: Leading 1-bar "Count" section followed by Verse 1 -> prepends 1 bar for a full 2-bar count-in!
+    std::vector<tracks::SongSection> secsWithOneBarCount = {
+        { std::nullopt, "Count", 1, 0 },
+        { std::nullopt, "Verse 1", 8, 1 }
+    };
+    met.setSections(secsWithOneBarCount);
+    assert(met.hasLeadingCountSection());
+    assert(met.getLeadingCountBars() == 1);
+    assert(met.getPrependedCountBars() == 1);
+    assert(met.getTotalCountInFrames() == 22050 * 4 * 2);
+    // Timeline Bar 0 (prepended count bar 1 of 2): one, [rest], two, [rest]
+    assert(met.getScheduledGuideCueForBeat(0, 0) == "one");
+    assert(met.getScheduledGuideCueForBeat(0, 1).empty());
+    assert(met.getScheduledGuideCueForBeat(0, 2) == "two");
+    assert(met.getScheduledGuideCueForBeat(0, 3).empty());
+    // Timeline Bar 1 (WAV's 1-bar Count = count bar 2 of 2): Verse 1, two, three, four
+    assert(met.getScheduledGuideCueForBeat(1, 0) == "section:verse 1");
+    assert(met.getScheduledGuideCueForBeat(1, 1) == "two");
+    assert(met.getScheduledGuideCueForBeat(1, 2) == "three");
+    assert(met.getScheduledGuideCueForBeat(1, 3) == "four");
+    // Section spans align Count to [1, 2) and Verse 1 to [2, 10)
+    auto oneBarSpans = tracks::buildSectionSpans(secsWithOneBarCount, true);
+    assert(oneBarSpans.size() == 2);
+    assert(oneBarSpans[0].startBar == 1 && oneBarSpans[0].endBar == 2);
+    assert(oneBarSpans[1].startBar == 2 && oneBarSpans[1].endBar == 10);
+
+    // Restore Case B for the audio render check below
+    met.setSections(secsWithoutLeadingCount);
+
     // Verify rendered audio on Bar 1 (final bar of count-in before Intro) plays the Intro cue
     // on beat 1 (not "one"), followed by "two", "three", "four" once without duplication.
     auto makeImpulse = [](float amp) {
@@ -316,6 +351,47 @@ void testMetronomeCalculations() {
     assert(std::abs(subBuf.getSample(0, subE) - 0.15f) < 1e-5f);
     assert(std::abs(subBuf.getSample(0, subAnd) - 0.15f) < 1e-5f);
     assert(std::abs(subBuf.getSample(0, subA) - 0.15f) < 1e-5f);
+
+    // Accent OFF -> Beat 1 plays the normal quarter click (0.40) instead of accent (0.90)
+    auto requireAccent = [](bool cond, const char* msg) {
+        if (!cond) throw std::runtime_error(std::string("Metronome Accent toggle test failed: ") + msg);
+    };
+    met.reset();
+    met.setClickAccentEnabled(false);
+    met.setClickSubdivisions(false, false);
+    subBuf.clear();
+    for (int pos = 0; pos < barFrames; pos += 256) {
+        int n = std::min(256, barFrames - pos);
+        met.renderBlock(subBuf, pos, n);
+    }
+    requireAccent(std::abs(subBuf.getSample(0, 0) - 0.40f) < 1e-5f,
+                  "4/4 beat 1 plays normal click when accent is OFF");
+    requireAccent(std::abs(subBuf.getSample(0, beatFrames) - 0.40f) < 1e-5f,
+                  "4/4 beat 2 plays normal click when accent is OFF");
+
+    // 12/8 Accent OFF -> beat 1 and beat 4 both play normal click (0.40) instead of accent (0.90)
+    met.setTimeSignature("12/8");
+    met.setTempo(120);
+    met.reset();
+    met.setClickAccentEnabled(false);
+    const int compoundPulse = static_cast<int>(std::llround((44100.0 * 60.0 / 120.0) / 3.0));
+    juce::AudioBuffer<float> compBuf(2, compoundPulse * 4 + 64);
+    compBuf.clear();
+    met.renderBlock(compBuf, 0, compBuf.getNumSamples());
+    requireAccent(std::abs(compBuf.getSample(0, 0) - 0.40f) < 1e-5f,
+                  "12/8 beat 1 plays normal click when accent is OFF");
+    requireAccent(std::abs(compBuf.getSample(0, compoundPulse * 3) - 0.40f) < 1e-5f,
+                  "12/8 beat 4 plays normal click when accent is OFF");
+
+    // Re-enabling Accent restores accent on beat 1 and beat 4
+    met.reset();
+    met.setClickAccentEnabled(true);
+    compBuf.clear();
+    met.renderBlock(compBuf, 0, compBuf.getNumSamples());
+    requireAccent(std::abs(compBuf.getSample(0, 0) - 0.90f) < 1e-5f,
+                  "12/8 beat 1 plays accent click when accent is ON");
+    requireAccent(std::abs(compBuf.getSample(0, compoundPulse * 3) - 0.90f) < 1e-5f,
+                  "12/8 beat 4 plays accent click when accent is ON");
 }
 
 void testStereoRoutingLogic() {
@@ -414,8 +490,10 @@ void testSongStorageDirNaming() {
     assert(arrDir.parent_path().filename().string() == "4_House_of_the_Lord");
     assert(arrDir.filename().string() == "2_Quiet_Final_Chorus");
 
-    // Verify M4A support in AudioAttachmentService (including reading real M4A asset if present)
+    // Verify FLAC and M4A support in AudioAttachmentService (including reading real M4A asset if present)
     assert(tracks::AudioAttachmentService::isSupportedAudioExtension(".wav"));
+    assert(tracks::AudioAttachmentService::isSupportedAudioExtension(".flac"));
+    assert(tracks::AudioAttachmentService::isSupportedAudioExtension(".FLAC"));
     assert(tracks::AudioAttachmentService::isSupportedAudioExtension(".mp3"));
     assert(tracks::AudioAttachmentService::isSupportedAudioExtension(".m4a"));
     assert(tracks::AudioAttachmentService::isSupportedAudioExtension(".M4A"));
@@ -429,7 +507,9 @@ void testSongStorageDirNaming() {
         assert(!insp.tracks.empty());
         assert(insp.tracks[0].numChannels == 2);
 
-        // Verify AvailableSections covers "Count" and every playback_female section cue file
+        // Verify AvailableSections covers "Pre Song", "Count", and every playback_female section cue file
+        assert(tracks::isAvailableSectionName("Pre Song"));
+        assert(tracks::isAvailableSectionName("pre song"));
         assert(tracks::isAvailableSectionName("Count"));
         assert(tracks::isAvailableSectionName("count"));
         assert(!tracks::isAvailableSectionName("Nonexistent Custom Section"));
@@ -444,9 +524,10 @@ void testSongStorageDirNaming() {
                 ++sectionCueFiles;
             }
         }
-        assert(static_cast<int>(tracks::getAvailableSections().size()) == sectionCueFiles + 1);
+        assert(static_cast<int>(tracks::getAvailableSections().size()) == sectionCueFiles + 2);
 
         // Verify filterAvailableSections prefix ranking & multi-token filtering
+        assert(tracks::findCanonicalSectionName("pre song") == "Pre Song");
         assert(tracks::findCanonicalSectionName("pre-chorus 2") == "Pre Chorus 2");
         assert(tracks::findCanonicalSectionName("count") == "Count");
         auto chFiltered = tracks::filterAvailableSections("ch");
@@ -1026,9 +1107,10 @@ void testLibraryBackupAndImportRoundTrip() {
         assert(songs[0].arrangements[0].tracks.size() == 1);
 
         const std::string restoredPath = songs[0].arrangements[0].tracks[0].filePath;
-        assert(restoredPath.find("machineB") != std::string::npos);
-        assert(fs::exists(restoredPath));
-        std::ifstream ifs(restoredPath, std::ios::binary);
+        assert(restoredPath == "1_Test_Song/1_Main/tracks/Keys.wav");
+        const fs::path resolvedRestored = tracksB / restoredPath;
+        assert(fs::exists(resolvedRestored));
+        std::ifstream ifs(resolvedRestored, std::ios::binary);
         std::string restoredBytes((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
         assert(restoredBytes == stemBytes);
 
@@ -1121,15 +1203,15 @@ void testTempoMapAndMidiImport() {
     met.loadClickSamples(clickImpulse, clickImpulse);
 
     tracks::TempoPoint rit;
-    rit.bar = 2; // Start slowing on Audio Bar 2 (timeline bar 1 since leading Count = 1 bar)
+    rit.bar = 2; // Start slowing on Audio Bar 2 (timeline bar 2 since 1-bar Count prepends 1 bar for 2-bar count-in)
     rit.beat = 1.0;
     rit.bpm = 60.0;
     rit.rampBars = 2.0;
     met.setTempoMap(120, { rit });
     met.reset();
 
-    // Render 5 bars (timeline bars 0..5) and collect every click frame
-    const int64_t totalFrames = met.getFrameForBar(5.0) + 1024;
+    // Render 6 bars (timeline bars 0..6) and collect every click frame
+    const int64_t totalFrames = met.getFrameForBar(6.0) + 1024;
     std::vector<int64_t> clickFrames;
     juce::AudioBuffer<float> block(1, 512);
     int64_t rendered = 0;
@@ -1145,21 +1227,21 @@ void testTempoMapAndMidiImport() {
         rendered += n;
     }
 
-    assert(clickFrames.size() >= 20);
-    // Bar 0 (beats 0..3): constant 120 BPM = 22050 samples per beat
-    for (int i = 0; i < 4; ++i) {
+    assert(clickFrames.size() >= 24);
+    // Bars 0..1 (beats 0..7): constant 120 BPM = 22050 samples per beat (2-bar count-in)
+    for (int i = 0; i < 8; ++i) {
         int64_t dt = clickFrames[static_cast<size_t>(i + 1)] - clickFrames[static_cast<size_t>(i)];
         assert(std::abs(dt - 22050) <= 1);
     }
-    // Bars 1..2 (beats 4..11): ritardando -> intervals strictly increase each beat
+    // Bars 2..3 (beats 8..15): ritardando -> intervals strictly increase each beat
     int64_t prevDt = 22050;
-    for (int i = 4; i < 12; ++i) {
+    for (int i = 8; i < 16; ++i) {
         int64_t dt = clickFrames[static_cast<size_t>(i + 1)] - clickFrames[static_cast<size_t>(i)];
         assert(dt > prevDt);
         prevDt = dt;
     }
-    // Bars 3..4 (beats 12..15): settled at 60 BPM = 44100 samples per beat
-    for (int i = 12; i < 16; ++i) {
+    // Bars 4..5 (beats 16..19): settled at 60 BPM = 44100 samples per beat
+    for (int i = 16; i < 20; ++i) {
         int64_t dt = clickFrames[static_cast<size_t>(i + 1)] - clickFrames[static_cast<size_t>(i)];
         assert(std::abs(dt - 44100) <= 1);
     }
@@ -1556,10 +1638,19 @@ void testYouTubeStemServiceAndPitchExclusion() {
         require(ev.type == tracks::StemProtocolEvent::Type::Error && ev.text == "Download failed", "parse ERR");
     }
 
-    // 3. Pitch-shift routing contract for the three extracted stems
-    require(tracks::shouldExcludeFromPitchShift("Drums"), "Drums.wav excluded from pitch shifting");
-    require(!tracks::shouldExcludeFromPitchShift("Instruments"), "Instruments.wav included in pitch shifting");
-    require(!tracks::shouldExcludeFromPitchShift("Vocals"), "Vocals.wav included in pitch shifting");
+    // 3. Pitch-shift routing contract & expected stem lists for 4-stem and 6-stem modes
+    require(tracks::shouldExcludeFromPitchShift("Drums"), "Drums.flac excluded from pitch shifting");
+    require(!tracks::shouldExcludeFromPitchShift("Bass"), "Bass.flac included in pitch shifting");
+    require(!tracks::shouldExcludeFromPitchShift("Guitar"), "Guitar.flac included in pitch shifting");
+    require(!tracks::shouldExcludeFromPitchShift("Piano"), "Piano.flac included in pitch shifting");
+    require(!tracks::shouldExcludeFromPitchShift("Other"), "Other.flac included in pitch shifting");
+    require(!tracks::shouldExcludeFromPitchShift("Vocals"), "Vocals.flac included in pitch shifting");
+    const auto fourStems = tracks::YouTubeStemService::getExpectedStemFilenames(tracks::StemSplitMode::FourStems);
+    const auto sixStems = tracks::YouTubeStemService::getExpectedStemFilenames(tracks::StemSplitMode::SixStems);
+    require(fourStems.size() == 4 && fourStems[0] == "Drums.flac" && fourStems[3] == "Vocals.flac",
+            "4-stem mode expects 4 FLACs");
+    require(sixStems.size() == 6 && sixStems[2] == "Guitar.flac" && sixStems[5] == "Vocals.flac",
+            "6-stem mode expects 6 FLACs");
 
     // 4. Staging directory creation + cleanup
     namespace fs = std::filesystem;
@@ -1640,26 +1731,1195 @@ void testYouTubeStemServiceAndPitchExclusion() {
 
         auto insp = tracks::AudioAttachmentService::inspectAudioDirectory(gotResult.outputDir);
         require(!insp.error.has_value(), "inspectAudioDirectory succeeded on extracted stems");
-        require(insp.mismatches.empty(), "Drums.wav, Instruments.wav, and Vocals.wav have exact matching duration");
-        require(insp.tracks.size() == 3, "exactly 3 extracted stereo stems");
-        bool sawDrums = false, sawInst = false, sawVocals = false;
+        require(insp.mismatches.empty(), "All 4 extracted stems have exact matching duration");
+        require(insp.tracks.size() == 4, "exactly 4 extracted stereo stems (Drums, Bass, Other, Vocals)");
+        bool sawDrums = false, sawBass = false, sawOther = false, sawVocals = false;
         for (const auto& t : insp.tracks) {
             require(t.numChannels == 2, "each extracted stem is stereo");
             if (t.name == "Drums") {
                 sawDrums = true;
                 require(tracks::shouldExcludeFromPitchShift(t.name), "Drums excluded from pitch shift");
-            } else if (t.name == "Instruments") {
-                sawInst = true;
-                require(!tracks::shouldExcludeFromPitchShift(t.name), "Instruments pitch shifted");
+            } else if (t.name == "Bass") {
+                sawBass = true;
+                require(!tracks::shouldExcludeFromPitchShift(t.name), "Bass pitch shifted");
+            } else if (t.name == "Other") {
+                sawOther = true;
+                require(!tracks::shouldExcludeFromPitchShift(t.name), "Other pitch shifted");
             } else if (t.name == "Vocals") {
                 sawVocals = true;
                 require(!tracks::shouldExcludeFromPitchShift(t.name), "Vocals pitch shifted");
             }
         }
-        require(sawDrums && sawInst && sawVocals, "found Drums, Instruments, and Vocals tracks");
+        require(sawDrums && sawBass && sawOther && sawVocals, "found Drums, Bass, Other, and Vocals tracks");
 
         tracks::YouTubeStemService::cleanupStagingDirectory(runStage);
     }
+}
+
+void testExternalAudioStorageAndFlacCompression() {
+    std::cout << "[Test] External audio storage, relative paths, and lossless FLAC compression..." << std::endl;
+    namespace fs = std::filesystem;
+
+    auto require = [](bool cond, const char* msg) {
+        if (!cond) throw std::runtime_error(std::string("ExternalStorage/FLAC test failed: ") + msg);
+    };
+
+    const fs::path prevRoot = tracks::AudioAttachmentService::isUsingCustomAudioStorageRoot()
+                                  ? tracks::AudioAttachmentService::getAudioStorageRoot()
+                                  : fs::path();
+    const fs::path tmpBase = fs::temp_directory_path() / "tracks_ext_storage_flac_test";
+    std::error_code ec;
+    fs::remove_all(tmpBase, ec);
+    fs::create_directories(tmpBase, ec);
+
+    struct ScopedRestore {
+        fs::path prev;
+        fs::path tmp;
+        ~ScopedRestore() {
+            tracks::AudioAttachmentService::setAudioStorageRoot(prev);
+            std::error_code e;
+            fs::remove_all(tmp, e);
+        }
+    } guard{ prevRoot, tmpBase };
+
+    const fs::path storageA = tmpBase / "storage_a";
+    const fs::path storageB = tmpBase / "external_ssd_storage";
+    const fs::path srcDropDir = tmpBase / "incoming_wavs";
+    fs::create_directories(storageA, ec);
+    fs::create_directories(srcDropDir, ec);
+
+    // 1. Disconnected macOS /Volumes path detection
+    require(!tracks::AudioAttachmentService::isPathAvailable("/Volumes/TracksNonExistentDrive_98765/audio"),
+            "missing external volume reported unavailable");
+    require(tracks::AudioAttachmentService::isPathAvailable(storageA),
+            "existing local storage reported available");
+
+    // 2. Create a deterministic 16-bit stereo WAV file
+    const fs::path srcWav = srcDropDir / "Keys.wav";
+    constexpr int kSamples = 44100; // 1.0s
+    juce::AudioBuffer<float> origBuf(2, kSamples);
+    for (int i = 0; i < kSamples; ++i) {
+        float t = static_cast<float>(i) / 44100.0f;
+        origBuf.setSample(0, i, 0.45f * std::sin(2.0f * juce::MathConstants<float>::pi * 261.63f * t));
+        origBuf.setSample(1, i, 0.35f * std::sin(2.0f * juce::MathConstants<float>::pi * 329.63f * t));
+    }
+    {
+        juce::WavAudioFormat wavFmt;
+        juce::File f(srcWav.string());
+        std::unique_ptr<juce::FileOutputStream> fos(f.createOutputStream());
+        require(fos != nullptr && fos->openedOk(), "open test wav");
+        std::unique_ptr<juce::AudioFormatWriter> writer(wavFmt.createWriterFor(fos.get(), 44100.0, 2, 16, {}, 0));
+        require(writer != nullptr, "create wav writer");
+        fos.release();
+        writer->writeFromAudioSampleBuffer(origBuf, 0, kSamples);
+    }
+
+    // 3. Direct lossless WAV -> FLAC transcoding & StreamingAudioTrack playback verification
+    const fs::path directFlac = tmpBase / "direct_keys.flac";
+    std::string transErr;
+    require(tracks::AudioAttachmentService::transcodeWavToFlac(srcWav, directFlac, &transErr),
+            ("transcodeWavToFlac succeeded: " + transErr).c_str());
+    require(fs::exists(directFlac), "FLAC file created");
+    require(fs::file_size(directFlac) < fs::file_size(srcWav), "FLAC file is smaller than uncompressed WAV");
+
+    auto streamTrack = tracks::StreamingAudioTrack::createFromFile(directFlac.string(), 44100.0);
+    require(streamTrack != nullptr, "StreamingAudioTrack loads FLAC directly");
+    require(streamTrack->getTotalSamples() == kSamples, "FLAC preserves exact sample count");
+    require(streamTrack->getNumChannels() == 2, "FLAC preserves stereo channels");
+    float maxDiff = 0.0f;
+    int decodedSamples = 0;
+    streamTrack->forEachSlice(0, 1024, [&](const int16_t* srcL, const int16_t* srcR, int dstOff, int len) {
+        for (int i = 0; i < len; ++i) {
+            const float l = static_cast<float>(srcL[i]) / 32767.0f;
+            const float r = static_cast<float>(srcR[i]) / 32767.0f;
+            maxDiff = std::max(maxDiff, std::abs(l - origBuf.getSample(0, dstOff + i)));
+            maxDiff = std::max(maxDiff, std::abs(r - origBuf.getSample(1, dstOff + i)));
+        }
+        decodedSamples += len;
+    });
+    require(decodedSamples == 1024, "FLAC intro chunk decoded 1024 samples");
+    require(maxDiff < 1.5e-4f, "FLAC samples match original 16-bit PCM losslessly");
+
+    // 4. Custom audio storage root + auto-FLAC + portable relative path on copyTracksToArrangementDirectory
+    tracks::AudioAttachmentService::setAudioStorageRoot(storageA);
+    require(tracks::AudioAttachmentService::isUsingCustomAudioStorageRoot(), "custom storage active");
+
+    tracks::SongTrack attachTrk;
+    attachTrk.name = "Keys";
+    attachTrk.filePath = srcWav.string();
+    attachTrk.numChannels = 2;
+    auto copiedTracks = tracks::AudioAttachmentService::copyTracksToArrangementDirectory(
+        10, "Amazing Grace", 3, "Acoustic", { attachTrk });
+    require(copiedTracks.size() == 1, "copied 1 track");
+    require(copiedTracks[0].filePath == "10_Amazing_Grace/3_Acoustic/tracks/Keys.flac",
+            "attached WAV auto-converted to FLAC with relative path");
+    require(fs::exists(tracks::AudioAttachmentService::resolveTrackPath(copiedTracks[0].filePath)),
+            "resolved relative FLAC path exists in storageA");
+
+    // 5. Batch compressLibraryWavsToFlac on legacy WAV track in SQLite
+    tracks::DatabaseService db((tmpBase / "lib.sqlite3").string());
+    db.ensureSchema();
+
+    const fs::path legacyWavDir = storageA / "20_Legacy_Song" / "1_Main" / "tracks";
+    fs::create_directories(legacyWavDir, ec);
+    const fs::path legacyWav = legacyWavDir / "Drums.wav";
+    fs::copy_file(srcWav, legacyWav, fs::copy_options::overwrite_existing, ec);
+    require(fs::exists(legacyWav), "legacy WAV seeded");
+
+    tracks::Song song;
+    song.title = "Legacy Song";
+    song.tempo = 120;
+    song.key = "G";
+    song.timeSignature = "4/4";
+    tracks::SongArrangement arr;
+    arr.name = "Main";
+    arr.tempo = 120;
+    arr.key = "G";
+    arr.timeSignature = "4/4";
+    tracks::SongTrack legTrk;
+    legTrk.name = "Drums";
+    legTrk.filePath = fs::absolute(legacyWav).string(); // Legacy absolute WAV path
+    legTrk.numChannels = 2;
+    arr.tracks.push_back(legTrk);
+    song.arrangements.push_back(arr);
+    db.saveSong(song);
+
+    auto statsBefore = tracks::AudioAttachmentService::computeStorageStats();
+    require(statsBefore.available && statsBefore.wavFiles == 1 && statsBefore.flacFiles == 1,
+            "stats detect 1 WAV and 1 FLAC before compression");
+
+    auto compRes = tracks::AudioAttachmentService::compressLibraryWavsToFlac(db);
+    require(compRes.success && compRes.convertedFiles == 1 && compRes.failedFiles == 0,
+            ("compressLibraryWavsToFlac succeeded: " + compRes.message).c_str());
+    require(compRes.bytesAfter < compRes.bytesBefore, "batch compression reduced bytes");
+    require(!fs::exists(legacyWav), "source WAV removed after verified FLAC conversion");
+    const fs::path convertedFlac = legacyWavDir / "Drums.flac";
+    require(fs::exists(convertedFlac), "converted FLAC exists on disk");
+
+    auto songsAfterComp = db.listSongs();
+    require(songsAfterComp.size() == 1 && songsAfterComp[0].arrangements[0].tracks.size() == 1,
+            "song still intact after compression");
+    require(songsAfterComp[0].arrangements[0].tracks[0].filePath == "20_Legacy_Song/1_Main/tracks/Drums.flac",
+            "DB track path updated to relative FLAC path");
+
+    // 6. Migrate audio storage to storageB (MoveFiles)
+    auto migRes = tracks::AudioAttachmentService::migrateAudioStorage(
+        db, storageB, tracks::StorageMigrationMode::MoveFiles);
+    require(migRes.success && migRes.filesTransferred == 2,
+            ("migrateAudioStorage moved both FLAC files: " + migRes.message).c_str());
+    require(!fs::exists(convertedFlac), "old FLAC removed from storageA after move");
+    require(tracks::AudioAttachmentService::getAudioStorageRoot() == storageB.lexically_normal(),
+            "active audio storage root updated to storageB");
+    require(db.getAppSetting(tracks::AudioAttachmentService::kAudioStorageRootSettingKey) == storageB.lexically_normal().string(),
+            "storage.audio_root persisted in SQLite");
+
+    const std::string resolvedAfterMove =
+        tracks::AudioAttachmentService::resolveTrackPath(songsAfterComp[0].arrangements[0].tracks[0].filePath);
+    require(resolvedAfterMove.find("external_ssd_storage") != std::string::npos && fs::exists(resolvedAfterMove),
+            "relative DB track path resolves directly inside new external storage folder");
+
+    std::cout << "[Test] External audio storage, relative paths, and FLAC compression verified!" << std::endl;
+}
+
+void testTapTempoAndNowNextBanner() {
+    std::cout << "[Test] TapTempoTracker & Now & Next Stage Banner..." << std::endl;
+    auto require = [](bool cond, const char* msg) {
+        if (!cond) throw std::runtime_error(std::string("TapTempo/Banner test failed: ") + msg);
+    };
+
+    // 1. TapTempoTracker averaging, clamping, debounce, and idle reset
+    tracks::TapTempoTracker tap;
+    require(!tap.tapAtSeconds(10.0).has_value(), "first tap returns nullopt");
+    auto b1 = tap.tapAtSeconds(10.5); // 0.5s -> 120 BPM
+    require(b1.has_value() && *b1 == 120, "0.5s tap interval computes 120 BPM");
+    auto b2 = tap.tapAtSeconds(11.0); // 120 BPM
+    require(b2.has_value() && *b2 == 120, "steady 0.5s taps stay 120 BPM");
+
+    // Track-bearing +/-10 BPM clamp
+    auto clamped = tap.tapAtSeconds(11.3, 100, 110); // avg ~0.433s -> ~138 BPM, clamped to 110
+    require(clamped.has_value() && *clamped == 110, "clamps to maxBpm");
+
+    // Idle reset after > 2.5s
+    require(!tap.tapAtSeconds(15.0).has_value(), "idle >2.5s resets tap sequence");
+    auto bSlow = tap.tapAtSeconds(15.75); // 0.75s -> 80 BPM
+    require(bSlow.has_value() && *bSlow == 80, "0.75s interval after reset computes 80 BPM");
+
+    // 2. computeNowNextBanner across Count-In, Verse, Urgent last bar, Repeat, Jump, Ending, and Click-Only
+    std::vector<tracks::SongSection> secs = {
+        { std::nullopt, "Intro", 4, 0 },
+        { std::nullopt, "Verse 1", 8, 1 },
+        { std::nullopt, "Chorus 1", 4, 2 }
+    };
+    auto spans = tracks::buildSectionSpans(secs, false); // 2-bar prepended count-in -> Intro [2..6), Verse 1 [6..14), Chorus 1 [14..18)
+
+    // Pre-play ready state
+    auto idle = tracks::computeNowNextBanner(spans, true, false, false, 0, 16, -1, -1, false, false, true, false,
+                                             tracks::SongTransitionMode::StayInCurrentSong, true);
+    require(idle.nowLabel == "Intro" && idle.nextLabel == "NEXT: Verse 1" && idle.nextSectionBars == 8,
+            "pre-play ready banner with next section bars");
+
+    // Count-in bar 1 of 2 (bar 0 -> 2 bars to Intro, bar 1 -> 1 bar urgent)
+    auto c1 = tracks::computeNowNextBanner(spans, true, true, false, 1, 16, -1, -1, false, false, true, false,
+                                           tracks::SongTransitionMode::StayInCurrentSong, true);
+    require(c1.isCountIn && c1.nowLabel == "Count In" && c1.nextLabel == "NEXT: Intro" &&
+                c1.nextSectionBars == 4 && c1.nextCountdown == "in 1 bar" && c1.isUrgent,
+            "count-in last bar urgent cue");
+
+    // Mid-Verse 1 (bar 10 -> Bar 5 / 8, 4 bars remaining -> NEXT: Chorus 1)
+    auto mid = tracks::computeNowNextBanner(spans, true, true, false, 10, 16, -1, -1, false, false, true, false,
+                                            tracks::SongTransitionMode::StayInCurrentSong, true);
+    require(mid.nowLabel == "Verse 1" && mid.nowSubtext == "Bar 5 / 8" &&
+                mid.nextLabel == "NEXT: Chorus 1" && mid.nextSectionBars == 4 &&
+                mid.nextCountdown == "in 4 bars" && !mid.isUrgent,
+            "mid-section banner countdown");
+
+    // Repeat queued on Verse 1 (idx 1)
+    auto rep = tracks::computeNowNextBanner(spans, true, true, false, 13, 16, 1, -1, false, false, true, false,
+                                            tracks::SongTransitionMode::StayInCurrentSong, true);
+    require(rep.nextKind == tracks::NowNextBannerInfo::NextKind::Repeat &&
+                rep.nextLabel == "REPEAT: Verse 1" && rep.nextSectionBars == 8 &&
+                rep.nextCountdown == "in 1 bar" && rep.isUrgent,
+            "repeat banner state");
+
+    // Direct jump queued to Intro (idx 0) from Verse 1
+    auto jmp = tracks::computeNowNextBanner(spans, true, true, false, 12, 16, 0, -1, false, false, true, false,
+                                            tracks::SongTransitionMode::StayInCurrentSong, true);
+    require(jmp.nextKind == tracks::NowNextBannerInfo::NextKind::Jump &&
+                jmp.nextLabel == "JUMP -> Intro" && jmp.nextCountdown == "in 2 bars",
+            "queued jump banner state");
+
+    // Final section with Crossfade to next song
+    auto endXf = tracks::computeNowNextBanner(spans, true, true, false, 17, 16, -1, -1, false, false, true, false,
+                                              tracks::SongTransitionMode::Crossfade, true);
+    require(endXf.nowLabel == "Chorus 1" && endXf.nextKind == tracks::NowNextBannerInfo::NextKind::Ending &&
+                endXf.nextLabel == "CROSSFADE NEXT" && endXf.nextCountdown == "in 1 bar" && endXf.isUrgent,
+            "final section crossfade cue");
+
+    // Click-only with Back-to-Start queued
+    auto clk = tracks::computeNowNextBanner({}, false, true, false, 4, 0, -1, -1, false, false, false, true,
+                                            tracks::SongTransitionMode::StayInCurrentSong, false);
+    require(clk.nowLabel == "Click Loop" && clk.nextLabel == "RESTART COUNT" && clk.isUrgent,
+            "click-only restart cue");
+
+    std::cout << "[Test] TapTempoTracker & Now & Next Banner verified!" << std::endl;
+}
+
+void testAutoBpmDetector() {
+    std::cout << "[Test] Auto-BPM Detector (76, 120, 142 BPM & Drums stem preference)..." << std::endl;
+    namespace fs = std::filesystem;
+    auto require = [](bool cond, const char* msg) {
+        if (!cond) throw std::runtime_error(std::string("BpmDetector test failed: ") + msg);
+    };
+
+    const double sr = 44100.0;
+    auto makeDrumGroove = [&](double bpm, double seconds) {
+        const size_t total = static_cast<size_t>(std::llround(sr * seconds));
+        std::vector<float> buf(total, 0.0f);
+        const double secPerBeat = 60.0 / bpm;
+        const int totalBeats = static_cast<int>(std::floor(seconds / secPerBeat));
+        for (int b = 0; b < totalBeats; ++b) {
+            const size_t start = static_cast<size_t>(std::llround(static_cast<double>(b) * secPerBeat * sr));
+            const bool isKick = (b % 2 == 0);
+            const size_t hitLen = static_cast<size_t>(sr * 0.08);
+            for (size_t i = 0; i < hitLen && start + i < total; ++i) {
+                const double t = static_cast<double>(i) / sr;
+                const double env = std::exp(-t * (isKick ? 35.0 : 48.0));
+                const double freq = isKick ? (65.0 + 50.0 * std::exp(-t * 40.0)) : 240.0;
+                const double sig = isKick
+                                       ? std::sin(2.0 * 3.14159265358979323846 * freq * t)
+                                       : (0.6 * std::sin(2.0 * 3.14159265358979323846 * freq * t) +
+                                          0.4 * std::sin(2.0 * 3.14159265358979323846 * 1350.0 * t));
+                buf[start + i] += static_cast<float>(0.8 * env * sig);
+            }
+        }
+        return buf;
+    };
+
+    for (int targetBpm : { 76, 120, 142 }) {
+        auto samples = makeDrumGroove(static_cast<double>(targetBpm), 12.0);
+        auto res = tracks::BpmDetector::detectFromMonoSamples(samples.data(), samples.size(), sr);
+        require(res.bpm > 0 && std::abs(res.bpm - targetBpm) <= 1,
+                ("detected BPM " + std::to_string(res.bpm) + " matches target " + std::to_string(targetBpm)).c_str());
+        require(res.confidence > 0.25, "high confidence on clean drum groove");
+    }
+
+    // Verify file-based detection prefers Drums.wav over silent/pad stem
+    const fs::path tmpDir = fs::temp_directory_path() / "tracks_bpm_detect_test";
+    std::error_code ec;
+    fs::remove_all(tmpDir, ec);
+    fs::create_directories(tmpDir, ec);
+    const fs::path drumsWav = tmpDir / "Drums.wav";
+    const fs::path padWav = tmpDir / "Pad.wav";
+
+    auto writeMonoAsStereoWav = [&](const fs::path& p, const std::vector<float>& mono) {
+        juce::WavAudioFormat wf;
+        juce::File f(p.string());
+        std::unique_ptr<juce::FileOutputStream> fos(f.createOutputStream());
+        require(fos != nullptr && fos->openedOk(), "open bpm test wav");
+        std::unique_ptr<juce::AudioFormatWriter> w(wf.createWriterFor(fos.get(), sr, 2, 16, {}, 0));
+        require(w != nullptr, "create bpm test wav writer");
+        fos.release();
+        juce::AudioBuffer<float> ab(2, static_cast<int>(mono.size()));
+        for (int i = 0; i < static_cast<int>(mono.size()); ++i) {
+            ab.setSample(0, i, mono[static_cast<size_t>(i)]);
+            ab.setSample(1, i, mono[static_cast<size_t>(i)]);
+        }
+        w->writeFromAudioSampleBuffer(ab, 0, static_cast<int>(mono.size()));
+    };
+
+    writeMonoAsStereoWav(drumsWav, makeDrumGroove(128.0, 10.0));
+    writeMonoAsStereoWav(padWav, std::vector<float>(static_cast<size_t>(sr * 10.0), 0.05f));
+
+    auto fileRes = tracks::BpmDetector::detectFromAudioFiles({ padWav.string(), drumsWav.string() });
+    require(std::abs(fileRes.bpm - 128) <= 1, "file detector found ~128 BPM from Drums.wav");
+    require(fileRes.sourceStemName == "Drums", "file detector prioritized Drums stem");
+
+    fs::remove_all(tmpDir, ec);
+    std::cout << "[Test] Auto-BPM Detector verified!" << std::endl;
+}
+
+void testChordProParserStorageAndBackup() {
+    std::cout << "[Test] ChordPro Parser, Managed Storage & Backup..." << std::endl;
+    auto require = [](bool cond, const char* msg) {
+        if (!cond) throw std::runtime_error(std::string("ChordPro test failed: ") + msg);
+    };
+
+    const std::string sampleChart =
+        "# Sample original chart\n"
+        "{title: Morning Light}\n"
+        "{artist: Studio Band}\n"
+        "{key: B}\n"
+        "{tempo: 102}\n"
+        "{time: 4/4}\n"
+        "{capo: 2}\n"
+        "\n"
+        "{comment: Verse 1}\n"
+        "[B]Sunlight rises [E2]over the hills\n"
+        "[G#m7]Every shadow [F#]starts to fade\n"
+        "\n"
+        "{soc: Chorus}\n"
+        "[B/D#]Sing out [E2]loud together\n"
+        "[G#m7]Hold the [F#]rhythm [B]strong\n"
+        "{eoc}\n"
+        "\n"
+        "{comment_italic: Quietly on keys}\n"
+        "[B]   [E2]   [F#]   [N.C.]\n";
+
+    auto doc = tracks::ChordProParser::parse(sampleChart);
+    require(doc.title == "Morning Light", "parsed title");
+    require(doc.artist == "Studio Band", "parsed artist");
+    require(doc.key == "B", "parsed key");
+    require(doc.tempo == "102", "parsed tempo");
+    require(doc.timeSignature == "4/4", "parsed time sig");
+    require(doc.capo == "2", "parsed capo");
+
+    int headerCount = 0, chorusLines = 0, commentCount = 0;
+    for (const auto& line : doc.lines) {
+        if (line.kind == tracks::ChordProLineKind::SectionHeader) ++headerCount;
+        if (line.kind == tracks::ChordProLineKind::Comment) ++commentCount;
+        if (line.kind == tracks::ChordProLineKind::LyricWithChords &&
+            line.blockType == tracks::ChordProBlockType::Chorus) {
+            ++chorusLines;
+        }
+    }
+    require(headerCount == 2, "parsed Verse 1 and Chorus headers");
+    require(chorusLines == 2, "parsed 2 Chorus lyric lines");
+    require(commentCount == 1, "parsed italic performance comment");
+
+    // Transposition (B -> G is -4 semitones)
+    const int bToG = tracks::ChordProParser::semitonesBetweenKeys("B", "G");
+    require(bToG == -4, "B to G is -4 semitones");
+    require(tracks::ChordProParser::transposeChord("B", bToG, false) == "G", "B -> G");
+    require(tracks::ChordProParser::transposeChord("B/D#", bToG, false) == "G/B", "B/D# -> G/B");
+    require(tracks::ChordProParser::transposeChord("G#m7", bToG, false) == "Em7", "G#m7 -> Em7");
+    require(tracks::ChordProParser::transposeChord("F#", bToG, false) == "D", "F# -> D");
+    require(tracks::ChordProParser::transposeChord("N.C.", bToG, false) == "N.C.", "N.C. unchanged");
+    require(tracks::ChordProParser::transposeChord("C", -2, true) == "Bb", "flat spelling for Bb");
+
+    // Shorthand section headers (V1:, Ch:, PC:, Br:, Outro:, Note:) & smart section matching
+    const std::string shorthandChart =
+        "{t: Shorthand Test}\n"
+        "{key: Ab}\n"
+        "Note: skip verse 3 live\n"
+        "V1:\n"
+        "[Ab]First verse line\n"
+        "PC:\n"
+        "[Db]Pre chorus lift\n"
+        "Ch:\n"
+        "[Ab]Big chorus line\n"
+        "V2:\n"
+        "[Ab]Second verse line\n"
+        "Br:\n"
+        "[Fm]Bridge line\n"
+        "Outro:\n"
+        "[Ab]Soft outro\n";
+    auto shortDoc = tracks::ChordProParser::parse(shorthandChart);
+    auto sections = tracks::ChordProParser::extractSections(shortDoc);
+    require(sections.size() == 6, "extracted 6 shorthand sections");
+    require(sections[0].header == "Verse 1", "V1: parsed as Verse 1");
+    require(sections[1].header == "Pre-Chorus", "PC: parsed as Pre-Chorus");
+    require(sections[2].header == "Chorus", "Ch: parsed as Chorus");
+    require(sections[3].header == "Verse 2", "V2: parsed as Verse 2");
+    require(sections[4].header == "Bridge", "Br: parsed as Bridge");
+    require(sections[5].header == "Outro", "Outro: parsed as Outro");
+
+    require(tracks::ChordProParser::matchSectionIndex(sections, "Verse 1") == 0, "Verse 1 matches V1:");
+    require(tracks::ChordProParser::matchSectionIndex(sections, "Pre Chorus") == 1, "Pre Chorus matches PC:");
+    require(tracks::ChordProParser::matchSectionIndex(sections, "Chorus 2") == 2, "Chorus 2 matches Ch:");
+    require(tracks::ChordProParser::matchSectionIndex(sections, "Verse 2") == 3, "Verse 2 matches V2:");
+    require(tracks::ChordProParser::matchSectionIndex(sections, "Verse 3") == -1, "Missing Verse 3 does not match Verse 1");
+    require(tracks::ChordProParser::matchSectionIndex(sections, "Bridge 2") == 4, "Bridge 2 matches Br:");
+    require(tracks::ChordProParser::matchSectionIndex(sections, "Ending") == 5, "Ending matches Outro:");
+    require(tracks::ChordProParser::matchSectionIndex(sections, "Vamp Chorus") == 2, "Vamp Chorus matches Ch:");
+    require(tracks::ChordProParser::matchSectionIndex(sections, "Count") == -1, "Count returns unmatched");
+
+    // Empty / title-only repeated sections automatically inherit lyrics/chords from another section with the same name
+    const std::string repeatChart =
+        "{title: Living Hope}\n"
+        "{key: G}\n"
+        "{comment: Verse 1}\n"
+        "[G]First verse line\n"
+        "\n"
+        "{soc: Chorus}\n"
+        "[C]Hallelujah [G]praise\n"
+        "{eoc}\n"
+        "\n"
+        "{comment: Chorus}\n"
+        "\n"
+        "{comment: Verse 2}\n"
+        "\n"
+        "{comment: Verse 3}\n"
+        "[G]Third verse line\n"
+        "\n"
+        "{comment: Verse 3}\n"
+        "\n"
+        "{comment: Bridge}\n"
+        "\n"
+        "{comment: Bridge}\n"
+        "[Em]Bridge lyric line\n"
+        "\n"
+        "{chorus}\n"
+        "{ci: Softly}\n";
+    auto repDoc = tracks::ChordProParser::parse(repeatChart);
+    auto repSecs = tracks::ChordProParser::extractSections(repDoc);
+    require(repSecs.size() == 9, "extracted 9 sections including title-only repeats");
+    require(tracks::ChordProParser::sectionHasContent(repSecs[2]), "empty second Chorus inherited lyrics/chords");
+    require(repSecs[2].lines.size() == 1 && repSecs[2].lines[0].segments[0].chord == "C",
+            "empty second Chorus copied exact chords/lyrics from first Chorus");
+    require(!tracks::ChordProParser::sectionHasContent(repSecs[3]),
+            "empty Verse 2 does NOT copy Verse 1");
+    require(tracks::ChordProParser::sectionHasContent(repSecs[5]) &&
+                repSecs[5].lines[0].segments[0].lyric == "Third verse line",
+            "empty second Verse 3 copied exact lyrics from first Verse 3");
+    require(tracks::ChordProParser::sectionHasContent(repSecs[6]) &&
+                repSecs[6].lines[0].segments[0].chord == "Em",
+            "forward-reference empty Bridge inherited from later populated Bridge");
+    require(tracks::ChordProParser::sectionHasContent(repSecs[8]) &&
+                repSecs[8].lines.size() == 2 &&
+                repSecs[8].lines[0].kind == tracks::ChordProLineKind::Comment &&
+                repSecs[8].lines[1].segments[0].chord == "C",
+            "{chorus} kept its italic note and appended Chorus lyrics/chords");
+
+    // Track section suggestions from ChordPro: {flow: ...} priority + ordered section headers fallback
+    {
+        const std::string flowChart =
+            "{t: I Stand Amazed}\n"
+            "{flow: V1 Ch V2 Ch Pre Chorus Bridge Outro}\n"
+            "V1:\n[Ab]I stand amazed\n"
+            "Ch:\n[Ab]How marvelous\n";
+        auto flowDoc = tracks::ChordProParser::parse(flowChart);
+        auto suggested = tracks::ChordProParser::suggestTrackSections(flowDoc);
+        require(suggested.size() == 7, "suggested 7 sections from {flow: ...}");
+        require(suggested[0].name == "Verse 1" && suggested[0].lengthBars == 8, "flow V1 -> Verse 1 (8 bars)");
+        require(suggested[1].name == "Chorus" && suggested[1].lengthBars == 8, "flow Ch -> Chorus (8 bars)");
+        require(suggested[2].name == "Verse 2", "flow V2 -> Verse 2");
+        require(suggested[3].name == "Chorus", "flow Ch -> Chorus repeat");
+        require(suggested[4].name == "Pre Chorus" && suggested[4].lengthBars == 4, "flow Pre Chorus -> Pre Chorus (4 bars)");
+        require(suggested[5].name == "Bridge" && suggested[5].lengthBars == 8, "flow Bridge -> Bridge (8 bars)");
+        require(suggested[6].name == "Outro" && suggested[6].lengthBars == 4, "flow Outro -> Outro (4 bars)");
+
+        // Fallback to ordered headers when no {flow:} directive exists (skips non-section comments)
+        const std::string bodyChart =
+            "{title: Living Hope}\n"
+            "{comment: Play softly}\n"
+            "{comment: Intro}\n"
+            "{comment: Verse 1}\n[G]Line\n"
+            "{soc: Chorus (Big)}\n[C]Hallelujah\n{eoc}\n"
+            "{chorus}\n"
+            "{comment: Tag 1}\n[G]Tag\n";
+        auto bodyDoc = tracks::ChordProParser::parse(bodyChart);
+        auto bodySuggested = tracks::ChordProParser::suggestTrackSections(bodyDoc);
+        require(bodySuggested.size() == 5, "suggested 5 canonical sections from chart headers (skipping non-section comment)");
+        require(bodySuggested[0].name == "Intro" && bodySuggested[1].name == "Verse 1" &&
+                    bodySuggested[2].name == "Chorus" && bodySuggested[3].name == "Chorus" &&
+                    bodySuggested[4].name == "Tag 1",
+                "suggested canonical section order matches chart headers");
+    }
+
+    // Managed storage tests inside isolated temp root
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path tmpRoot = fs::temp_directory_path() / "tracks_chordpro_service_test";
+    fs::remove_all(tmpRoot, ec);
+    const fs::path srcDir = tmpRoot / "src";
+    const fs::path storageRoot = tmpRoot / "chord_sheets";
+    fs::create_directories(srcDir, ec);
+    tracks::ChordProService::setChordSheetsRootOverride(storageRoot);
+
+    auto cleanup = [&]() {
+        tracks::ChordProService::setChordSheetsRootOverride({});
+        fs::remove_all(tmpRoot, ec);
+    };
+
+    try {
+        const fs::path choFile = srcDir / "Morning Light.cho";
+        {
+            std::ofstream out(choFile, std::ios::binary);
+            out << sampleChart;
+        }
+        const fs::path txtFile = srcDir / "Morning_Light_v2.txt";
+        {
+            std::ofstream out(txtFile, std::ios::binary);
+            out << "{title: Morning Light v2}\n[G]Updated chart\n";
+        }
+        const fs::path badExtFile = srcDir / "bad.pdf";
+        {
+            std::ofstream out(badExtFile, std::ios::binary);
+            out << "%PDF-1.4";
+        }
+        const fs::path binaryTxtFile = srcDir / "binary.txt";
+        {
+            std::ofstream out(binaryTxtFile, std::ios::binary);
+            out.write("abc\0def", 7);
+        }
+
+        std::string err;
+        require(!tracks::ChordProService::importChordSheetForSong(7, "Morning Light", badExtFile, &err).has_value(),
+                "reject unsupported extension");
+        require(!tracks::ChordProService::importChordSheetForSong(7, "Morning Light", binaryTxtFile, &err).has_value(),
+                "reject binary file with .txt extension");
+
+        auto rel1 = tracks::ChordProService::importChordSheetForSong(7, "Morning Light", choFile, &err);
+        require(rel1.has_value(), "import .cho succeeded");
+        require(rel1->find("7_Morning_Light/") == 0, "stored under <songId>_<sanitizedTitle>/");
+        const std::string resolved1 = tracks::ChordProService::resolveChordSheetPath(*rel1);
+        require(fs::exists(resolved1, ec), "resolved chord sheet exists on disk");
+        auto text1 = tracks::ChordProService::readChordSheetText(*rel1);
+        require(text1.has_value() && text1->find("{title: Morning Light}") != std::string::npos,
+                "readChordSheetText returns stored chart");
+
+        // Replacing with .txt removes previous .cho file cleanly
+        auto rel2 = tracks::ChordProService::importChordSheetForSong(7, "Morning Light", txtFile, &err);
+        require(rel2.has_value(), "replace with .txt succeeded");
+        require(!fs::exists(resolved1, ec), "old .cho file removed on replace");
+        require(fs::exists(tracks::ChordProService::resolveChordSheetPath(*rel2), ec), "new .txt file exists");
+
+        // Manual edit preserves existing .txt filename and updates content atomically
+        require(!tracks::ChordProService::saveChordSheetTextForSong(7, "Morning Light", "   \n\t ", *rel2, &err).has_value(),
+                "reject empty manual chord sheet text");
+        const std::string editedTxt = "{title: Morning Light Edited}\n{key: G}\n[G]Edited live chart\n";
+        auto relEdited = tracks::ChordProService::saveChordSheetTextForSong(7, "Morning Light", editedTxt, *rel2, &err);
+        require(relEdited.has_value(), "saveChordSheetTextForSong succeeded on existing chart");
+        require(*relEdited == *rel2, "editing preserves existing uploaded filename");
+        auto editedRead = tracks::ChordProService::readChordSheetText(*relEdited);
+        require(editedRead.has_value() && editedRead->find("Edited live chart") != std::string::npos,
+                "edited text persisted on disk");
+
+        // Creating a brand-new manual chart generates <songTitle>.cho and builds template
+        const std::string tmpl = tracks::ChordProService::buildChordProTemplate("New Anthem", "House Band", "E", 118, "4/4");
+        require(tmpl.find("{title: New Anthem}") != std::string::npos && tmpl.find("{key: E}") != std::string::npos,
+                "buildChordProTemplate populates song metadata");
+        auto relManual = tracks::ChordProService::saveChordSheetTextForSong(8, "New Anthem", tmpl, "", &err);
+        require(relManual.has_value() && relManual->find("8_New_Anthem/New_Anthem.cho") == 0,
+                "new manual chart saved as <songId>_<title>/<title>.cho");
+        tracks::ChordProService::removeSongChordSheet(8);
+
+        // Backup & restore includes chord_sheets/
+        const fs::path dbPath = tmpRoot / "test_lib.sqlite3";
+        const fs::path tracksRoot = tmpRoot / "uploaded_tracks";
+        const fs::path zipPath = tmpRoot / "backup.zip";
+        fs::create_directories(tracksRoot, ec);
+        tracks::DatabaseService db(dbPath.string());
+        tracks::Song song;
+        song.title = "Morning Light";
+        song.chordSheetPath = *relEdited;
+        song = db.saveSong(song);
+
+        auto exp = tracks::LibraryBackupService::exportBackup(db, zipPath.string(), tracksRoot);
+        require(exp.success, "backup export with chord sheets succeeded");
+
+        // Wipe chord_sheets/ and restore from zip
+        tracks::ChordProService::removeSongChordSheet(7);
+        require(!fs::exists(tracks::ChordProService::resolveChordSheetPath(*relEdited), ec),
+                "chord sheet deleted before restore");
+
+        auto imp = tracks::LibraryBackupService::importBackup(db, zipPath.string(), tracksRoot);
+        require(imp.success, "backup import restored chord sheets");
+        auto restoredText = tracks::ChordProService::readChordSheetText(*relEdited);
+        require(restoredText.has_value() && restoredText->find("Edited live chart") != std::string::npos,
+                "restored chord sheet content intact");
+
+        tracks::ChordProService::removeSongChordSheet(7);
+        require(!fs::exists(tracks::ChordProService::resolveChordSheetPath(*relEdited), ec),
+                "removeSongChordSheet deletes folder");
+    } catch (...) {
+        cleanup();
+        throw;
+    }
+
+    cleanup();
+    std::cout << "[Test] ChordPro Parser, Managed Storage & Backup verified!" << std::endl;
+}
+
+void testStageDisplayServerPresetsAndState() {
+    std::cout << "[Test] Stage Display Server Presets, JSON State & Loopback HTTP..." << std::endl;
+    auto require = [](bool cond, const char* msg) {
+        if (!cond) throw std::runtime_error(std::string("StageDisplay test failed: ") + msg);
+    };
+
+    // 1. Default presets & slug sanitization
+    auto defaults = tracks::getDefaultStageViewPresets();
+    require(defaults.size() == 4, "4 default stage display presets exist");
+    require(tracks::StageViewPreset::sanitizeSlug("Back Wall TV #1!") == "back-wall-tv-1",
+            "slug sanitizer strips symbols cleanly");
+
+    // 2. Custom preset JSON round-trip
+    tracks::StageViewPreset custom;
+    custom.id = "back-wall-tv";
+    custom.name = "Back Wall TV";
+    custom.showSongHeader = true;
+    custom.showNowNextBanner = true;
+    custom.showBeatPulse = false;
+    custom.showWaveformTimeline = false;
+    custom.showLyricsChords = true;
+    custom.chordMode = "lyrics";
+    custom.showSetlistSidebar = false;
+    custom.theme = "black";
+    custom.fontSize = "xl";
+    custom.lockViewerControls = true;
+    defaults.push_back(custom);
+
+    const std::string json = tracks::serializeStageViewPresetsToJson(defaults);
+    auto parsed = tracks::StageDisplayServer::parsePresetsFromJson(json);
+    require(parsed.size() == 5, "parsed 5 presets after JSON round-trip");
+    require(parsed[4].id == "back-wall-tv" && parsed[4].chordMode == "lyrics" &&
+                parsed[4].theme == "black" && parsed[4].fontSize == "xl" &&
+                parsed[4].lockViewerControls,
+            "custom preset fields preserved across JSON round-trip");
+
+    // 3. StageDisplayServer song snapshot + ChordPro timeline matching + playback tick JSON
+    tracks::StageDisplayServer server;
+    server.setHtmlDocument("<!doctype html><html><body>Stage OK</body></html>");
+    server.setHelpHtmlDocument("<!doctype html><html><body>Help Guide OK</body></html>");
+    server.setPresets(parsed);
+
+    tracks::StageSongSnapshot snap;
+    snap.title = "Morning Light";
+    snap.artist = "Studio Band";
+    snap.key = "G";
+    snap.tempo = 104;
+    snap.timeSignature = "4/4";
+    snap.setlistName = "Sunday Morning";
+    snap.activeSetlistIndex = 0;
+    snap.setlist = { { "Morning Light", "Studio Band", 104, "G", "4/4" } };
+    snap.hasStructuredTimeline = true;
+    snap.totalTimelineBars = 18.0;
+    snap.sectionSpans = {
+        { "Intro", "intro", false, 2, 6 },
+        { "Verse 1", "verse 1", false, 6, 14 },
+        { "Chorus 1", "chorus 1", false, 14, 18 }
+    };
+    snap.rawChordProText =
+        "{title: Morning Light}\n{key: G}\n"
+        "V1:\n[G]Sunlight rises [C2]over hills\n"
+        "Ch:\n[G]Sing out [D]loud\n";
+    snap.waveformPeaks.assign(600, 0.5f);
+    server.publishSongSnapshot(snap);
+
+    tracks::StagePlaybackTick tick;
+    tick.playing = true;
+    tick.totalBarsElapsed = 10.5;
+    tick.currentBar = 10;
+    tick.currentBeat = 2;
+    tick.beatsPerBar = 4;
+    tick.tempo = 104;
+    tick.key = "G";
+    tick.banner.nowLabel = "Verse 1";
+    tick.banner.nextLabel = "Chorus 1";
+    tick.banner.nextSectionBars = 4;
+    server.publishPlaybackTick(tick);
+
+    const std::string fullJson = server.buildFullStateJson();
+    juce::var root = juce::JSON::parse(juce::String::fromUTF8(fullJson.c_str()));
+    require(root.isObject(), "full stage state is valid JSON");
+    auto* songObj = root.getProperty("song", {}).getDynamicObject();
+    auto* tickObj = root.getProperty("tick", {}).getDynamicObject();
+    require(songObj != nullptr && tickObj != nullptr, "song and tick objects present");
+    require(songObj->getProperty("title").toString() == "Morning Light", "song title serialized");
+    auto* wfArr = songObj->getProperty("waveformPeaks").getArray();
+    require(wfArr != nullptr && wfArr->size() == 300, "waveform peaks downsampled to <= 300 points");
+    auto* blocksArr = songObj->getProperty("chordBlocks").getArray();
+    require(blocksArr != nullptr && blocksArr->size() == 3, "3 timeline chord blocks serialized");
+    require(!static_cast<bool>((*blocksArr)[0].getProperty("matched", true)), "Intro unmatched compact block");
+    require(static_cast<bool>((*blocksArr)[1].getProperty("matched", false)), "Verse 1 matched V1:");
+    require(static_cast<bool>((*blocksArr)[2].getProperty("matched", false)), "Chorus 1 matched Ch:");
+    require(static_cast<bool>(tickObj->getProperty("playing")), "tick playing flag serialized");
+    require(std::abs(static_cast<double>(tickObj->getProperty("totalBarsElapsed")) - 10.5) < 0.01,
+            "tick totalBarsElapsed serialized accurately");
+
+    // 4. Optional loopback HTTP smoke test (passes cleanly if sandbox permits localhost bind)
+    std::string startErr;
+    if (server.start(18095, &startErr)) {
+        require(server.isRunning() && server.getPort() == 18095, "server running on port 18095");
+        const std::string viewsUrl = server.getViewsLandingUrl();
+        require(viewsUrl.find(":18095/views") != std::string::npos, "getViewsLandingUrl ends with :18095/views");
+        const std::string helpUrl = server.getHelpUrl();
+        require(helpUrl.find(":18095/help") != std::string::npos, "getHelpUrl ends with :18095/help");
+
+        auto httpGet = [](const std::string& path) -> std::string {
+            juce::StreamingSocket client;
+            if (!client.connect("127.0.0.1", 18095, 1000)) return {};
+            const std::string req = "GET " + path + " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+            client.write(req.data(), static_cast<int>(req.size()));
+            std::string resp;
+            char buf[2048];
+            while (client.waitUntilReady(true, 1000) > 0) {
+                int n = client.read(buf, sizeof(buf), false);
+                if (n <= 0) break;
+                resp.append(buf, static_cast<size_t>(n));
+            }
+            client.close();
+            return resp;
+        };
+
+        const std::string stateResp = httpGet("/api/state");
+        if (!stateResp.empty()) {
+            require(stateResp.find("HTTP/1.1 200 OK") == 0 &&
+                        stateResp.find("\"Morning Light\"") != std::string::npos,
+                    "GET /api/state returned live JSON over HTTP");
+        }
+        const std::string viewsResp = httpGet("/views");
+        if (!viewsResp.empty()) {
+            require(viewsResp.find("HTTP/1.1 200 OK") == 0 &&
+                        viewsResp.find("Stage OK") != std::string::npos,
+                    "GET /views returned Stage Display HTML over HTTP");
+        }
+        const std::string helpResp = httpGet("/help");
+        if (!helpResp.empty()) {
+            require(helpResp.find("HTTP/1.1 200 OK") == 0 &&
+                        helpResp.find("Help Guide OK") != std::string::npos,
+                    "GET /help returned User Guide HTML over HTTP");
+        }
+        server.stop();
+        require(!server.isRunning(), "server stopped cleanly");
+    }
+
+    // 5. Offline ISO/IEC 18004 QR code generator verification (Versions 1-5)
+    auto verifyQr = [&](const std::string& payload, int expectedVersion, int expectedSize) {
+        const auto qr = tracks::QrCodeGenerator::encodeText(payload);
+        require(!qr.empty(), "QR matrix non-empty");
+        require(qr.version == expectedVersion && qr.size == expectedSize, "QR version & dimension match");
+
+        // Verify all 3 finder patterns (7x7)
+        const std::array<std::pair<int, int>, 3> finderOrigins = {{
+            { 0, 0 }, { qr.size - 7, 0 }, { 0, qr.size - 7 }
+        }};
+        for (const auto& [fx, fy] : finderOrigins) {
+            for (int dy = 0; dy < 7; ++dy) {
+                for (int dx = 0; dx < 7; ++dx) {
+                    const int dist = std::max(std::abs(dx - 3), std::abs(dy - 3));
+                    const bool expectDark = (dist != 2);
+                    require(qr.getModule(fx + dx, fy + dy) == expectDark, "finder pattern module valid");
+                }
+            }
+        }
+
+        // Verify timing patterns (row 6 and col 6 between finders)
+        for (int i = 8; i < qr.size - 8; ++i) {
+            require(qr.getModule(i, 6) == ((i % 2) == 0), "horizontal timing pattern valid");
+            require(qr.getModule(6, i) == ((i % 2) == 0), "vertical timing pattern valid");
+        }
+
+        // Verify always-dark module
+        require(qr.getModule(8, qr.size - 8), "always-dark module set");
+
+        // Verify alignment pattern for version >= 2
+        if (qr.version >= 2) {
+            const int ac = qr.size - 7;
+            for (int dy = -2; dy <= 2; ++dy) {
+                for (int dx = -2; dx <= 2; ++dx) {
+                    const int dist = std::max(std::abs(dx), std::abs(dy));
+                    require(qr.getModule(ac + dx, ac + dy) == (dist != 1), "alignment pattern valid");
+                }
+            }
+        }
+
+        // Verify both copies of the 15-bit format info match identically and decode to EC Level L (0b01)
+        uint32_t fmtA = 0;
+        for (int i = 0; i <= 5; ++i) fmtA |= (static_cast<uint32_t>(qr.getModule(8, i)) << i);
+        fmtA |= (static_cast<uint32_t>(qr.getModule(8, 7)) << 6);
+        fmtA |= (static_cast<uint32_t>(qr.getModule(8, 8)) << 7);
+        fmtA |= (static_cast<uint32_t>(qr.getModule(7, 8)) << 8);
+        for (int i = 9; i < 15; ++i) fmtA |= (static_cast<uint32_t>(qr.getModule(14 - i, 8)) << i);
+
+        uint32_t fmtB = 0;
+        for (int i = 0; i < 8; ++i) fmtB |= (static_cast<uint32_t>(qr.getModule(qr.size - 1 - i, 8)) << i);
+        for (int i = 8; i < 15; ++i) fmtB |= (static_cast<uint32_t>(qr.getModule(8, qr.size - 15 + i)) << i);
+
+        require(fmtA == fmtB, "both QR format bit copies match");
+        const uint32_t unmaskedFmt = fmtA ^ 0x5412u;
+        const uint32_t ecIndicator = (unmaskedFmt >> 13) & 0x3u;
+        require(ecIndicator == 0b01u, "QR format encodes EC Level L");
+    };
+
+    verifyQr("http://1.2.3.4/v", 1, 21);
+    verifyQr("http://192.168.1.42:8090/views", 2, 25);
+    verifyQr("http://192.168.100.255:8090/views", 3, 29);
+    verifyQr(std::string(100, 'a'), 5, 37);
+    require(tracks::QrCodeGenerator::encodeText(std::string(120, 'x')).empty(),
+            "oversized payload rejected cleanly");
+
+    std::cout << "[Test] Stage Display Server & QR Code verified!" << std::endl;
+}
+
+void testPreSongSectionLoopAndAudioGate() {
+    std::cout << "[Test] Pre Song Section (Default Loop, Manual Count, Audio Gate & Cut-Off)..." << std::endl;
+    auto require = [](bool cond, const char* msg) {
+        if (!cond) {
+            throw std::runtime_error(std::string("PreSong test failed: ") + msg);
+        }
+    };
+
+    namespace fs = std::filesystem;
+
+    // 1. Model & SectionSpan checks
+    std::vector<tracks::SongSection> secs = {
+        { std::nullopt, "Pre Song", 2, 0 },
+        { std::nullopt, "Count", 1, 1 },
+        { std::nullopt, "Intro", 4, 2 }
+    };
+    require(secs[0].isPreSongSection(), "Pre Song recognized");
+    require(!secs[1].isPreSongSection() && secs[1].isCountSection(), "Count recognized");
+    require(tracks::computeLeadingPreSongBars(secs) == 2, "leading Pre Song bars == 2");
+    require(tracks::computePostPreSongCountBars(secs) == 1, "post Pre Song Count bars == 1");
+
+    // Track section duplicate & drag-and-drop reorder helpers
+    {
+        std::vector<tracks::SongSection> editSecs = {
+            { std::nullopt, "Intro", 4, 0 },
+            { std::nullopt, "Verse 1", 8, 1 },
+            { std::nullopt, "Chorus 1", 8, 2 },
+            { std::nullopt, "Ending", 4, 3 }
+        };
+        const int dupIdx = tracks::duplicateSectionAt(editSecs, 2);
+        require(dupIdx == 3 && editSecs.size() == 5, "duplicateSectionAt inserts directly below");
+        require(editSecs[3].name == "Chorus 1" && editSecs[3].lengthBars == 8, "duplicate copies name & bar length");
+        require(editSecs[4].name == "Ending" && editSecs[4].orderIndex == 4, "following rows reindexed cleanly");
+
+        // Drag row 0 ("Intro") down to slot 3 (between Chorus 1 copies) -> dest index 2
+        const int movedDown = tracks::reorderSectionToInsertionSlot(editSecs, 0, 3);
+        require(movedDown == 2 && editSecs[2].name == "Intro" && editSecs[0].name == "Verse 1",
+                "drag down reorders cleanly");
+        // Drag row 4 ("Ending") up to slot 0 (top) -> dest index 0
+        const int movedUp = tracks::reorderSectionToInsertionSlot(editSecs, 4, 0);
+        require(movedUp == 0 && editSecs[0].name == "Ending" && editSecs[1].name == "Verse 1",
+                "drag up reorders cleanly");
+        for (size_t i = 0; i < editSecs.size(); ++i) {
+            require(editSecs[i].orderIndex == static_cast<int>(i), "orderIndex contiguous after drag");
+        }
+    }
+
+    // Pre Song must never normalize to "pre chorus" or match any ChordPro section (even when Pre-Chorus exists)
+    require(tracks::ChordProParser::normalizeSectionKey("Pre Song") == "pre song",
+            "Pre Song normalizes to 'pre song', not 'pre chorus'");
+    {
+        const auto cpDoc = tracks::ChordProParser::parse(
+            "Pre-Chorus:\n[G]Lift it up\nVerse 1:\n[C]Hello world\n");
+        const auto cpSecs = tracks::ChordProParser::extractSections(cpDoc);
+        require(tracks::ChordProParser::matchSectionIndex(cpSecs, "Pre Song") == -1,
+                "Pre Song never matches Pre-Chorus or any lyrics");
+    }
+
+    // Chords-over-lyrics detection & conversion to ChordPro
+    {
+        using P = tracks::ChordProParser;
+        require(P::isValidChordToken("G") && P::isValidChordToken("Ab/Eb") &&
+                    P::isValidChordToken("F#m7b5") && P::isValidChordToken("Csus4") &&
+                    P::isValidChordToken("Dadd9") && P::isValidChordToken("G(add9)") &&
+                    P::isValidChordToken("C6/9") && P::isValidChordToken("N.C."),
+                "valid chord tokens accepted");
+        require(!P::isValidChordToken("And") && !P::isValidChordToken("Do") &&
+                    !P::isValidChordToken("Amaze") && !P::isValidChordToken("a") &&
+                    !P::isValidChordToken("am") && !P::isValidChordToken("Verse"),
+                "ordinary English words rejected as chords");
+
+        // 1. Existing ChordPro file must NOT be re-converted
+        const std::string alreadyCp =
+            "{t: I Stand Amazed}\n{st: Charles H. Gabriel}\n{key: Ab}\n\n"
+            "V1:\nI [Ab]stand amazed in the presence\nOf [Eb]Jesus the Naza[Ab]rene,\n";
+        auto unchanged = P::convertToChordProIfNeeded(alreadyCp);
+        require(!unchanged.wasConverted && unchanged.chordProText == alreadyCp,
+                "already-ChordPro file left untouched");
+
+        // 2. Chords-over-lyrics plain text (with [Verse 1]/[Chorus] bracketed headers) MUST be detected & converted
+        const std::string chordsOverLyrics =
+            "Amazing Grace\n"
+            "John Newton\n"
+            "Key: G | Tempo: 72 | Time: 3/4\n"
+            "Capo 2\n\n"
+            "[Intro]\n"
+            "| G  D/F# | Em7  C2 |\n\n"
+            "[Verse 1]\n"
+            "  Ab\n"
+            "I stand amazed in the presence\n"
+            "   Eb            Ab\n"
+            "Of Jesus the Nazarene,\n\n"
+            "[Chorus]\n"
+            "G            C\n"
+            "My chains are gone   D\n";
+
+        require(!P::isChordProFormat(chordsOverLyrics),
+                "chords-over-lyrics with [Verse 1] headers is NOT misclassified as ChordPro");
+        auto conv = P::convertToChordProIfNeeded(chordsOverLyrics);
+        require(conv.wasConverted, "chords-over-lyrics file converted to ChordPro");
+        require(P::isChordProFormat(conv.chordProText), "converted output is valid ChordPro");
+
+        const auto parsed = P::parse(conv.chordProText);
+        require(parsed.title == "Amazing Grace", "converted title parsed");
+        require(parsed.artist == "John Newton", "converted artist parsed");
+        require(parsed.key == "G", "converted key parsed");
+        require(parsed.tempo == "72", "converted tempo parsed");
+        require(parsed.timeSignature == "3/4", "converted time signature parsed");
+        require(parsed.capo == "2", "converted capo parsed");
+        require(conv.chordProText.find("I [Ab]stand amazed in the presence") != std::string::npos,
+                "Ab chord merged at exact column 2");
+        require(conv.chordProText.find("Of [Eb]Jesus the Naza[Ab]rene,") != std::string::npos,
+                "Eb and Ab chords merged at exact columns");
+        require(conv.chordProText.find("| [G] [D/F#] | [Em7] [C2] |") != std::string::npos,
+                "standalone instrumental chord progression converted cleanly");
+
+        // 3. Lossless inline chord line parsing/serialization & key-aware common chord palette
+        const std::string utf8Line = "[G]Don\xE2\x80\x99t [D/F#]stop be[Em7]lieving [C2]";
+        const auto parsedInline = P::parseInlineChordLine(utf8Line);
+        require(parsedInline.plainLyrics == "Don\xE2\x80\x99t stop believing ",
+                "parseInlineChordLine extracts clean UTF-8 lyric text");
+        require(parsedInline.anchors.size() == 4 &&
+                    parsedInline.anchors[0].chord == "G" && parsedInline.anchors[0].bytePos == 0 &&
+                    parsedInline.anchors[1].chord == "D/F#" &&
+                    parsedInline.anchors[2].chord == "Em7" &&
+                    parsedInline.anchors[3].chord == "C2" &&
+                    parsedInline.anchors[3].bytePos == parsedInline.plainLyrics.size(),
+                "parseInlineChordLine captures exact chord byte positions");
+        require(P::serializeInlineChordLine(parsedInline.plainLyrics, parsedInline.anchors) == utf8Line,
+                "serializeInlineChordLine round-trips losslessly with UTF-8");
+
+        const std::string chordOnlyLine = "[G]   [D/F#]   [Em7]   [C2]";
+        const auto parsedChordOnly = P::parseInlineChordLine(chordOnlyLine);
+        require(P::serializeInlineChordLine(parsedChordOnly.plainLyrics, parsedChordOnly.anchors) == chordOnlyLine,
+                "chord-only line round-trips losslessly");
+
+        const auto gPalette = P::getCommonChordsForKey("G");
+        auto containsChord = [](const std::vector<std::string>& list, const std::string& c) {
+            return std::find(list.begin(), list.end(), c) != list.end();
+        };
+        require(containsChord(gPalette, "G") && containsChord(gPalette, "Am") &&
+                    containsChord(gPalette, "Bm") && containsChord(gPalette, "C") &&
+                    containsChord(gPalette, "D") && containsChord(gPalette, "Em") &&
+                    containsChord(gPalette, "G/B") && containsChord(gPalette, "D/F#") &&
+                    containsChord(gPalette, "C2") && containsChord(gPalette, "Em7"),
+                "key of G palette contains diatonic triads and common slash/colour chords");
+
+        const auto ebPalette = P::getCommonChordsForKey("Eb");
+        require(containsChord(ebPalette, "Eb") && containsChord(ebPalette, "Fm") &&
+                    containsChord(ebPalette, "Ab") && containsChord(ebPalette, "Bb") &&
+                    containsChord(ebPalette, "Cm") && containsChord(ebPalette, "Eb/G") &&
+                    containsChord(ebPalette, "Bb/D"),
+                "key of Eb palette uses flat spellings");
+
+        const auto emPalette = P::getCommonChordsForKey("Em");
+        require(!emPalette.empty() && emPalette.front() == "Em" &&
+                    containsChord(emPalette, "G") && containsChord(emPalette, "C") &&
+                    containsChord(emPalette, "D") && containsChord(emPalette, "Am"),
+                "minor key Em palette contains natural minor diatonic chords");
+
+        // 4. Concatenated chords ("Dsus4D", "Gsus4G", "Em7D", "C2G/B", "Dsus4-D", "|G") & Re-Convert
+        std::vector<P::SplitChordToken> splitOut;
+        require(P::tryExtractChordsFromToken("Dsus4D", splitOut) &&
+                    splitOut.size() == 2 && splitOut[0].chord == "Dsus4" && splitOut[0].colOffset == 0 &&
+                    splitOut[1].chord == "D" && splitOut[1].colOffset == 5,
+                "Dsus4D splits into Dsus4 (col 0) + D (col 5)");
+        require(P::tryExtractChordsFromToken("Gsus4G", splitOut) &&
+                    splitOut.size() == 2 && splitOut[0].chord == "Gsus4" && splitOut[1].chord == "G",
+                "Gsus4G splits into Gsus4 + G");
+        require(P::tryExtractChordsFromToken("C2G/B", splitOut) &&
+                    splitOut.size() == 2 && splitOut[0].chord == "C2" && splitOut[1].chord == "G/B",
+                "C2G/B splits into C2 + G/B");
+        require(P::tryExtractChordsFromToken("G/BC", splitOut) &&
+                    splitOut.size() == 2 && splitOut[0].chord == "G/B" && splitOut[1].chord == "C",
+                "G/BC splits into G/B + C");
+        require(P::tryExtractChordsFromToken("Dsus4-D", splitOut) &&
+                    splitOut.size() == 2 && splitOut[0].chord == "Dsus4" && splitOut[1].chord == "D",
+                "Dsus4-D hyphenated chords split cleanly");
+        require(P::tryExtractChordsFromToken("|G", splitOut) &&
+                    splitOut.size() == 1 && splitOut[0].chord == "G" && splitOut[0].colOffset == 1,
+                "|G extracts G with barline offset");
+        // Safety against ALL-CAPS English words
+        require(!P::tryExtractChordsFromToken("FACE", splitOut) &&
+                    !P::tryExtractChordsFromToken("DEAD", splitOut) &&
+                    !P::tryExtractChordsFromToken("FADE", splitOut) &&
+                    !P::tryExtractChordsFromToken("CAFE", splitOut) &&
+                    !P::tryExtractChordsFromToken("even-ing", splitOut),
+                "ALL-CAPS English words and hyphenated lyrics are NOT split as chords");
+
+        const std::string mixedChart =
+            "{title: 10,000 Reasons}\n"
+            "{key: G}\n\n"
+            "Verse 1:\n"
+            "The [C]sun comes [G]up\n"
+            "C         G                Dsus4D      G      Gsus4G\n"
+            "Let me be singing when the even- ing comes.\n";
+        require(P::countUnconvertedChordLines(mixedChart) == 1,
+                "detects 1 missed chord-over-lyric line containing Dsus4D and Gsus4G");
+        const auto reconv = P::reconvertMissedChordLines(mixedChart);
+        require(reconv.convertedLineCount == 1, "reconvertMissedChordLines converted 1 missed line");
+        require(reconv.chordProText.find("The [C]sun comes [G]up") != std::string::npos,
+                "existing ChordPro lines untouched during re-convert");
+        require(reconv.chordProText.find("[Dsus4]") != std::string::npos &&
+                    reconv.chordProText.find("[D]") != std::string::npos &&
+                    reconv.chordProText.find("[Gsus4]") != std::string::npos &&
+                    reconv.chordProText.find("[G]") != std::string::npos,
+                "Dsus4D and Gsus4G split and merged inline as separate bracketed chords");
+        require(P::countUnconvertedChordLines(reconv.chordProText) == 0,
+                "zero unconverted chord lines remain after re-convert");
+
+        // 5. Chord Grid / Bar-Line parsing ({sog}/{eog} + inline | [G] [D/F#] | + Stage Display JSON)
+        const std::string gridChart =
+            "{title: Grid Song}\n"
+            "{key: G}\n\n"
+            "{sog: 4x4 Intro}\n"
+            "|: G . D/F# . | Em7 . C2 . :| (2x)\n"
+            "| G / D / | % ||\n"
+            "{eog}\n\n"
+            "Verse 1:\n"
+            "[G]Regular lyric line\n"
+            "Instrumental:\n"
+            "| [G]  [D/F#] | [Em7]  [C2] |\n";
+        require(P::isChordProFormat(gridChart), "chart with {sog}/{eog} recognized as ChordPro");
+        require(P::countUnconvertedChordLines(gridChart) == 0,
+                "chords inside {sog}/{eog} are NOT flagged as unconverted lines");
+
+        const auto gridDoc = P::parse(gridChart);
+        int gridLineCount = 0;
+        for (const auto& ln : gridDoc.lines) {
+            if (ln.kind == tracks::ChordProLineKind::ChordGrid) {
+                ++gridLineCount;
+                require(ln.hasAnyChord(), "ChordGrid line reports hasAnyChord()");
+            }
+        }
+        require(gridLineCount == 3, "parsed 2 {sog} grid lines + 1 inline bar-line chord grid");
+
+        const auto gridSecs = P::extractSections(gridDoc);
+        require(gridSecs.size() == 3 && gridSecs[0].header == "Intro" &&
+                    P::sectionHasContent(gridSecs[0]),
+                "{sog: 4x4 Intro} emitted Intro section header with grid content");
+        const auto row0 = P::groupGridTokensIntoMeasures(gridSecs[0].lines[0].gridTokens);
+        require(row0.bars.size() == 2 &&
+                    row0.bars[0].leftBar == tracks::ChordProGridTokenKind::BarRepeatStart &&
+                    row0.bars[1].rightBar == tracks::ChordProGridTokenKind::BarRepeatEnd &&
+                    row0.trailingAnnotations.size() == 1 && row0.trailingAnnotations[0] == "(2x)",
+                "repeat signs |: ... :| and (2x) annotation grouped cleanly");
+        const auto row1 = P::groupGridTokensIntoMeasures(gridSecs[0].lines[1].gridTokens);
+        require(row1.bars.size() == 2 &&
+                    row1.bars[1].beats.size() == 1 &&
+                    row1.bars[1].beats[0].kind == tracks::ChordProGridTokenKind::RepeatBar &&
+                    row1.bars[1].rightBar == tracks::ChordProGridTokenKind::BarDouble,
+                "repeat-bar % and double barline || parsed cleanly");
+
+        // StageDisplayServer serializes ChordGrid lines into JSON "kind":"grid" with bars + clickScrollSeconds
+        require(tracks::StageDisplayServer::parseScrollDurationSeconds("4:00") == 240 &&
+                    tracks::StageDisplayServer::parseScrollDurationSeconds("3:30") == 210 &&
+                    tracks::StageDisplayServer::parseScrollDurationSeconds("180") == 180 &&
+                    tracks::StageDisplayServer::parseScrollDurationSeconds("5") == 15 &&
+                    tracks::StageDisplayServer::formatScrollDurationMmSs(210) == "3:30",
+                "click-only scroll duration parser & formatter work cleanly");
+
+        tracks::StageDisplayServer gridServer;
+        tracks::StageSongSnapshot gSnap;
+        gSnap.title = "Grid Song";
+        gSnap.key = "G";
+        gSnap.clickScrollSeconds = 210;
+        gSnap.rawChordProText = gridChart;
+        gridServer.publishSongSnapshot(gSnap);
+        const std::string gJson = gridServer.buildFullStateJson();
+        require(gJson.find("\"kind\":\"grid\"") != std::string::npos &&
+                    gJson.find("\"repeat_start\"") != std::string::npos &&
+                    gJson.find("\"repeat_end\"") != std::string::npos &&
+                    gJson.find("\"double\"") != std::string::npos &&
+                    gJson.find("\"clickScrollSeconds\":210") != std::string::npos,
+                "StageDisplayServer serializes bar-line chord grids and clickScrollSeconds into JSON");
+    }
+
+    auto spans = tracks::buildSectionSpans(secs, false);
+    require(spans.size() == 3, "3 section spans built");
+    require(spans[0].isPreSong && spans[0].startBar == 0 && spans[0].endBar == 2, "Pre Song span 0..2");
+    require(spans[1].isCount && spans[1].startBar == 2 && spans[1].endBar == 3, "Count span 2..3");
+    require(!spans[2].isCount && !spans[2].isPreSong && spans[2].startBar == 3 && spans[2].endBar == 7, "Intro span 3..7");
+
+    auto bannerLoop = tracks::computeNowNextBanner(
+        spans, true, true, false, 0, 7, 0, -1, false, false, true, false,
+        tracks::SongTransitionMode::StayInCurrentSong, false);
+    require(bannerLoop.nowLabel == "Pre Song", "banner shows Pre Song");
+    require(bannerLoop.nextLabel == "LOOP: Pre Song", "banner shows LOOP: Pre Song when looping");
+
+    // 2. Metronome timing & voice count checks (120 BPM 4/4 @ 44100 Hz -> 88200 samples/bar)
+    auto makeImpulse = [](float amp) {
+        juce::AudioBuffer<float> b(1, 32);
+        b.clear();
+        b.setSample(0, 0, amp);
+        return b;
+    };
+    {
+        tracks::Metronome met;
+        met.prepare(44100.0);
+        met.setTempo(120);
+        met.setTimeSignature("4/4");
+        met.setSections(secs);
+        met.setUseSectionCountIn(true);
+        met.setClickChannel(0);
+        met.setGuideChannel(1);
+        met.setClickGain(1.0f);
+        met.setGuideGain(1.0f);
+        met.loadClickSamples(makeImpulse(0.4f), makeImpulse(0.9f));
+        met.loadVoiceWord("one", makeImpulse(0.7f));
+        met.loadVoiceWord("two", makeImpulse(0.7f));
+        met.loadVoiceWord("three", makeImpulse(0.7f));
+        met.loadVoiceWord("four", makeImpulse(0.7f));
+        met.loadVoiceWord("intro", makeImpulse(0.8f));
+
+        require(met.hasLeadingPreSongSection(), "metronome recognizes leading Pre Song");
+        require(met.getPrependedCountBars() == 0, "no prepended count bars before Pre Song");
+        require(met.getAudioGateBar() == 2, "audio gate bar == 2");
+        require(met.getAudioOriginBar() == 3, "audio origin bar == 3");
+
+        const int barSamples = static_cast<int>(met.getFramesPerBar());
+        require(barSamples == 88200, "44100Hz 120BPM 4/4 bar == 88200 samples");
+
+        // Render 2 bars of Pre Song: click fires, guide voice stays completely silent
+        juce::AudioBuffer<float> buf(2, barSamples * 3);
+        buf.clear();
+        met.renderBlock(buf, 0, barSamples * 3);
+
+        float preSongGuidePeak = buf.getMagnitude(1, 0, barSamples * 2);
+        float preSongClickPeak = buf.getMagnitude(0, 0, barSamples * 2);
+        require(preSongClickPeak > 0.5f, "click plays during Pre Song");
+        require(preSongGuidePeak < 1e-5f, "no count-in guide voice during Pre Song");
+
+        // Bar 2 is the 1-bar manual Count section -> guide voice must fire!
+        float countGuidePeak = buf.getMagnitude(1, barSamples * 2, barSamples);
+        require(countGuidePeak > 0.5f, "guide count fires during manual Count section after Pre Song");
+    }
+
+    std::cout << "[Test] Pre Song Section (Metronome & SectionSpan) verified!" << std::endl;
 }
 
 int main() {
@@ -1676,6 +2936,12 @@ int main() {
         testMidiBindingSerializationAndMatching();
         testClickLoopBackToStart();
         testYouTubeStemServiceAndPitchExclusion();
+        testExternalAudioStorageAndFlacCompression();
+        testTapTempoAndNowNextBanner();
+        testAutoBpmDetector();
+        testChordProParserStorageAndBackup();
+        testStageDisplayServerPresetsAndState();
+        testPreSongSectionLoopAndAudioGate();
         std::cout << "[Test] All AudioEngine tests passed!" << std::endl;
         return 0;
     } catch (const std::exception& e) {

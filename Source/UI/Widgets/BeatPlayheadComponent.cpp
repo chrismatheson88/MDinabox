@@ -1,4 +1,5 @@
 #include "BeatPlayheadComponent.h"
+#include "../../Audio/SectionJumpUtils.h"
 #include "../../Common/AppTheme.h"
 #include <algorithm>
 #include <cmath>
@@ -266,15 +267,22 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
         return;
     }
 
-    const bool leadingCountInAudio = waveformMode && hasLeadingCountSection_ && !sections_.empty();
-    const int prependedCountBars = leadingCountInAudio ? 0 : 2;
-    const bool inPrependedCountIn = hasActivePosition && (prependedCountBars > 0) && (totalBarsElapsed_ < static_cast<double>(prependedCountBars));
+    const int leadingPreSongBars = (waveformMode && !sections_.empty())
+                                       ? computeLeadingPreSongBars(sections_)
+                                       : 0;
+    const int leadingCountBars = (waveformMode && leadingPreSongBars == 0 && hasLeadingCountSection_ && !sections_.empty())
+                                     ? computeLeadingCountBars(sections_)
+                                     : 0;
+    const int prependedCountBars = (leadingPreSongBars > 0) ? 0 : computePrependedCountBars(leadingCountBars);
+    const bool hasPrependedCountIn = (prependedCountBars > 0);
+    const bool inPrependedCountIn = hasActivePosition && hasPrependedCountIn && (totalBarsElapsed_ < static_cast<double>(prependedCountBars));
 
     // Determine active section (if sections are defined and we are inside the audio timeline)
     int activeSectionIdx = -1;
     int activeSectionLocalBar = 0;
     int activeSectionLength = 0;
     bool inCountSection = false;
+    bool inPreSongSection = false;
     if (waveformMode && !sections_.empty() && hasActivePosition && !inPrependedCountIn) {
         int audioBarZeroIdx = std::max(0, barIndex - prependedCountBars);
         int cursor = 0;
@@ -285,6 +293,7 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
                 activeSectionLocalBar = (audioBarZeroIdx - cursor) + 1;
                 activeSectionLength = len;
                 inCountSection = sections_[i].isCountSection();
+                inPreSongSection = sections_[i].isPreSongSection();
                 break;
             }
             cursor += len;
@@ -334,7 +343,9 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
                          juce::String(sec.name).toUpperCase() +
                          " - BAR " + juce::String(activeSectionLocalBar) + "/" + juce::String(activeSectionLength) +
                          "  (Bar " + juce::String(audioBarNum) + "/" + juce::String(trackBarCount_) + ")";
-            statusCol = (isPaused_ || inCountSection) ? AppTheme::warningAmber : AppTheme::accentGreen;
+            statusCol = (isPaused_ || inCountSection)
+                            ? AppTheme::warningAmber
+                            : (inPreSongSection ? AppTheme::tabLiveAccent.brighter(0.25f) : AppTheme::accentGreen);
         } else {
             int songBarNum = std::max(1, barIndex - prependedCountBars + 1);
             if (waveformMode) {
@@ -383,7 +394,9 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
         if (showBadge && isExpanded) {
             const auto& targetSec = sections_[static_cast<size_t>(hasValidQueuedSec ? queuedSectionIndex_ : selectedStartSectionIndex_)];
             const bool isRepeat = hasValidQueuedSec && (queuedSectionIndex_ == activeSectionIdx);
-            juce::String prefix = hasValidQueuedSec ? (isRepeat ? "REPEAT: " : "NEXT: ") : "START AT: ";
+            juce::String prefix = hasValidQueuedSec
+                                      ? (isRepeat ? (targetSec.isPreSongSection() ? "LOOP: " : "REPEAT: ") : "NEXT: ")
+                                      : "START AT: ";
             juce::String badgeText = prefix + juce::String(targetSec.name).toUpperCase();
             juce::Font badgeFont(10.5f, juce::Font::bold);
             g.setFont(badgeFont);
@@ -408,14 +421,18 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
     // =========================================================================
     if (waveformMode) {
         float countInW = 0.0f;
-        if (!leadingCountInAudio) {
-            const float minCountInFrac = isExpanded ? 0.14f : 0.22f;
-            const float naturalCountInFrac = 2.0f / static_cast<float>(2 + trackBarCount_);
+        if (hasPrependedCountIn) {
+            const float minCountInFrac = isExpanded ? (prependedCountBars == 1 ? 0.09f : 0.14f)
+                                                    : (prependedCountBars == 1 ? 0.14f : 0.22f);
+            const float naturalCountInFrac = static_cast<float>(prependedCountBars) /
+                                             static_cast<float>(prependedCountBars + trackBarCount_);
             const float countInFrac = std::clamp(naturalCountInFrac, minCountInFrac, 0.40f);
             countInW = contentW * countInFrac;
         }
 
-        const float countInBarW = countInW * 0.5f;
+        const float countInBarW = (prependedCountBars > 0)
+                                      ? (countInW / static_cast<float>(prependedCountBars))
+                                      : 0.0f;
         const float tracksX = contentX + countInW;
         const float tracksW = std::max(1.0f, contentW - countInW);
         const float trackBarPx = tracksW / static_cast<float>(trackBarCount_);
@@ -438,8 +455,8 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
         // Compute playhead X (when stopped with a pre-selected start section, park the cursor at that section's start)
         float playheadX = contentX;
         if (hasActivePosition) {
-            if (!leadingCountInAudio && inPrependedCountIn) {
-                playheadX = contentX + static_cast<float>(totalBarsElapsed_ / 2.0) * countInW;
+            if (hasPrependedCountIn && inPrependedCountIn) {
+                playheadX = contentX + static_cast<float>(totalBarsElapsed_ / static_cast<double>(prependedCountBars)) * countInW;
             } else {
                 double trackBarsElapsed = std::clamp(totalBarsElapsed_ - static_cast<double>(prependedCountBars),
                                                      0.0,
@@ -460,15 +477,16 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
             const float secLabelH = 12.0f;
             g.setFont(juce::Font(9.5f, juce::Font::bold));
 
-            if (!leadingCountInAudio) {
+            if (hasPrependedCountIn) {
                 g.setColour(inPrependedCountIn ? AppTheme::warningAmber : AppTheme::textMuted.withAlpha(0.75f));
-                g.drawText(countInW >= 120.0f ? "COUNT-IN (2 BARS)" : "COUNT-IN",
+                juce::String fullLbl = (prependedCountBars == 1) ? "COUNT-IN (1 BAR)" : "COUNT-IN (2 BARS)";
+                g.drawText(countInW >= 110.0f ? fullLbl : "COUNT-IN",
                            contentX + 4.0f, secLabelY, countInW - 8.0f, secLabelH, juce::Justification::centredLeft, true);
             }
 
             juce::Colour tracksLblCol = (hasActivePosition && !activeIsCount)
                                             ? AppTheme::accentGreen
-                                            : (activeIsCount && leadingCountInAudio ? AppTheme::warningAmber : AppTheme::primaryBlue.brighter(0.2f));
+                                            : (activeIsCount && !inPrependedCountIn ? AppTheme::warningAmber : AppTheme::primaryBlue.brighter(0.2f));
             g.setColour(tracksLblCol);
             juce::String tracksTitle = (!sections_.empty()
                                             ? (waveformPeaks_.empty() ? "SECTIONS (" : "SECTIONS & TRACKS (")
@@ -482,8 +500,8 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
         g.setColour(AppTheme::bgInput);
         g.fillRoundedRectangle(trackRect, 4.0f);
 
-        // Draw prepended 2-bar count-in region (only when song does NOT start with a "count" section)
-        if (!leadingCountInAudio) {
+        // Draw prepended count-in region (2 bars when no leading Count, 1 bar when leading Count is 1 bar)
+        if (hasPrependedCountIn) {
             if (hasActivePosition && inPrependedCountIn) {
                 float trailW = std::max(0.0f, playheadX - contentX);
                 g.setColour(AppTheme::warningAmber.withAlpha(0.22f));
@@ -491,12 +509,12 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
             }
 
             const float countInBeatW = countInBarW / static_cast<float>(beatsPerBar_);
-            const int activeCountInBar = inPrependedCountIn ? std::clamp(barIndex, 0, 1) : -1;
+            const int activeCountInBar = inPrependedCountIn ? std::clamp(barIndex, 0, prependedCountBars - 1) : -1;
             const int activeBeatInBar = hasActivePosition
                                             ? std::clamp(static_cast<int>(std::floor(barFraction * beatsPerBar_)), 0, beatsPerBar_ - 1)
                                             : -1;
 
-            for (int b = 0; b < 2; ++b) {
+            for (int b = 0; b < prependedCountBars; ++b) {
                 const float bx = contentX + static_cast<float>(b) * countInBarW;
                 for (int beat = 0; beat < beatsPerBar_; ++beat) {
                     const float beatX = bx + static_cast<float>(beat) * countInBeatW;
@@ -518,8 +536,10 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
                     }
                 }
             }
-            g.setColour(AppTheme::borderCol.brighter(0.35f));
-            g.fillRect(contentX + countInBarW - 0.5f, trackY, 1.0f, trackH);
+            if (prependedCountBars > 1) {
+                g.setColour(AppTheme::borderCol.brighter(0.35f));
+                g.fillRect(contentX + countInBarW - 0.5f, trackY, 1.0f, trackH);
+            }
         }
 
         // Section background fills (splits the audio timeline cleanly into sections in order)
@@ -535,6 +555,7 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
                 float secX = audioBarToX(static_cast<double>(startBarZeroIdx));
                 float secW = std::max(0.0f, audioBarToX(static_cast<double>(endBarZeroIdx)) - secX);
                 const bool isCount = sec.isCountSection();
+                const bool isPreSong = sec.isPreSongSection();
                 const bool isActiveSec = !inSectionStartCount && (static_cast<int>(i) == activeSectionIdx);
                 const bool isQueuedSec = (static_cast<int>(i) == highlightedTargetSecIdx);
                 const bool isHoveredSec = (static_cast<int>(i) == hoveredSectionIndex_);
@@ -542,7 +563,9 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
                 sectionHitRects_.push_back({ static_cast<int>(i), juce::Rectangle<float>(secX, trackY, secW, trackH) });
 
                 juce::Colour bgTint;
-                if (isCount) {
+                if (isPreSong) {
+                    bgTint = AppTheme::tabLiveAccent.withAlpha(isActiveSec ? 0.24f : 0.12f);
+                } else if (isCount) {
                     bgTint = AppTheme::warningAmber.withAlpha(isActiveSec ? 0.22f : 0.10f);
                 } else if (isActiveSec) {
                     bgTint = AppTheme::accentGreen.withAlpha(0.14f);
@@ -562,10 +585,12 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
                 if (sectionHeaderH > 0.0f) {
                     juce::Colour hdrBg = isQueuedSec
                                              ? queuedAccent.withAlpha(0.34f)
-                                             : (isCount
-                                                    ? AppTheme::warningAmber.withAlpha(isActiveSec ? 0.35f : 0.18f)
-                                                    : (isActiveSec ? AppTheme::accentGreen.withAlpha(0.28f)
-                                                                   : AppTheme::bgPanel.brighter(i % 2 == 0 ? 0.08f : 0.02f)));
+                                             : (isPreSong
+                                                    ? AppTheme::tabLiveAccent.withAlpha(isActiveSec ? 0.40f : 0.22f)
+                                                    : (isCount
+                                                           ? AppTheme::warningAmber.withAlpha(isActiveSec ? 0.35f : 0.18f)
+                                                           : (isActiveSec ? AppTheme::accentGreen.withAlpha(0.28f)
+                                                                          : AppTheme::bgPanel.brighter(i % 2 == 0 ? 0.08f : 0.02f))));
                     if (isHoveredSec && !isQueuedSec) {
                         hdrBg = hdrBg.brighter(0.16f);
                     }
@@ -617,7 +642,7 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
             g.setColour(AppTheme::borderCol.withAlpha(0.35f));
             g.drawHorizontalLine(static_cast<int>(std::round(midY)), tracksX + 1.0f, tracksX + tracksW - 1.0f);
 
-            const float durationFrac = hasNonUniformBars
+            const float durationFrac = (waveformDurationFraction_ > 0.0)
                                            ? static_cast<float>(waveformDurationFraction_)
                                            : std::clamp(static_cast<float>(trackDurationBars_ / static_cast<double>(trackBarCount_)), 0.0f, 1.0f);
             const int logicalW = std::max(1, static_cast<int>(std::ceil(tracksW)));
@@ -642,18 +667,25 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
 
             const float waveOffsetPx = static_cast<float>(waveformStartFraction_) * tracksW;
             const juce::Rectangle<float> waveDest(tracksX + waveOffsetPx, waveTopY, static_cast<float>(logicalW), static_cast<float>(logicalH));
+            // Clip waveform to the audio gate (after Pre Song), visually reflecting any cut-off pre-roll audio
+            const float audioClipMinX = (leadingPreSongBars > 0)
+                                            ? std::clamp(audioBarToX(static_cast<double>(leadingPreSongBars)),
+                                                         tracksX,
+                                                         tracksX + static_cast<float>(logicalW))
+                                            : tracksX;
+            const float audioClipMaxX = tracksX + static_cast<float>(logicalW);
             const float splitX = (hasActivePosition && !inPrependedCountIn)
-                                     ? std::clamp(playheadX, tracksX, tracksX + static_cast<float>(logicalW))
-                                     : tracksX;
+                                     ? std::clamp(playheadX, audioClipMinX, audioClipMaxX)
+                                     : audioClipMinX;
 
-            if (splitX > tracksX) {
+            if (splitX > audioClipMinX) {
                 juce::Graphics::ScopedSaveState s(g);
-                g.reduceClipRegion(juce::Rectangle<float>(tracksX, waveTopY, splitX - tracksX, static_cast<float>(logicalH)).toNearestInt());
+                g.reduceClipRegion(juce::Rectangle<float>(audioClipMinX, waveTopY, splitX - audioClipMinX, static_cast<float>(logicalH)).toNearestInt());
                 g.drawImage(waveformPlayedCache_, waveDest);
             }
-            if (splitX < tracksX + static_cast<float>(logicalW)) {
+            if (splitX < audioClipMaxX) {
                 juce::Graphics::ScopedSaveState s(g);
-                g.reduceClipRegion(juce::Rectangle<float>(splitX, waveTopY, tracksX + static_cast<float>(logicalW) - splitX, static_cast<float>(logicalH)).toNearestInt());
+                g.reduceClipRegion(juce::Rectangle<float>(splitX, waveTopY, audioClipMaxX - splitX, static_cast<float>(logicalH)).toNearestInt());
                 g.drawImage(waveformUnplayedCache_, waveDest);
             }
         } else if (hasActivePosition && !inPrependedCountIn && playheadX > tracksX) {
@@ -681,12 +713,14 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
                 float secX = audioBarToX(static_cast<double>(startBarZeroIdx));
                 float secW = std::max(0.0f, audioBarToX(static_cast<double>(endBarZeroIdx)) - secX);
                 const bool isCount = sec.isCountSection();
+                const bool isPreSong = sec.isPreSongSection();
                 const bool isActiveSec = !inSectionStartCount && (static_cast<int>(i) == activeSectionIdx);
                 const bool isQueuedSec = (static_cast<int>(i) == highlightedTargetSecIdx);
 
                 if (startBarZeroIdx > 0) {
                     g.setColour(isCount ? AppTheme::warningAmber.withAlpha(0.9f)
-                                        : AppTheme::textMuted.withAlpha(0.85f));
+                                        : (isPreSong ? AppTheme::tabLiveAccent.withAlpha(0.9f)
+                                                     : AppTheme::textMuted.withAlpha(0.85f)));
                     g.fillRect(secX - 0.75f, trackY + 1.0f, 1.5f, trackH - 2.0f);
                 }
 
@@ -704,7 +738,8 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
                                     ? juce::Colours::white
                                     : (isActiveSec
                                            ? AppTheme::textLight
-                                           : (isCount ? AppTheme::warningAmber : AppTheme::textLight.withAlpha(0.85f))));
+                                           : (isPreSong ? AppTheme::tabLiveAccent.brighter(0.30f)
+                                                        : (isCount ? AppTheme::warningAmber : AppTheme::textLight.withAlpha(0.85f)))));
                     juce::String label = isQueuedSec ? (juce::String::fromUTF8("\xC2\xBB ") + juce::String(sec.name))
                                                      : juce::String(sec.name);
                     g.drawText(label, secX + 3.0f, trackY, secW - 6.0f, sectionHeaderH,
@@ -731,7 +766,7 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
         }
 
         // Bold divider between prepended Count-In and Tracks Waveform (when present)
-        if (!leadingCountInAudio) {
+        if (hasPrependedCountIn) {
             g.setColour(AppTheme::primaryBlue.withAlpha(0.9f));
             g.fillRect(tracksX - 0.75f, trackY, 1.5f, trackH);
         }

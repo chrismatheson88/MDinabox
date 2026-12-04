@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit and integration tests for scripts/youtube_stem_extractor.py."""
+"""Unit and integration tests for scripts/youtube_stem_extractor.py (4-stem & 6-stem)."""
 
 import os
 import subprocess
@@ -44,45 +44,50 @@ class YouTubeStemExtractorTests(unittest.TestCase):
         for url in invalid:
             self.assertFalse(extractor.is_supported_youtube_url(url), f"Expected invalid: {url}")
 
-    def test_combine_stems_separates_vocals_and_preserves_balance(self) -> None:
-        # 4 stems: drums, bass, other, vocals (2 channels x 4 frames)
+    def test_prepare_stems_4stem_and_balance(self) -> None:
         drums_in = np.full((2, 4), 0.20, dtype=np.float32)
         bass_in = np.full((2, 4), 0.30, dtype=np.float32)
         other_in = np.full((2, 4), 0.15, dtype=np.float32)
         vocals_in = np.full((2, 4), 0.60, dtype=np.float32)
         sources = np.stack([drums_in, bass_in, other_in, vocals_in], axis=0)
 
-        drums, inst, vocals = extractor.combine_stems(sources, ["drums", "bass", "other", "vocals"])
-        self.assertTrue(np.allclose(drums, 0.20, atol=1e-6))
-        self.assertTrue(np.allclose(inst, 0.45, atol=1e-6))   # bass + other, vocals excluded
-        self.assertTrue(np.allclose(vocals, 0.60, atol=1e-6)) # vocals isolated cleanly
+        stems = extractor.prepare_stems(sources, ["drums", "bass", "other", "vocals"], stem_count=4)
+        self.assertEqual(list(stems.keys()), ["Drums", "Bass", "Other", "Vocals"])
+        self.assertTrue(np.allclose(stems["Drums"], 0.20, atol=1e-6))
+        self.assertTrue(np.allclose(stems["Bass"], 0.30, atol=1e-6))
+        self.assertTrue(np.allclose(stems["Other"], 0.15, atol=1e-6))
+        self.assertTrue(np.allclose(stems["Vocals"], 0.60, atol=1e-6))
 
-        # Joint peak scaling when instruments sum > 0.99 preserves exact drums/inst/vocals ratios
-        hot_drums = np.full((2, 4), 0.50, dtype=np.float32)
-        hot_bass = np.full((2, 4), 0.70, dtype=np.float32)
-        hot_other = np.full((2, 4), 0.70, dtype=np.float32)  # sum = 1.40
-        hot_vocals = np.full((2, 4), 0.80, dtype=np.float32)
-        hot_sources = np.stack([hot_drums, hot_bass, hot_other, hot_vocals], axis=0)
+        # Joint peak scaling when any stem exceeds 0.99 preserves exact ratios across all stems
+        hot = np.stack([
+            np.full((2, 4), 0.50, dtype=np.float32),
+            np.full((2, 4), 1.40, dtype=np.float32),
+            np.full((2, 4), 0.35, dtype=np.float32),
+            np.full((2, 4), 0.80, dtype=np.float32),
+        ], axis=0)
+        s2 = extractor.prepare_stems(hot, ["drums", "bass", "other", "vocals"], stem_count=4)
+        self.assertAlmostEqual(float(np.max(np.abs(s2["Bass"]))), 0.99, places=5)
+        self.assertAlmostEqual(float(s2["Drums"][0, 0] / s2["Bass"][0, 0]), 0.50 / 1.40, places=5)
+        self.assertAlmostEqual(float(s2["Vocals"][0, 0] / s2["Bass"][0, 0]), 0.80 / 1.40, places=5)
 
-        d2, i2, v2 = extractor.combine_stems(hot_sources, ["drums", "bass", "other", "vocals"])
-        self.assertLessEqual(float(np.max(np.abs(d2))), 0.99 + 1e-6)
-        self.assertAlmostEqual(float(np.max(np.abs(i2))), 0.99, places=5)
-        self.assertAlmostEqual(float(d2[0, 0] / i2[0, 0]), 0.50 / 1.40, places=5)
-        self.assertAlmostEqual(float(v2[0, 0] / i2[0, 0]), 0.80 / 1.40, places=5)
-
-    def test_combine_stems_6stem_model(self) -> None:
+    def test_prepare_stems_6stem_model(self) -> None:
         names = ["drums", "bass", "other", "vocals", "guitar", "piano"]
-        vals = [0.1, 0.12, 0.13, 0.88, 0.14, 0.15]
+        vals = [0.10, 0.12, 0.13, 0.88, 0.14, 0.15]
         sources = np.stack([np.full((2, 8), v, dtype=np.float32) for v in vals], axis=0)
-        drums, inst, vocals = extractor.combine_stems(sources, names)
-        self.assertTrue(np.allclose(drums, 0.1, atol=1e-6))
-        self.assertTrue(np.allclose(inst, 0.12 + 0.13 + 0.14 + 0.15, atol=1e-6))
-        self.assertTrue(np.allclose(vocals, 0.88, atol=1e-6))
+        stems = extractor.prepare_stems(sources, names, stem_count=6)
+        self.assertEqual(list(stems.keys()), ["Drums", "Bass", "Guitar", "Piano", "Other", "Vocals"])
+        self.assertTrue(np.allclose(stems["Drums"], 0.10, atol=1e-6))
+        self.assertTrue(np.allclose(stems["Bass"], 0.12, atol=1e-6))
+        self.assertTrue(np.allclose(stems["Other"], 0.13, atol=1e-6))
+        self.assertTrue(np.allclose(stems["Vocals"], 0.88, atol=1e-6))
+        self.assertTrue(np.allclose(stems["Guitar"], 0.14, atol=1e-6))
+        self.assertTrue(np.allclose(stems["Piano"], 0.15, atol=1e-6))
+        self.assertEqual(extractor.model_for_stem_count(4), "htdemucs")
+        self.assertEqual(extractor.model_for_stem_count(6), "htdemucs_6s")
 
     def test_write_stereo_wav_int16_roundtrip_and_atomic(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             out_wav = os.path.join(tmp, "Drums.wav")
-            # (2, 100) with distinct L/R values including >1.0 clip test
             audio = np.zeros((2, 100), dtype=np.float32)
             audio[0, :] = 0.5
             audio[1, :] = -1.5
@@ -99,17 +104,37 @@ class YouTubeStemExtractorTests(unittest.TestCase):
                 self.assertAlmostEqual(int(pcm[0, 0]), int(round(0.5 * 32767)), delta=1)
                 self.assertEqual(int(pcm[0, 1]), -32767)
 
-    def test_end_to_end_local_wav_with_htdemucs(self) -> None:
-        # Verify full pipeline (ffmpeg conversion -> Demucs separation -> Drums.wav + Instruments.wav)
-        # using cached local htdemucs weights on a short 1.2s synthetic clip.
+    def test_write_stereo_flac_int16_roundtrip_and_atomic(self) -> None:
+        import soundfile as sf  # type: ignore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_flac = os.path.join(tmp, "Drums.flac")
+            t = np.arange(4410, dtype=np.float32) / 44100.0
+            audio = np.stack([0.5 * np.sin(2.0 * np.pi * 220.0 * t), -0.4 * np.cos(2.0 * np.pi * 110.0 * t)], axis=0)
+            extractor.write_stereo_flac_int16(out_flac, audio, 44100)
+
+            self.assertTrue(os.path.isfile(out_flac))
+            self.assertFalse(os.path.exists(out_flac + ".tmp"))
+            info = sf.info(out_flac)
+            self.assertEqual(info.format, "FLAC")
+            self.assertEqual(info.subtype, "PCM_16")
+            self.assertEqual(info.channels, 2)
+            self.assertEqual(info.samplerate, 44100)
+            self.assertEqual(info.frames, 4410)
+            decoded, sr = sf.read(out_flac, dtype="float32")
+            self.assertEqual(sr, 44100)
+            self.assertTrue(np.allclose(decoded.T, audio, atol=1e-4))
+
+    def _run_local_extraction(self, stem_count: int, expected_files: list) -> None:
+        import soundfile as sf  # type: ignore
+
         with tempfile.TemporaryDirectory() as tmp:
             src_wav = os.path.join(tmp, "test_song.wav")
-            out_dir = os.path.join(tmp, "stems_out")
+            out_dir = os.path.join(tmp, f"stems_{stem_count}")
 
             sr = 44100
-            n = int(sr * 1.2)
+            n = int(sr * 1.1)
             t = np.arange(n, dtype=np.float32) / float(sr)
-            # Synthetic mix: kick-like burst + A4/C#5/E5 chord
             kick = 0.35 * np.sin(2.0 * np.pi * 65.0 * t) * np.exp(-12.0 * (t % 0.5))
             chord = 0.20 * (
                 np.sin(2.0 * np.pi * 440.0 * t) + np.sin(2.0 * np.pi * 554.37 * t)
@@ -126,35 +151,35 @@ class YouTubeStemExtractorTests(unittest.TestCase):
                 src_wav,
                 "--output-dir",
                 out_dir,
+                "--stems",
+                str(stem_count),
                 "--device",
                 "cpu",
             ]
             res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=180)
-            self.assertEqual(res.returncode, 0, f"Extractor failed:\nstdout={res.stdout}\nstderr={res.stderr}")
+            self.assertEqual(res.returncode, 0, f"Extractor ({stem_count}-stem) failed:\nstdout={res.stdout}\nstderr={res.stderr}")
 
             lines = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
             self.assertTrue(any(ln.startswith("TITLE test_song") for ln in lines), lines)
             self.assertTrue(any(ln.startswith("PROGRESS ") for ln in lines), lines)
             self.assertTrue(any(ln.startswith("DONE ") for ln in lines), lines)
 
-            drums_path = os.path.join(out_dir, "Drums.wav")
-            inst_path = os.path.join(out_dir, "Instruments.wav")
-            vocals_path = os.path.join(out_dir, "Vocals.wav")
-            self.assertTrue(os.path.isfile(drums_path))
-            self.assertTrue(os.path.isfile(inst_path))
-            self.assertTrue(os.path.isfile(vocals_path))
-            self.assertEqual(sorted(os.listdir(out_dir)), ["Drums.wav", "Instruments.wav", "Vocals.wav"])
+            self.assertEqual(sorted(os.listdir(out_dir)), sorted(expected_files))
+            frame_counts = set()
+            for fname in expected_files:
+                fpath = os.path.join(out_dir, fname)
+                info = sf.info(fpath)
+                self.assertEqual(info.format, "FLAC")
+                self.assertEqual(info.subtype, "PCM_16")
+                self.assertEqual(info.channels, 2)
+                self.assertEqual(info.samplerate, 44100)
+                frame_counts.add(info.frames)
+            self.assertEqual(len(frame_counts), 1, "All extracted stems must have identical frame counts")
+            self.assertGreater(next(iter(frame_counts)), sr)
 
-            with wave.open(drums_path, "rb") as dw, wave.open(inst_path, "rb") as iw, wave.open(vocals_path, "rb") as vw:
-                self.assertEqual(dw.getnchannels(), 2)
-                self.assertEqual(iw.getnchannels(), 2)
-                self.assertEqual(vw.getnchannels(), 2)
-                self.assertEqual(dw.getframerate(), 44100)
-                self.assertEqual(iw.getframerate(), 44100)
-                self.assertEqual(vw.getframerate(), 44100)
-                self.assertEqual(dw.getnframes(), iw.getnframes())
-                self.assertEqual(dw.getnframes(), vw.getnframes())
-                self.assertGreater(dw.getnframes(), sr)
+    def test_end_to_end_4stem_and_6stem_local_flac(self) -> None:
+        self._run_local_extraction(4, ["Drums.flac", "Bass.flac", "Other.flac", "Vocals.flac"])
+        self._run_local_extraction(6, ["Drums.flac", "Bass.flac", "Guitar.flac", "Piano.flac", "Other.flac", "Vocals.flac"])
 
 
 if __name__ == "__main__":

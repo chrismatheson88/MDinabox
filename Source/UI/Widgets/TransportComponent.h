@@ -2,9 +2,14 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "BeatPlayheadComponent.h"
+#include "LiveChordPanelComponent.h"
 #include "OutputMeterComponent.h"
 #include "../../Audio/AudioEngine.h"
+#include "../../Audio/TapTempoUtils.h"
+#include "../../Common/MacSleepAssertion.h"
+#include "../../Models/MidiBinding.h"
 #include "../../Models/SongTrack.h"
+#include <array>
 #include <optional>
 #include <vector>
 #include <memory>
@@ -33,6 +38,18 @@ public:
                                 const std::vector<SongTrack>& tracks,
                                 bool hasLoadedTracks,
                                 const std::vector<SongSection>& sections = {});
+    void syncChordSheet(std::optional<int64_t> songId, const std::string& chordSheetPath);
+    void setLiveChordDisplayMode(LiveChordDisplayMode mode);
+    LiveChordDisplayMode getLiveChordDisplayMode() const { return liveChordPanel_.getDisplayMode(); }
+    void setClickScrollDurationSeconds(int seconds);
+    void setLyricsPanelExpanded(bool expanded, bool notify = false);
+    bool isLyricsPanelExpanded() const { return lyricsPanelExpanded_; }
+    const LiveChordPanelComponent& getLiveChordPanel() const { return liveChordPanel_; }
+    const std::vector<SectionSpan>& getCurrentSectionSpans() const { return currentSectionSpans_; }
+    int getCurrentTempo() const { return currentTempo_; }
+    const std::string& getCurrentKey() const { return currentKey_; }
+    const std::string& getCurrentTimeSignature() const { return currentTimeSig_; }
+    const NowNextBannerInfo& getNowNextBanner() const { return nowNextBanner_; }
     void syncArrangements(const std::vector<SongArrangement>& arrangements,
                           std::optional<int64_t> activeArrangementId,
                           bool justClickMode,
@@ -42,12 +59,14 @@ public:
                           bool clickOnlyEighths,
                           bool clickOnlySixteenths,
                           float clickOnlyEighthsGain,
-                          float clickOnlySixteenthsGain);
+                          float clickOnlySixteenthsGain,
+                          bool clickOnlyAccent = true);
     void syncClickSubdivisions(std::optional<int64_t> songId,
                                bool enableEighths,
                                bool enableSixteenths,
                                float eighthsGain,
-                               float sixteenthsGain);
+                               float sixteenthsGain,
+                               bool enableAccent = true);
     void syncClickAndGuideChannels(int clickChannel, int guideChannel);
 
     void setPlayingState(bool isPlaying, bool isPaused);
@@ -56,6 +75,33 @@ public:
     void setCurrentSetName(const std::string& setName);
     void setSaveToLibraryState(bool enabled, const std::string& tooltip = "");
     void setResetToDefaultsState(bool enabled, const std::string& tooltip = "");
+    void setShortcutHints(const std::array<std::string, static_cast<size_t>(ControlAction::Count)>& hints);
+
+    void toggleClickMute();
+    void toggleClickSolo();
+    void toggleGuideMute();
+    void toggleGuideSolo();
+    void toggleTrackMute(int trackIndex);
+    void toggleTrackSolo(int trackIndex);
+    void clearAllSolos();
+    bool hasActiveSolo() const { return anySoloActive_; }
+    void triggerTapTempo() { handleTapTempo(); }
+    void nudgeTempo(int delta);
+    void nudgeKey(int deltaSemitones);
+    void toggleJustClickMode();
+    void toggleEighthsClick();
+    void toggleSixteenthsClick();
+    void cycleTransitionMode();
+    void setMasterVolumeNormalized(float norm01);
+    void setClickVolumeNormalized(float norm01);
+    void setGuideVolumeNormalized(float norm01);
+    void setTrackVolumeNormalized(int trackIndex, float norm01);
+    bool isClickMuted() const { return clickMuted_; }
+    bool isClickSoloed() const { return clickSoloed_; }
+    bool isGuideMuted() const { return guideMuted_; }
+    bool isGuideSoloed() const { return guideSoloed_; }
+    bool isTrackMuted(int trackIndex) const;
+    bool isTrackSoloed(int trackIndex) const;
 
     // Callbacks
     std::function<void()> onPlayClicked;
@@ -72,9 +118,12 @@ public:
     std::function<void(int)> onClickChannelChanged;
     std::function<void(int)> onGuideChannelChanged;
     std::function<void(int64_t, float, int, bool)> onTrackMixChanged;
-    std::function<void(int64_t, std::optional<int64_t>, bool, bool, float, float)> onSongClickSubdivisionsChanged;
+    std::function<void(int64_t, bool)> onTrackMutedChanged;
+    std::function<void(int64_t, std::optional<int64_t>, bool, bool, float, float, bool)> onSongClickSubdivisionsChanged;
     std::function<void(std::optional<int64_t>, int, const std::string&, const std::string&)> onSongParamsChanged;
     std::function<void(std::optional<int64_t>)> onArrangementChanged;
+    std::function<void(LiveChordDisplayMode)> onLiveChordDisplayModeChanged;
+    std::function<void(bool)> onLyricsPanelExpandedChanged;
 
     void resized() override;
     void paint(juce::Graphics& g) override;
@@ -109,11 +158,15 @@ private:
     juce::TextEditor tempoEditor_;
     juce::TextButton tempoUpButton_{"+"};
     juce::Label bpmSuffixLabel_{{}, "BPM"};
+    juce::TextButton tapTempoButton_{"Tap"};
+    TapTempoTracker tapTempoTracker_;
+    int tapFlashTicks_ = 0;
     juce::Label keyPrefixLabel_{{}, "Key:"};
     juce::ComboBox keyBox_;
     juce::ComboBox timeSigBox_;
     juce::ComboBox arrangementBox_;
     bool justClickSelected_ = true;
+    juce::ToggleButton accentToggle_{"Accent"};
     juce::ToggleButton eighthsToggle_{"8ths"};
     juce::ToggleButton sixteenthsToggle_{"16ths"};
     int currentTempo_ = 120;
@@ -126,6 +179,7 @@ private:
     int clickOnlyTempo_ = 120;
     std::string clickOnlyKey_ = "C";
     std::string clickOnlyTimeSig_ = "4/4";
+    bool clickOnlyAccent_ = true;
     bool clickOnlyEighths_ = false;
     bool clickOnlySixteenths_ = false;
     float clickOnlyEighthsGain_ = 1.0f;
@@ -136,6 +190,10 @@ private:
 
     juce::Slider clickSlider_;
     juce::Label clickLabel_{{}, "Click"};
+    juce::TextButton clickMuteButton_{"M"};
+    juce::TextButton clickSoloButton_{"S"};
+    bool clickMuted_ = false;
+    bool clickSoloed_ = false;
     juce::ComboBox clickChannelBox_;
 
     juce::Slider eighthClickSlider_;
@@ -146,6 +204,10 @@ private:
 
     juce::Slider guideSlider_;
     juce::Label guideLabel_{{}, "Guide"};
+    juce::TextButton guideMuteButton_{"M"};
+    juce::TextButton guideSoloButton_{"S"};
+    bool guideMuted_ = false;
+    bool guideSoloed_ = false;
     juce::ComboBox guideChannelBox_;
 
     class TrackStripComponent;
@@ -153,15 +215,26 @@ private:
     std::unique_ptr<juce::Component> trackStripsContainer_;
     std::vector<std::unique_ptr<TrackStripComponent>> trackStrips_;
     std::vector<SongTrack> currentTracks_;
+    std::vector<bool> trackSoloed_;
+    bool anySoloActive_ = false;
+    juce::TextButton clearSoloBannerButton_{"SOLO ACTIVE - Click to Clear"};
+    std::array<std::string, static_cast<size_t>(ControlAction::Count)> shortcutHints_{};
     std::vector<SongSection> currentSections_;
     std::vector<SectionSpan> currentSectionSpans_;
     bool lastSectionLeadingCount_ = false;
 
     BeatPlayheadComponent beatPlayhead_;
     OutputMeterComponent outputMeter_;
+    LiveChordPanelComponent liveChordPanel_;
+    class LyricsSideTabButton;
+    std::unique_ptr<LyricsSideTabButton> lyricsToggleTab_;
+    bool lyricsPanelExpanded_ = true;
 
     LayoutMode layoutMode_ = LayoutMode::DockedBar;
+    juce::Rectangle<int> nowNextBannerBounds_;
+    NowNextBannerInfo nowNextBanner_;
     std::vector<juce::Rectangle<int>> faderStripBounds_;
+    MacSleepAssertion sleepAssertion_;
     uint64_t lastWaveformVersion_ = 0;
     std::optional<int64_t> lastSongId_;
     std::vector<std::string> lastTrackPaths_;
@@ -175,6 +248,7 @@ private:
     bool isUsingTracks() const;
     void rebuildTrackStrips();
     void updateTrackStripsEnabled();
+    void applyMixerMuteAndSoloStates();
     void notifyClickSubdivisionsChanged();
     void notifySongParamsChanged();
     void applyActiveModeSettings();
@@ -184,9 +258,13 @@ private:
     int getActiveOriginalTrackTempo() const;
     std::pair<int, int> getCurrentAllowedTempoRange() const;
     void updateTempoControlsUi();
-    void nudgeTempo(int delta);
+    void handleTapTempo();
     void commitTempoEditor(bool clampAndFormat);
+    void paintNowNextBanner(juce::Graphics& g, juce::Rectangle<int> bounds) const;
+    juce::String withShortcutHint(const juce::String& baseTip, ControlAction action) const;
+    void refreshStaticTransportTooltips();
     void updateSubdivisionFaderVisibility();
+    void updateLiveChordPanelSection();
     void layoutTrackStrips(int viewportWidth, int viewportHeight);
     void timerCallback() override;
 };

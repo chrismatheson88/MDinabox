@@ -32,9 +32,20 @@ public:
     void setUseSectionCountIn(bool enabled);
     bool hasLeadingCountSection() const { return leadingCountBars_ > 0; }
     int getLeadingCountBars() const { return leadingCountBars_; }
+    bool hasLeadingPreSongSection() const { return useSectionCountIn_ && leadingPreSongBars_ > 0; }
+    int getLeadingPreSongBars() const { return useSectionCountIn_ ? leadingPreSongBars_ : 0; }
+    int getPostPreSongCountBars() const { return useSectionCountIn_ ? postPreSongCountBars_ : 0; }
+    int getAudioGateBar() const { return getLeadingPreSongBars(); }
+    int getAudioOriginBar() const {
+        return (getLeadingPreSongBars() > 0)
+                   ? (getLeadingPreSongBars() + getPostPreSongCountBars())
+                   : getPrependedCountBars();
+    }
     void setClickGain(float gain);
     void setEighthClickGain(float gain);
     void setSixteenthClickGain(float gain);
+    void setClickAccentEnabled(bool enabled);
+    bool isClickAccentEnabled() const { return enableAccent_; }
     void setClickSubdivisions(bool enableEighths, bool enableSixteenths);
     bool isEighthsEnabled() const { return enableEighths_; }
     bool isSixteenthsEnabled() const { return enableSixteenths_; }
@@ -95,6 +106,7 @@ private:
     float clickGain_ = 1.0f;
     float eighthClickGain_ = 1.0f;
     float sixteenthClickGain_ = 1.0f;
+    bool enableAccent_ = true;
     bool enableEighths_ = false;
     bool enableSixteenths_ = false;
     float guideGain_ = 1.0f;
@@ -125,6 +137,8 @@ private:
     std::string overrideAnnouncementKey_;
     bool useSectionCountIn_ = false;
     int leadingCountBars_ = 0;
+    int leadingPreSongBars_ = 0;
+    int postPreSongCountBars_ = 0;
 
     std::atomic<double> totalBarsElapsed_{0.0};
     std::atomic<int64_t> framesPerBarAtomic_{88200};

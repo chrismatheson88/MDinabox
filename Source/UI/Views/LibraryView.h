@@ -3,7 +3,9 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "../../Database/DatabaseService.h"
 #include "../../Audio/AudioEngine.h"
+#include "../../Audio/TapTempoUtils.h"
 #include "../../Services/AudioAttachmentService.h"
+#include "../Widgets/BatchChordProImportDialog.h"
 #include <vector>
 #include <optional>
 
@@ -21,8 +23,17 @@ public:
     void setSearchQuery(const std::string& query);
     std::optional<int64_t> getSelectedSongId() const { return currentSong_.has_value() ? currentSong_->id : std::nullopt; }
     void applyTitleEdit(const std::string& newTitle);
+    void startManualNewSong();
+    bool createSongFromChordProFile(const std::string& filePath, std::string* errorOut = nullptr);
+    int importPreparedChordProCandidates(const std::vector<BatchChordProCandidate>& candidates);
+    bool addCurrentSongToSetlist(int64_t setlistId);
+    bool importChordSheetFromFile(const std::string& filePath, std::string* errorOut = nullptr);
+    bool saveManualChordSheetText(const std::string& rawText, std::string* errorOut = nullptr);
+    bool removeCurrentChordSheet();
+    std::string getCurrentChordSheetPath() const;
 
     std::function<void(const Song&)> onSongLoadedForPlayback;
+    std::function<void(int64_t)> onSongAddedToSetlist;
 
     // ListBoxModel overrides
     int getNumRows() override;
@@ -56,6 +67,7 @@ private:
     // Right panel: Editor
     juce::Label headerLabel_{{}, "Edit Song"};
     juce::Label autoSaveStatusLabel_;
+    juce::TextButton addToSetButton_{"Add to Set..."};
 
     juce::Label titleLabel_{{}, "Title:"};
     juce::TextEditor titleEditor_;
@@ -65,6 +77,8 @@ private:
 
     juce::Label tempoLabel_{{}, "Tempo (BPM):"};
     juce::TextEditor tempoEditor_;
+    juce::TextButton tempoTapButton_{"Tap"};
+    TapTempoTracker tapTempoTracker_;
 
     juce::Label keyLabel_{{}, "Key:"};
     juce::ComboBox keyBox_;
@@ -74,6 +88,14 @@ private:
 
     juce::Label notesLabel_{{}, "Notes:"};
     juce::TextEditor notesEditor_;
+
+    // Chord sheet (ChordPro) section
+    juce::Label chordSheetLabel_{{}, "Chord Sheet:"};
+    juce::Label chordSheetStatusLabel_;
+    juce::TextButton viewChordSheetButton_{"View Chart"};
+    juce::TextButton editChordSheetButton_{"New Chart"};
+    juce::TextButton importChordSheetButton_{"Import..."};
+    juce::TextButton removeChordSheetButton_{"Remove"};
 
     // Arrangements / Backing tracks section
     juce::Label attachmentHeader_{{}, "Arrangements:"};
@@ -89,6 +111,7 @@ private:
     std::unique_ptr<juce::Component> tracksContainer_;
 
     std::unique_ptr<juce::FileChooser> fileChooser_;
+    std::unique_ptr<juce::DialogWindow> chordSheetWindow_;
 
     void timerCallback() override;
     void applySongFilter(bool allowAutoSelectFirst);
@@ -98,6 +121,7 @@ private:
     void setAutoSaveStatus(const juce::String& text, juce::Colour colour);
     void refreshArrangementPicker();
     void updateAttachmentStatusAndButtons();
+    void updateChordSheetControls();
     void setAttachmentWarning(const juce::String& warningText);
     void rebuildTrackWidgets();
     void saveCurrentSong(bool refreshTrackPanel = false, bool forceFallbackForEmptyFields = false);
@@ -105,6 +129,16 @@ private:
     void handleChooseFolder();
     void handleEditArrangement();
     void handleRemoveArrangement();
+    void handleAddToSetClick();
+    void handleNewSongClick();
+    void handleNewSongFromChordPro();
+    void handleNewSongsFromChordProFolder();
+    void openBatchChordProReview(const std::vector<std::string>& filePaths);
+    void handleImportChordSheet();
+    void handleViewChordSheet();
+    void handleEditOrCreateChordSheet();
+    void openChordSheetWindow(bool startInEditMode);
+    void handleRemoveChordSheet();
 };
 
 } // namespace tracks

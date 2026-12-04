@@ -26,16 +26,27 @@ public:
     void replaceDatabaseFromFile(const std::string& srcPath);
     void remapTrackPathsToStorageRoot(const std::string& uploadedTracksRoot);
 
+    struct TrackPathRecord {
+        int64_t id = 0;
+        std::string filePath;
+    };
+    std::vector<TrackPathRecord> listAllTrackPaths();
+    void updateTrackFilePath(int64_t trackId, const std::string& filePath);
+    int normalizeTrackPathsToRelative(const std::vector<std::string>& knownRoots);
+
     // Songs
     Song saveSong(Song song);
     std::vector<Song> listSongs();
     std::optional<Song> loadSong(int64_t songId);
     std::vector<SongTrack> listTracksForSong(int64_t songId);
     void updateTrackMix(int64_t trackId, float gain, int outputChannel, bool stereoOutput = true);
+    void updateTrackMuted(int64_t trackId, bool muted);
     void updateSongBaseParams(int64_t songId,
                               int tempo,
                               const std::string& key,
                               const std::string& timeSignature);
+    void updateSongChordSheetPath(int64_t songId, const std::string& chordSheetPath);
+    void updateSongPrintSettings(int64_t songId, const SongPrintSettings& settings);
     void updateArrangementBaseParams(int64_t arrangementId,
                                      int tempo,
                                      const std::string& key,
@@ -44,12 +55,14 @@ public:
                                      bool clickEighths,
                                      bool clickSixteenths,
                                      float clickEighthsGain,
-                                     float clickSixteenthsGain);
+                                     float clickSixteenthsGain,
+                                     bool clickAccent = true);
     void updateArrangementClickSubdivisions(int64_t arrangementId,
                                             bool clickEighths,
                                             bool clickSixteenths,
                                             float clickEighthsGain,
-                                            float clickSixteenthsGain);
+                                            float clickSixteenthsGain,
+                                            bool clickAccent = true);
     void saveSongSections(int64_t songId, std::vector<SongSection>& sections);
     void saveArrangementSections(int64_t songId, int64_t arrangementId, std::vector<SongSection>& sections);
     void deleteSong(int64_t songId);
@@ -59,11 +72,14 @@ public:
     std::vector<Setlist> listSetlists();
     std::optional<Setlist> loadSetlist(int64_t setlistId);
     std::vector<SetlistEntry> listSetlistEntries(int64_t setlistId);
+    void updateSetlistItemPrintSettings(int64_t entryId, const SetlistEntry& entry);
     void deleteSetlist(int64_t setlistId);
 
     // App Settings
     std::string getAppSetting(const std::string& key, const std::string& defaultValue = "");
     void setAppSetting(const std::string& key, const std::string& value);
+    void deleteAppSetting(const std::string& key);
+    std::vector<std::pair<std::string, std::string>> listAppSettingsWithPrefix(const std::string& prefix);
 
 private:
     std::string dbPath_;

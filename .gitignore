@@ -38,6 +38,7 @@ ENV/
 
 # Local uploaded and generated audio/assets
 uploaded_tracks/
+chord_sheets/
 Backup/
 Tracks_Backup_*.zip
 assets/tts/

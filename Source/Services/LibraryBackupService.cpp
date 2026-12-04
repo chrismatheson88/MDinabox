@@ -1,5 +1,6 @@
 #include "LibraryBackupService.h"
 #include "AudioAttachmentService.h"
+#include "ChordProService.h"
 #include <juce_core/juce_core.h>
 #include <algorithm>
 #include <cctype>
@@ -125,6 +126,26 @@ BackupResult LibraryBackupService::exportBackup(DatabaseService& db,
         });
         result.audioFileCount = static_cast<int>(trackItems.size());
 
+        // Gather all files under chord_sheets/
+        std::vector<TrackZipItem> chordSheetItems;
+        const fs::path chordSheetsRoot = ChordProService::getChordSheetsRoot();
+        if (fs::exists(chordSheetsRoot, ec) && fs::is_directory(chordSheetsRoot, ec)) {
+            for (const auto& entry : fs::recursive_directory_iterator(chordSheetsRoot, ec)) {
+                if (!entry.is_regular_file()) continue;
+                std::string fname = entry.path().filename().string();
+                if (fname.empty() || fname[0] == '.') continue;
+
+                fs::path rel = fs::relative(entry.path(), chordSheetsRoot, ec);
+                if (ec || rel.empty()) continue;
+
+                std::string zipName = "chord_sheets/" + rel.generic_string();
+                chordSheetItems.push_back({ entry.path(), std::move(zipName), 6 });
+            }
+        }
+        std::sort(chordSheetItems.begin(), chordSheetItems.end(), [](const TrackZipItem& a, const TrackZipItem& b) {
+            return a.zipEntryName < b.zipEntryName;
+        });
+
         // Write manifest.json
         const fs::path manifestPath = stagingDir / "manifest.json";
         {
@@ -136,7 +157,8 @@ BackupResult LibraryBackupService::exportBackup(DatabaseService& db,
                << "  \"createdAt\": \"" << now.toISO8601(true).toStdString() << "\",\n"
                << "  \"songCount\": " << result.songCount << ",\n"
                << "  \"setlistCount\": " << result.setlistCount << ",\n"
-               << "  \"audioFileCount\": " << result.audioFileCount << "\n"
+               << "  \"audioFileCount\": " << result.audioFileCount << ",\n"
+               << "  \"chordSheetCount\": " << chordSheetItems.size() << "\n"
                << "}\n";
         }
 
@@ -148,6 +170,9 @@ BackupResult LibraryBackupService::exportBackup(DatabaseService& db,
         builder.addFile(juce::File(manifestPath.string()), 6, "manifest.json");
         builder.addFile(juce::File(snapshotDbPath.string()), 6, "tracks_library.sqlite3");
         for (const auto& item : trackItems) {
+            builder.addFile(juce::File(item.absPath.string()), item.compressionLevel, item.zipEntryName);
+        }
+        for (const auto& item : chordSheetItems) {
             builder.addFile(juce::File(item.absPath.string()), item.compressionLevel, item.zipEntryName);
         }
 
@@ -236,6 +261,7 @@ BackupResult LibraryBackupService::importBackup(DatabaseService& db,
 
         int dbEntryIdx = -1;
         std::vector<int> trackEntryIndices;
+        std::vector<int> chordSheetEntryIndices;
         for (int i = 0; i < numEntries; ++i) {
             const auto* entry = zip.getEntry(i);
             if (!entry) continue;
@@ -254,6 +280,8 @@ BackupResult LibraryBackupService::importBackup(DatabaseService& db,
                 dbEntryIdx = i;
             } else if (name.rfind("uploaded_tracks/", 0) == 0) {
                 trackEntryIndices.push_back(i);
+            } else if (name.rfind("chord_sheets/", 0) == 0) {
+                chordSheetEntryIndices.push_back(i);
             }
         }
 
@@ -315,6 +343,26 @@ BackupResult LibraryBackupService::importBackup(DatabaseService& db,
             ++extractedCount;
         }
 
+        // Extract any chord sheet files to staging/chord_sheets/...
+        const fs::path stagedChordSheetsRoot = stagingDir / "chord_sheets";
+        if (!chordSheetEntryIndices.empty()) {
+            fs::create_directories(stagedChordSheetsRoot, ec);
+            for (int idx : chordSheetEntryIndices) {
+                const auto* entry = zip.getEntry(idx);
+                std::string name = entry->filename.toStdString();
+                for (char& ch : name) {
+                    if (ch == '\\') ch = '/';
+                }
+                std::string rel = name.substr(std::string("chord_sheets/").size());
+                if (rel.empty()) continue;
+                if (!extractSingleEntry(idx, stagedChordSheetsRoot / fs::path(rel))) {
+                    cleanupStaging();
+                    result.message = "Failed to extract chord sheet file: " + rel;
+                    return result;
+                }
+            }
+        }
+
         if (onProgress) onProgress("Loading imported library into Tracks...");
 
         // Stop playback and flush audio cache so no files inside uploaded_tracks/ are in use
@@ -337,27 +385,71 @@ BackupResult LibraryBackupService::importBackup(DatabaseService& db,
             }
         }
 
+        const fs::path chordSheetsRoot = ChordProService::getChordSheetsRoot();
+        fs::path rollbackChordSheetsDir = chordSheetsRoot;
+        rollbackChordSheetsDir += ".pre_import_bak";
+        fs::remove_all(rollbackChordSheetsDir, ec);
+        bool swappedChordSheets = false;
+        bool hadOldChordSheetsDir = false;
+        if (!chordSheetEntryIndices.empty()) {
+            hadOldChordSheetsDir = fs::exists(chordSheetsRoot, ec);
+            if (hadOldChordSheetsDir) {
+                fs::rename(chordSheetsRoot, rollbackChordSheetsDir, ec);
+                if (!ec) {
+                    swappedChordSheets = true;
+                }
+            } else {
+                swappedChordSheets = true;
+            }
+        }
+
         try {
             if (uploadedTracksRoot.has_parent_path()) {
                 fs::create_directories(uploadedTracksRoot.parent_path(), ec);
             }
             moveOrCopyDirectory(stagedTracksRoot, uploadedTracksRoot);
 
+            if (swappedChordSheets) {
+                if (chordSheetsRoot.has_parent_path()) {
+                    fs::create_directories(chordSheetsRoot.parent_path(), ec);
+                }
+                moveOrCopyDirectory(stagedChordSheetsRoot, chordSheetsRoot);
+            }
+
+            // Preserve this machine's configured audio storage folder across backup restore
+            const std::string localAudioRootSetting =
+                db.getAppSetting(AudioAttachmentService::kAudioStorageRootSettingKey, "");
+
             // Replace SQLite database (validates schema & rolls back DB on failure)
             db.replaceDatabaseFromFile(stagedDbPath.string());
 
-            // Rewrite track file_paths so backups are 100% portable across directories & machines
-            db.remapTrackPathsToStorageRoot(uploadedTracksRoot.string());
+            db.setAppSetting(AudioAttachmentService::kAudioStorageRootSettingKey, localAudioRootSetting);
 
-            // Success -> discard rollback backup of old tracks
+            // Normalize restored managed track paths to portable relative paths
+            db.normalizeTrackPathsToRelative({
+                uploadedTracksRoot.string(),
+                AudioAttachmentService::getAudioStorageRoot().string(),
+                AudioAttachmentService::getDefaultAudioStorageRoot().string()
+            });
+
+            // Success -> discard rollback backups
             if (hadOldTracksDir) {
                 fs::remove_all(rollbackTracksDir, ec);
             }
+            if (swappedChordSheets && hadOldChordSheetsDir) {
+                fs::remove_all(rollbackChordSheetsDir, ec);
+            }
         } catch (...) {
-            // Roll back uploaded_tracks folder if database restore failed
+            // Roll back uploaded_tracks and chord_sheets folders if database restore failed
             fs::remove_all(uploadedTracksRoot, ec);
             if (hadOldTracksDir && fs::exists(rollbackTracksDir, ec)) {
                 fs::rename(rollbackTracksDir, uploadedTracksRoot, ec);
+            }
+            if (swappedChordSheets) {
+                fs::remove_all(chordSheetsRoot, ec);
+                if (hadOldChordSheetsDir && fs::exists(rollbackChordSheetsDir, ec)) {
+                    fs::rename(rollbackChordSheetsDir, chordSheetsRoot, ec);
+                }
             }
             throw;
         }

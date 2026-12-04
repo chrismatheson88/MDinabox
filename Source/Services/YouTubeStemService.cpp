@@ -112,6 +112,13 @@ bool YouTubeStemService::isExtractorAvailable() {
            fs::exists(root / "scripts" / "youtube_stem_extractor.py", ec);
 }
 
+std::vector<std::string> YouTubeStemService::getExpectedStemFilenames(StemSplitMode mode) {
+    if (mode == StemSplitMode::SixStems) {
+        return { "Drums.flac", "Bass.flac", "Guitar.flac", "Piano.flac", "Other.flac", "Vocals.flac" };
+    }
+    return { "Drums.flac", "Bass.flac", "Other.flac", "Vocals.flac" };
+}
+
 StemProtocolEvent YouTubeStemService::parseProtocolLine(const std::string& rawLine) {
     StemProtocolEvent ev;
     std::string line = trimWhitespace(rawLine);
@@ -191,7 +198,7 @@ bool YouTubeStemService::startUrlExtraction(const std::string& url,
                                             std::function<void(const StemExtractionProgress&)> onProgress,
                                             std::function<void(const std::string&)> onTitle,
                                             std::function<void(const StemExtractionResult&)> onComplete,
-                                            const std::string& modelName) {
+                                            StemSplitMode mode) {
     std::string trimmed = trimWhitespace(url);
     if (!isValidYouTubeUrl(trimmed)) {
         if (onComplete) {
@@ -201,8 +208,9 @@ bool YouTubeStemService::startUrlExtraction(const std::string& url,
         }
         return false;
     }
-    return startWorker({"--url", trimmed, "--model", modelName.empty() ? "htdemucs" : modelName},
-                       outputDir, std::move(onProgress), std::move(onTitle), std::move(onComplete));
+    const std::string stemCountStr = (mode == StemSplitMode::SixStems) ? "6" : "4";
+    return startWorker({"--url", trimmed, "--stems", stemCountStr},
+                       outputDir, mode, std::move(onProgress), std::move(onTitle), std::move(onComplete));
 }
 
 bool YouTubeStemService::startFileExtraction(const std::string& inputFilePath,
@@ -210,7 +218,7 @@ bool YouTubeStemService::startFileExtraction(const std::string& inputFilePath,
                                              std::function<void(const StemExtractionProgress&)> onProgress,
                                              std::function<void(const std::string&)> onTitle,
                                              std::function<void(const StemExtractionResult&)> onComplete,
-                                             const std::string& modelName) {
+                                             StemSplitMode mode) {
     std::error_code ec;
     if (inputFilePath.empty() || !fs::exists(inputFilePath, ec)) {
         if (onComplete) {
@@ -220,8 +228,9 @@ bool YouTubeStemService::startFileExtraction(const std::string& inputFilePath,
         }
         return false;
     }
-    return startWorker({"--input-file", inputFilePath, "--model", modelName.empty() ? "htdemucs" : modelName},
-                       outputDir, std::move(onProgress), std::move(onTitle), std::move(onComplete));
+    const std::string stemCountStr = (mode == StemSplitMode::SixStems) ? "6" : "4";
+    return startWorker({"--input-file", inputFilePath, "--stems", stemCountStr},
+                       outputDir, mode, std::move(onProgress), std::move(onTitle), std::move(onComplete));
 }
 
 void YouTubeStemService::terminateChildProcess(bool forceKill) {
@@ -240,6 +249,7 @@ void YouTubeStemService::cancel() {
 
 bool YouTubeStemService::startWorker(const std::vector<std::string>& extraArgs,
                                      const std::string& outputDir,
+                                     StemSplitMode mode,
                                      std::function<void(const StemExtractionProgress&)> onProgress,
                                      std::function<void(const std::string&)> onTitle,
                                      std::function<void(const StemExtractionResult&)> onComplete) {
@@ -271,6 +281,7 @@ bool YouTubeStemService::startWorker(const std::vector<std::string>& extraArgs,
                                  scriptStr = scriptPath.string(),
                                  extraArgs,
                                  outputDir,
+                                 mode,
                                  onProgress = std::move(onProgress),
                                  onTitle = std::move(onTitle),
                                  onComplete = std::move(onComplete)]() {
@@ -396,10 +407,15 @@ bool YouTubeStemService::startWorker(const std::vector<std::string>& extraArgs,
             const bool exitedZero = WIFEXITED(waitStatus) && WEXITSTATUS(waitStatus) == 0;
             const fs::path outPath = doneDir.empty() ? fs::path(outputDir) : fs::path(doneDir);
             std::error_code fileEc;
-            const bool hasDrums = fs::exists(outPath / "Drums.wav", fileEc);
-            const bool hasInst = fs::exists(outPath / "Instruments.wav", fileEc);
-            const bool hasVocals = fs::exists(outPath / "Vocals.wav", fileEc);
-            if (exitedZero && hasDrums && hasInst && hasVocals) {
+            const auto expectedFiles = getExpectedStemFilenames(mode);
+            bool allExpectedExist = true;
+            for (const auto& fname : expectedFiles) {
+                if (!fs::exists(outPath / fname, fileEc)) {
+                    allExpectedExist = false;
+                    break;
+                }
+            }
+            if (exitedZero && allExpectedExist) {
                 result.success = true;
                 result.outputDir = outPath.string();
             } else {
@@ -423,7 +439,7 @@ bool YouTubeStemService::startWorker(const std::vector<std::string>& extraArgs,
                     } else if (!stderrSnippet.empty()) {
                         result.error = "Stem extraction failed: " + stderrSnippet;
                     } else {
-                        result.error = "Stem extraction failed before generating Drums.wav, Instruments.wav, and Vocals.wav.";
+                        result.error = "Stem extraction failed before generating all expected FLAC stems.";
                     }
                 }
             }

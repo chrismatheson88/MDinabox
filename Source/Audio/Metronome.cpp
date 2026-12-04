@@ -130,25 +130,45 @@ void Metronome::setSections(const std::vector<SongSection>& sections) {
     overrideAnnouncementBar_ = -1;
     overrideAnnouncementKey_.clear();
     leadingCountBars_ = 0;
+    leadingPreSongBars_ = 0;
+    postPreSongCountBars_ = 0;
 
-    // Count consecutive leading "count" sections from the start of the audio files
+    // Detect leading "Pre Song" section(s) followed by manual-length "Count" section(s)
     size_t idx = 0;
-    while (idx < sections.size() && sections[idx].isCountSection()) {
-        leadingCountBars_ += std::max(1, sections[idx].lengthBars);
+    while (idx < sections.size() && sections[idx].isPreSongSection()) {
+        leadingPreSongBars_ += std::max(1, sections[idx].lengthBars);
         ++idx;
     }
 
-    const int audioStartBar = (leadingCountBars_ > 0) ? 0 : 2;
-    if (leadingCountBars_ == 0) {
-        // No leading "count" section in the audio: keep standard 2-bar count-in before bar 0 of audio
-        sectionCountWindows_.push_back({ 0, 2 });
+    if (leadingPreSongBars_ > 0) {
+        while (idx < sections.size() && sections[idx].isCountSection()) {
+            postPreSongCountBars_ += std::max(1, sections[idx].lengthBars);
+            ++idx;
+        }
+    } else {
+        // Standard song: count consecutive leading "count" sections from the start of the audio files
+        while (idx < sections.size() && sections[idx].isCountSection()) {
+            leadingCountBars_ += std::max(1, sections[idx].lengthBars);
+            ++idx;
+        }
     }
 
-    // Add count windows for every "count" section and announcements at bar (start - 1) for every non-count section
+    const int prependedCountBars = (leadingPreSongBars_ > 0) ? 0 : std::max(0, 2 - leadingCountBars_);
+    const int audioStartBar = prependedCountBars;
+    if (prependedCountBars > 0) {
+        // Ensure at least 2 bars of count-in at song start:
+        // - 0 leading count bars -> prepend 2 bars [0, 2)
+        // - 1 leading count bar  -> prepend 1 bar [0, 1), merging with the audio's 1-bar Count [1, 2) into [0, 2)
+        sectionCountWindows_.push_back({ 0, prependedCountBars });
+    }
+
+    // Add count windows for every "count" section and announcements at bar (start - 1) for every non-count/non-pre-song section
     int cursorBar = audioStartBar;
     for (const auto& sec : sections) {
         int len = std::max(1, sec.lengthBars);
-        if (sec.isCountSection()) {
+        if (sec.isPreSongSection()) {
+            // Silent click loop before song audio; never spoken as a count-in or section cue
+        } else if (sec.isCountSection()) {
             if (!sectionCountWindows_.empty() &&
                 sectionCountWindows_.back().startBar + sectionCountWindows_.back().lengthBars == cursorBar) {
                 sectionCountWindows_.back().lengthBars += len;
@@ -325,7 +345,7 @@ std::string Metronome::getCountInVoiceWordForBeat(int bar, int beatInBar) const 
         return (curBeatInBar >= 0 && curBeatInBar < 12) ? words[curBeatInBar] : "";
     };
 
-    if (useSectionCountIn_ && !sectionCountWindows_.empty()) {
+    if (useSectionCountIn_ && (!sectionCountWindows_.empty() || leadingPreSongBars_ > 0)) {
         for (const auto& w : sectionCountWindows_) {
             if (bar >= w.startBar && bar < w.startBar + w.lengthBars) {
                 return wordForWindow(w, bar, beatInBar);
@@ -349,6 +369,10 @@ void Metronome::setEighthClickGain(float gain) {
 
 void Metronome::setSixteenthClickGain(float gain) {
     sixteenthClickGain_ = std::max(0.0f, std::min(4.0f, gain));
+}
+
+void Metronome::setClickAccentEnabled(bool enabled) {
+    enableAccent_ = enabled;
 }
 
 void Metronome::setClickSubdivisions(bool enableEighths, bool enableSixteenths) {
@@ -397,9 +421,13 @@ void Metronome::updateTimingParameters() {
     pulseCountPerBarAtomic_.store(pulseCountPerBar_, std::memory_order_relaxed);
     sampleRateAtomic_.store(sampleRate_, std::memory_order_relaxed);
 
-    const bool hasLeadingCount = (useSectionCountIn_ && leadingCountBars_ > 0);
-    const int prependedCountBars = hasLeadingCount ? 0 : 2;
-    const int initialCountBars = hasLeadingCount ? leadingCountBars_ : 2;
+    const int effectiveLeadingPreSong = useSectionCountIn_ ? leadingPreSongBars_ : 0;
+    const int effectivePostPreSongCount = useSectionCountIn_ ? postPreSongCountBars_ : 0;
+    const int effectiveLeadingCount = useSectionCountIn_ ? leadingCountBars_ : 0;
+    const int prependedCountBars = (effectiveLeadingPreSong > 0) ? 0 : std::max(0, 2 - effectiveLeadingCount);
+    const int initialCountBars = (effectiveLeadingPreSong > 0)
+                                     ? (effectiveLeadingPreSong + effectivePostPreSongCount)
+                                     : std::max(2, effectiveLeadingCount);
 
     const double effectiveBase = tempoPoints_.empty()
                                      ? static_cast<double>(std::max(1, tempo_))
@@ -444,7 +472,7 @@ void Metronome::renderBlock(juce::AudioBuffer<float>& outputBuffer, int startSam
             currentBar_ = static_cast<int>(beatIndex / pulseCountPerBar_);
 
             const bool isSixEight = isCompound_ && pulseCountPerBar_ == 6;
-            const bool isAccent = (isCompound_ && !isSixEight) ? (beatInBar % 3 == 0) : (beatInBar == 0);
+            const bool isAccent = enableAccent_ && ((isCompound_ && !isSixEight) ? (beatInBar % 3 == 0) : (beatInBar == 0));
             const bool isCompoundSubdivision = isCompound_ && (beatInBar % 3 != 0);
             if (numOutputChannels > 0) {
                 if (isAccent) {

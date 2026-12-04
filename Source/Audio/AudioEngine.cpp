@@ -135,6 +135,9 @@ void AudioEngine::loadEmbeddedClicksLocked() {
     auto accentClick = loadWavFromMemory(BinaryData::accent_wav, BinaryData::accent_wavSize);
     auto eighthClick = loadWavFromMemory(BinaryData::eighth_wav, BinaryData::eighth_wavSize);
     auto sixteenthClick = loadWavFromMemory(BinaryData::sixteenth_wav, BinaryData::sixteenth_wavSize);
+    const float primaryBoost = juce::Decibels::decibelsToGain(6.0f);
+    quarterClick.applyGain(primaryBoost);
+    accentClick.applyGain(primaryBoost);
     metronome_.loadClickSamples(quarterClick, accentClick, eighthClick, sixteenthClick);
 }
 
@@ -384,6 +387,11 @@ bool AudioEngine::selectClickPack(const std::string& packName) {
     if (eighthBuf.getNumSamples() == 0 && quarterBuf.getNumSamples() > 0) eighthBuf = quarterBuf;
     if (sixteenthBuf.getNumSamples() == 0 && quarterBuf.getNumSamples() > 0) sixteenthBuf = quarterBuf;
 
+    // Boost accent and normal (quarter) clicks by +6 dB while leaving 8th/16th subdivisions unchanged
+    const float primaryBoost = juce::Decibels::decibelsToGain(6.0f);
+    if (quarterBuf.getNumSamples() > 0) quarterBuf.applyGain(primaryBoost);
+    if (accentBuf.getNumSamples() > 0) accentBuf.applyGain(primaryBoost);
+
     std::lock_guard<std::mutex> lock(audioMutex_);
     if (quarterBuf.getNumSamples() > 0 && accentBuf.getNumSamples() > 0) {
         metronome_.loadClickSamples(quarterBuf, accentBuf, eighthBuf, sixteenthBuf);
@@ -601,7 +609,7 @@ std::vector<std::string> AudioEngine::extractTrackPaths(const Song& song) {
     paths.reserve(song.tracks.size());
     for (const auto& t : song.tracks) {
         if (!t.filePath.empty()) {
-            paths.push_back(t.filePath);
+            paths.push_back(AudioAttachmentService::resolveTrackPath(t.filePath));
         }
     }
     return paths;
@@ -675,7 +683,7 @@ std::shared_ptr<AudioEngine::CachedSongAudio> AudioEngine::decodeSongAudio(const
         futures.reserve(batchEnd - offset);
 
         for (size_t i = offset; i < batchEnd; ++i) {
-            std::string path = validTracks[i].filePath;
+            std::string path = AudioAttachmentService::resolveTrackPath(validTracks[i].filePath);
             double sr = cached->sampleRate;
             futures.push_back(std::async(std::launch::async, [path, sr]() {
                 return StreamingAudioTrack::createFromFile(path, sr);
@@ -750,6 +758,7 @@ void AudioEngine::applyCachedAudio(const std::shared_ptr<CachedSongAudio>& cache
             metronome_.setTempo(overrideSettings->tempo);
             metronome_.setTimeSignature(overrideSettings->timeSignature);
             metronome_.setSections(overrideSettings->sections);
+            metronome_.setClickAccentEnabled(overrideSettings->clickAccent);
             metronome_.setClickSubdivisions(overrideSettings->clickEighths, overrideSettings->clickSixteenths);
             metronome_.setEighthClickGain(overrideSettings->clickEighthsGain);
             metronome_.setSixteenthClickGain(overrideSettings->clickSixteenthsGain);
@@ -922,7 +931,12 @@ void AudioEngine::updateSectionPrefetchLocked(int targetSectionIndex) {
 
     const auto& targetSpan = sectionSpans_[static_cast<size_t>(targetSectionIndex)];
     const int64_t audioStartFrame = getAudioStartFrameLocked();
-    const int64_t targetTimelineFrame = metronome_.getFrameForBar(static_cast<double>(targetSpan.startBar));
+    // When pre-selecting a start section before playback, prefetch 1 bar earlier so the
+    // 1-bar count-in fade-in audio is already resident in memory when Play is pressed.
+    const int prefetchBar = (!isPlaying_.load() && !targetSpan.isCount && targetSpan.startBar >= 1)
+                                ? (targetSpan.startBar - 1)
+                                : targetSpan.startBar;
+    const int64_t targetTimelineFrame = metronome_.getFrameForBar(static_cast<double>(prefetchBar));
     const int64_t targetOutTrackFrame = std::max<int64_t>(0, targetTimelineFrame - audioStartFrame);
 
     const int origTempo = originalTrackTempo_.load(std::memory_order_relaxed);
@@ -1132,7 +1146,8 @@ void AudioEngine::clearAllCachedAudio() {
         clickLoop_.reset();
         clickLoopEnabled_.store(true, std::memory_order_relaxed);
         clickRestartQueued_.store(false, std::memory_order_relaxed);
-        trackMuteUntilFrame_ = 0;
+        sectionStartFadeStartFrame_ = 0;
+        sectionStartFadeEndFrame_ = 0;
         isSectionStartCountInAtomic_.store(false, std::memory_order_relaxed);
         maxSongLengthFrames_ = 0;
         hasTracks_.store(false, std::memory_order_relaxed);
@@ -1200,6 +1215,7 @@ void AudioEngine::loadSong(const Song& song) {
             metronome_.setTempo(song.tempo);
             metronome_.setTimeSignature(song.timeSignature);
             metronome_.setSections(song.sections);
+            metronome_.setClickAccentEnabled(song.clickAccent);
             metronome_.setClickSubdivisions(song.clickEighths, song.clickSixteenths);
             metronome_.setEighthClickGain(song.clickEighthsGain);
             metronome_.setSixteenthClickGain(song.clickSixteenthsGain);
@@ -1276,6 +1292,7 @@ void AudioEngine::loadSong(const Song& song) {
         metronome_.setTempo(song.tempo);
         metronome_.setTimeSignature(song.timeSignature);
         metronome_.setSections(song.sections);
+        metronome_.setClickAccentEnabled(song.clickAccent);
         metronome_.setClickSubdivisions(song.clickEighths, song.clickSixteenths);
         metronome_.setEighthClickGain(song.clickEighthsGain);
         metronome_.setSixteenthClickGain(song.clickSixteenthsGain);
@@ -1328,7 +1345,8 @@ void AudioEngine::setUseTracks(bool enabled) {
         clickLoop_.reset();
         clickLoopEnabled_.store(true, std::memory_order_relaxed);
         clickRestartQueued_.store(false, std::memory_order_relaxed);
-        trackMuteUntilFrame_ = 0;
+        sectionStartFadeStartFrame_ = 0;
+        sectionStartFadeEndFrame_ = 0;
         isSectionStartCountInAtomic_.store(false, std::memory_order_relaxed);
     }
 }
@@ -1340,9 +1358,30 @@ void AudioEngine::rebuildSectionSpansLocked(const std::vector<SongSection>& sect
     clearSelectedStartSectionLocked();
 }
 
+void AudioEngine::armPreSongLoopLocked() {
+    if (sectionSpans_.empty() || !sectionSpans_[0].isPreSong) {
+        preSongLoopActive_ = false;
+        preSongLoopActiveAtomic_.store(false, std::memory_order_relaxed);
+        return;
+    }
+    preSongLoopActive_ = true;
+    preSongLoopActiveAtomic_.store(true, std::memory_order_relaxed);
+    queuedSectionIndex_ = 0;
+    queuedJumpBoundaryBar_ = sectionSpans_[0].endBar;
+    queuedSectionIndexAtomic_.store(0, std::memory_order_relaxed);
+    if (sectionSpans_[0].endBar >= 1) {
+        // Suppress any guide announcement at the end of Pre Song while looping
+        metronome_.setQueuedAnnouncementOverride(sectionSpans_[0].endBar - 1, "");
+    } else {
+        metronome_.clearQueuedAnnouncementOverride();
+    }
+}
+
 void AudioEngine::clearQueuedSectionLocked() {
     queuedSectionIndex_ = -1;
     queuedJumpBoundaryBar_ = -1;
+    preSongLoopActive_ = false;
+    preSongLoopActiveAtomic_.store(false, std::memory_order_relaxed);
     queuedSectionIndexAtomic_.store(-1, std::memory_order_relaxed);
     metronome_.clearQueuedAnnouncementOverride();
     if (isPlaying_.load(std::memory_order_relaxed)) {
@@ -1394,6 +1433,13 @@ void AudioEngine::skipSection(int delta) {
         return;
     }
 
+    if (nextQueued == 0 && ctx.currentSectionIndex == 0 && sectionSpans_[0].isPreSong) {
+        armPreSongLoopLocked();
+        return;
+    }
+
+    preSongLoopActive_ = false;
+    preSongLoopActiveAtomic_.store(false, std::memory_order_relaxed);
     queuedSectionIndex_ = nextQueued;
     queuedJumpBoundaryBar_ = ctx.boundaryBar;
     queuedSectionIndexAtomic_.store(nextQueued, std::memory_order_relaxed);
@@ -1402,7 +1448,7 @@ void AudioEngine::skipSection(int delta) {
     const auto& targetSpan = sectionSpans_[static_cast<size_t>(nextQueued)];
     const int cueBar = ctx.boundaryBar - 1;
     if (cueBar >= 0) {
-        metronome_.setQueuedAnnouncementOverride(cueBar, targetSpan.isCount ? "" : targetSpan.normalizedKey);
+        metronome_.setQueuedAnnouncementOverride(cueBar, (targetSpan.isCount || targetSpan.isPreSong) ? "" : targetSpan.normalizedKey);
     } else {
         metronome_.clearQueuedAnnouncementOverride();
     }
@@ -1458,6 +1504,13 @@ void AudioEngine::toggleRepeatCurrentSection() {
         return;
     }
 
+    if (nextQueued == 0 && ctx.currentSectionIndex == 0 && sectionSpans_[0].isPreSong) {
+        armPreSongLoopLocked();
+        return;
+    }
+
+    preSongLoopActive_ = false;
+    preSongLoopActiveAtomic_.store(false, std::memory_order_relaxed);
     queuedSectionIndex_ = nextQueued;
     queuedJumpBoundaryBar_ = ctx.boundaryBar;
     queuedSectionIndexAtomic_.store(nextQueued, std::memory_order_relaxed);
@@ -1466,7 +1519,7 @@ void AudioEngine::toggleRepeatCurrentSection() {
     const auto& targetSpan = sectionSpans_[static_cast<size_t>(nextQueued)];
     const int cueBar = ctx.boundaryBar - 1;
     if (cueBar >= 0) {
-        metronome_.setQueuedAnnouncementOverride(cueBar, targetSpan.isCount ? "" : targetSpan.normalizedKey);
+        metronome_.setQueuedAnnouncementOverride(cueBar, (targetSpan.isCount || targetSpan.isPreSong) ? "" : targetSpan.normalizedKey);
     } else {
         metronome_.clearQueuedAnnouncementOverride();
     }
@@ -1498,6 +1551,13 @@ void AudioEngine::selectOrQueueSection(int sectionIndex) {
         return;
     }
 
+    if (nextQueued == 0 && ctx.currentSectionIndex == 0 && sectionSpans_[0].isPreSong) {
+        armPreSongLoopLocked();
+        return;
+    }
+
+    preSongLoopActive_ = false;
+    preSongLoopActiveAtomic_.store(false, std::memory_order_relaxed);
     queuedSectionIndex_ = nextQueued;
     queuedJumpBoundaryBar_ = ctx.boundaryBar;
     queuedSectionIndexAtomic_.store(nextQueued, std::memory_order_relaxed);
@@ -1506,7 +1566,7 @@ void AudioEngine::selectOrQueueSection(int sectionIndex) {
     const auto& targetSpan = sectionSpans_[static_cast<size_t>(nextQueued)];
     const int cueBar = ctx.boundaryBar - 1;
     if (cueBar >= 0) {
-        metronome_.setQueuedAnnouncementOverride(cueBar, targetSpan.isCount ? "" : targetSpan.normalizedKey);
+        metronome_.setQueuedAnnouncementOverride(cueBar, (targetSpan.isCount || targetSpan.isPreSong) ? "" : targetSpan.normalizedKey);
     } else {
         metronome_.clearQueuedAnnouncementOverride();
     }
@@ -1524,16 +1584,15 @@ AudioEngine::TimelineLayoutSnapshot AudioEngine::getTimelineLayout() {
 
 int64_t AudioEngine::getAudioStartFrameLocked() const {
     const bool structuredTimeline = isStructuredTimelineMode();
-    const bool leadingCount = hasLeadingCountSection_.load(std::memory_order_relaxed);
-    const int prependedCountBars = (structuredTimeline && leadingCount) ? 0 : 2;
+    const int audioOriginBar = structuredTimeline ? metronome_.getAudioOriginBar() : 2;
     const double anchorSec = std::max(0.0, activeAudioAnchorSeconds_);
     const int anchorBar = std::max(1, activeAudioAnchorBar_);
 
     if (anchorSec <= 1e-6 && anchorBar <= 1) {
-        return (structuredTimeline && leadingCount) ? 0 : metronome_.getTotalCountInFrames();
+        return metronome_.getFrameForBar(static_cast<double>(audioOriginBar));
     }
 
-    const double anchorTimelineBar = static_cast<double>(prependedCountBars + (anchorBar - 1));
+    const double anchorTimelineBar = static_cast<double>(audioOriginBar + (anchorBar - 1));
     const int64_t anchorTimelineFrame = metronome_.getFrameForBar(anchorTimelineBar);
 
     const double sr = currentSampleRate_.load(std::memory_order_relaxed);
@@ -1550,6 +1609,12 @@ int64_t AudioEngine::getAudioStartFrameLocked() const {
     return anchorTimelineFrame - anchorOutFrames;
 }
 
+int64_t AudioEngine::getAudioGateFrameLocked() const {
+    if (!isStructuredTimelineMode()) return 0;
+    const int gateBar = metronome_.getAudioGateBar();
+    return (gateBar > 0) ? metronome_.getFrameForBar(static_cast<double>(gateBar)) : 0;
+}
+
 void AudioEngine::updateTimelineMetricsLocked() {
     const bool hasMap = metronome_.hasTempoAutomation();
     hasTempoAutomation_.store(hasMap, std::memory_order_relaxed);
@@ -1562,13 +1627,17 @@ void AudioEngine::updateTimelineMetricsLocked() {
     const double anchorSec = std::max(0.0, activeAudioAnchorSeconds_);
     const int anchorBar = std::max(1, activeAudioAnchorBar_);
     const double anchorSrcFrames = anchorSec * effSr;
+    const int audioOriginInSectionGrid = isStructuredTimelineMode()
+                                             ? std::max(0, metronome_.getAudioOriginBar() - metronome_.getPrependedCountBars())
+                                             : 0;
 
-    // Offset (in original-tempo frames) of WAV sample 0 relative to Audio Bar 1 Beat 1
+    // Offset (in original-tempo frames) of WAV sample 0 relative to Bar 0 of the section grid
     double origAudioStartOffsetFrames = 0.0;
-    if (anchorSec > 1e-6 || anchorBar > 1) {
+    if (anchorSec > 1e-6 || anchorBar > 1 || audioOriginInSectionGrid > 0) {
+        const double anchorBarZeroInGrid = static_cast<double>(audioOriginInSectionGrid + (anchorBar - 1));
         const double anchorBarOrigFrames = hasMap
-                                               ? metronome_.getOriginalAudioBarFrameOffset(static_cast<double>(anchorBar - 1))
-                                               : (static_cast<double>(anchorBar - 1) * static_cast<double>(std::max<int64_t>(1, origFpb)));
+                                               ? metronome_.getOriginalAudioBarFrameOffset(anchorBarZeroInGrid)
+                                               : (anchorBarZeroInGrid * static_cast<double>(std::max<int64_t>(1, origFpb)));
         origAudioStartOffsetFrames = anchorBarOrigFrames - anchorSrcFrames;
     }
 
@@ -1715,7 +1784,8 @@ void AudioEngine::play() {
         clearQueuedSectionLocked();
         awaitingTransitionSwap_ = false;
         pendingTransitionTrigger_.store(0, std::memory_order_relaxed);
-        trackMuteUntilFrame_ = 0;
+        sectionStartFadeStartFrame_ = 0;
+        sectionStartFadeEndFrame_ = 0;
         isSectionStartCountInAtomic_.store(false, std::memory_order_relaxed);
         trackJumpFadeSamplesRemaining_ = 0;
         for (auto& t : loadedTracks_) {
@@ -1730,7 +1800,8 @@ void AudioEngine::play() {
         }
 
         // If a later starting section was pre-selected while stopped, begin 1 bar earlier
-        // for that section's normal bar count-in ("<Section>, 2, 3, 4") with tracks muted until Beat 1.
+        // for that section's normal bar count-in ("<Section>, 2, 3, 4") while smoothly fading
+        // backing tracks in over that count-in bar so they reach 100% on Beat 1.
         const bool structuredTimeline = isStructuredTimelineMode();
         clickLoop_.onPlayStarted(structuredTimeline);
         clickLoopEnabled_.store(clickLoop_.loopEnabled, std::memory_order_relaxed);
@@ -1738,20 +1809,22 @@ void AudioEngine::play() {
         if (structuredTimeline && selectedStartSectionIndex_ >= 0 &&
             selectedStartSectionIndex_ < static_cast<int>(sectionSpans_.size())) {
             const auto& targetSpan = sectionSpans_[static_cast<size_t>(selectedStartSectionIndex_)];
+            int64_t streamStartTimelineFrame = metronome_.getFrameForBar(static_cast<double>(targetSpan.startBar));
             if (!targetSpan.isCount && targetSpan.startBar >= 1) {
                 const int64_t countInStartFrame = metronome_.getFrameForBar(static_cast<double>(targetSpan.startBar - 1));
                 const int64_t sectionStartFrame = metronome_.getFrameForBar(static_cast<double>(targetSpan.startBar));
                 metronome_.jumpToFrame(countInStartFrame);
-                trackMuteUntilFrame_ = sectionStartFrame;
+                sectionStartFadeStartFrame_ = countInStartFrame;
+                sectionStartFadeEndFrame_ = sectionStartFrame;
                 isSectionStartCountInAtomic_.store(true, std::memory_order_relaxed);
+                streamStartTimelineFrame = countInStartFrame;
             } else if (targetSpan.startBar > 0) {
                 const int64_t sectionStartFrame = metronome_.getFrameForBar(static_cast<double>(targetSpan.startBar));
                 metronome_.jumpToFrame(sectionStartFrame);
                 trackJumpFadeSamplesRemaining_ = kTrackJumpFadeSamples;
             }
             const int64_t audioStartFrame = getAudioStartFrameLocked();
-            const int64_t sectionFrame = metronome_.getFrameForBar(static_cast<double>(targetSpan.startBar));
-            const int64_t startTrackFrame = std::max<int64_t>(0, sectionFrame - audioStartFrame);
+            const int64_t startTrackFrame = std::max<int64_t>(0, streamStartTimelineFrame - audioStartFrame);
             const int origTempo = originalTrackTempo_.load(std::memory_order_relaxed);
             const int playTempo = metronome_.getPlaybackTempo();
             const double rawRate = (origTempo > 0 && playTempo > 0)
@@ -1766,22 +1839,33 @@ void AudioEngine::play() {
                 }
             }
         } else if (structuredTimeline) {
+            // If this arrangement starts with a "Pre Song" section, default to continuous loop ON
+            // until the user manually disables Repeat/Loop to continue into Count and the song.
+            if (!sectionSpans_.empty() && sectionSpans_[0].isPreSong) {
+                armPreSongLoopLocked();
+            }
+
             const int64_t audioStartFrame = getAudioStartFrameLocked();
-            if (audioStartFrame < 0) {
+            const int64_t audioGateFrame = getAudioGateFrameLocked();
+            const int64_t effectiveStart = std::max(audioStartFrame, audioGateFrame);
+            if (effectiveStart > audioStartFrame) {
+                // Pre-roll audio exceeds the available Count length -> pre-position/prefetch at the cut-in offset
                 const int origTempo = originalTrackTempo_.load(std::memory_order_relaxed);
                 const int playTempo = metronome_.getPlaybackTempo();
                 const double rawRate = (origTempo > 0 && playTempo > 0)
                                            ? (static_cast<double>(playTempo) / static_cast<double>(origTempo))
                                            : 1.0;
                 const double exactRate = std::clamp(rawRate, kEngineMinSpeedRatio, kEngineMaxSpeedRatio);
-                const int64_t startSrcFrame = static_cast<int64_t>(std::llround(static_cast<double>(-audioStartFrame) * exactRate));
+                const int64_t startSrcFrame = static_cast<int64_t>(std::llround(static_cast<double>(effectiveStart - audioStartFrame) * exactRate));
                 for (auto& t : loadedTracks_) {
                     if (t.stream) {
                         t.stream->setPlayheadFrame(startSrcFrame);
                         t.stream->setPrefetchFrame(startSrcFrame);
                     }
                 }
-                trackJumpFadeSamplesRemaining_ = kTrackJumpFadeSamples;
+                if (audioGateFrame == 0) {
+                    trackJumpFadeSamplesRemaining_ = kTrackJumpFadeSamples;
+                }
             }
         }
         syncActiveStreamsLocked(false);
@@ -1821,7 +1905,8 @@ void AudioEngine::stop() {
         clickLoop_.reset();
         clickLoopEnabled_.store(true, std::memory_order_relaxed);
         clickRestartQueued_.store(false, std::memory_order_relaxed);
-        trackMuteUntilFrame_ = 0;
+        sectionStartFadeStartFrame_ = 0;
+        sectionStartFadeEndFrame_ = 0;
         isSectionStartCountInAtomic_.store(false, std::memory_order_relaxed);
         if (!wasPlaying) {
             // Pressing Stop while already stopped clears the pre-selected start section back to bar 1
@@ -2072,6 +2157,11 @@ void AudioEngine::setEighthClickGain(float gain) {
 
 void AudioEngine::setSixteenthClickGain(float gain) {
     metronome_.setSixteenthClickGain(gain);
+}
+
+void AudioEngine::setClickAccentEnabled(bool enabled) {
+    std::lock_guard<std::mutex> lock(audioMutex_);
+    metronome_.setClickAccentEnabled(enabled);
 }
 
 void AudioEngine::setClickSubdivisions(bool enableEighths, bool enableSixteenths) {
@@ -2789,15 +2879,25 @@ void AudioEngine::renderSegmentLocked(int scratchOffset,
                                       int segmentSamples,
                                       int numOutputChannels,
                                       bool playTracks,
-                                      int64_t audioStartFrame) {
+                                      int64_t audioStartFrame,
+                                      int64_t audioGateFrame) {
     const int64_t blockStartFrame = metronome_.getMetronomeFrame();
     const int64_t blockEndFrame = blockStartFrame + segmentSamples;
+    const int64_t effectiveAudioStart = std::max(audioStartFrame, audioGateFrame);
 
-    if (playTracks && blockEndFrame > audioStartFrame && blockStartFrame >= trackMuteUntilFrame_) {
-        const int relOutOffset = static_cast<int>(std::max<int64_t>(0, audioStartFrame - blockStartFrame));
+    if (playTracks && blockEndFrame > effectiveAudioStart) {
+        if (audioGateFrame > audioStartFrame &&
+            blockStartFrame <= audioGateFrame &&
+            blockEndFrame > audioGateFrame &&
+            trackJumpFadeSamplesRemaining_ <= 0) {
+            // Smooth 1.4ms micro-fade-in when cutting into mid-audio right at the end of Pre Song
+            trackJumpFadeSamplesRemaining_ = kTrackJumpFadeSamples;
+        }
+        const int relOutOffset = static_cast<int>(std::max<int64_t>(0, effectiveAudioStart - blockStartFrame));
         const int outOffset = scratchOffset + relOutOffset;
         const int samplesForTrack = segmentSamples - relOutOffset;
-        const int64_t outTrackStartPos = std::max<int64_t>(0, blockStartFrame - audioStartFrame);
+        const int64_t playTimelineStart = blockStartFrame + relOutOffset;
+        const int64_t outTrackStartPos = std::max<int64_t>(0, playTimelineStart - audioStartFrame);
         const int semitones = pitchSemitones_.load(std::memory_order_relaxed);
 
         // Compute exact source-samples-per-output-sample ratio so backing tracks stay 100% locked
@@ -3085,6 +3185,22 @@ void AudioEngine::renderSegmentLocked(int scratchOffset,
             for (auto& lt : loadedTracks_) {
                 if (isTimeStretched || !lt.pitchShiftExcluded) {
                     lt.position = srcPosNow;
+                }
+            }
+        }
+
+        // Smooth 1-bar raised-cosine fade-in when starting partway through the song during the count-in bar
+        if (sectionStartFadeEndFrame_ > sectionStartFadeStartFrame_ &&
+            blockStartFrame < sectionStartFadeEndFrame_ && samplesForTrack > 0) {
+            constexpr double kPi = 3.14159265358979323846;
+            const double fadeStart = static_cast<double>(sectionStartFadeStartFrame_);
+            const double invFadeLen = 1.0 / static_cast<double>(sectionStartFadeEndFrame_ - sectionStartFadeStartFrame_);
+            const int64_t trackBlockStartFrame = blockStartFrame + relOutOffset;
+            for (int i = 0; i < samplesForTrack; ++i) {
+                const double t = std::clamp((static_cast<double>(trackBlockStartFrame + i) - fadeStart) * invFadeLen, 0.0, 1.0);
+                const float env = static_cast<float>(0.5 * (1.0 - std::cos(kPi * t)));
+                for (int ch = 0; ch < numOutputChannels; ++ch) {
+                    renderScratchBuffer_.getWritePointer(ch)[outOffset + i] *= env;
                 }
             }
         }
@@ -3478,6 +3594,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const*,
         std::unique_lock<std::mutex> lock(audioMutex_, std::try_to_lock);
         if (lock.owns_lock()) {
             const int64_t audioStartFrame = getAudioStartFrameLocked();
+            const int64_t audioGateFrame = getAudioGateFrameLocked();
 
             int crossfadeRenderStart = 0;
             bool shouldTriggerAsync = false;
@@ -3531,7 +3648,8 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const*,
 
                         metronome_.reset();
                         clearQueuedSectionLocked();
-                        trackMuteUntilFrame_ = 0;
+                        sectionStartFadeStartFrame_ = 0;
+                        sectionStartFadeEndFrame_ = 0;
                         isSectionStartCountInAtomic_.store(false, std::memory_order_relaxed);
                         trackJumpFadeSamplesRemaining_ = 0;
                         awaitingTransitionSwap_ = true;
@@ -3541,7 +3659,8 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const*,
                     } else if (hasNextSong && transitionMode == SongTransitionMode::AutoplayNextSong) {
                         metronome_.reset();
                         clearQueuedSectionLocked();
-                        trackMuteUntilFrame_ = 0;
+                        sectionStartFadeStartFrame_ = 0;
+                        sectionStartFadeEndFrame_ = 0;
                         isSectionStartCountInAtomic_.store(false, std::memory_order_relaxed);
                         trackJumpFadeSamplesRemaining_ = 0;
                         awaitingTransitionSwap_ = true;
@@ -3552,7 +3671,8 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const*,
                         isPaused_.store(false);
                         metronome_.reset();
                         clearQueuedSectionLocked();
-                        trackMuteUntilFrame_ = 0;
+                        sectionStartFadeStartFrame_ = 0;
+                        sectionStartFadeEndFrame_ = 0;
                         isSectionStartCountInAtomic_.store(false, std::memory_order_relaxed);
                         trackJumpFadeSamplesRemaining_ = 0;
                         pendingTransitionTrigger_.store(static_cast<int>(TransitionTrigger::CueNext), std::memory_order_release);
@@ -3562,7 +3682,8 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const*,
                         isPaused_.store(false);
                         metronome_.reset();
                         clearQueuedSectionLocked();
-                        trackMuteUntilFrame_ = 0;
+                        sectionStartFadeStartFrame_ = 0;
+                        sectionStartFadeEndFrame_ = 0;
                         isSectionStartCountInAtomic_.store(false, std::memory_order_relaxed);
                         trackJumpFadeSamplesRemaining_ = 0;
                     }
@@ -3575,15 +3696,16 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const*,
 
                     int segmentSamples = remaining;
                     bool jumpAfterSegment = false;
+                    int jumpTargetIdx = -1;
                     int64_t jumpTargetFrame = 0;
 
-                    if (structuredTimeline && trackMuteUntilFrame_ > 0) {
-                        if (curFrame >= trackMuteUntilFrame_) {
-                            trackMuteUntilFrame_ = 0;
+                    if (structuredTimeline && sectionStartFadeEndFrame_ > 0) {
+                        if (curFrame >= sectionStartFadeEndFrame_) {
+                            sectionStartFadeStartFrame_ = 0;
+                            sectionStartFadeEndFrame_ = 0;
                             isSectionStartCountInAtomic_.store(false, std::memory_order_relaxed);
-                            trackJumpFadeSamplesRemaining_ = kTrackJumpFadeSamples;
-                        } else if (curFrame + segmentSamples > trackMuteUntilFrame_) {
-                            segmentSamples = static_cast<int>(trackMuteUntilFrame_ - curFrame);
+                        } else if (curFrame + segmentSamples > sectionStartFadeEndFrame_) {
+                            segmentSamples = static_cast<int>(sectionStartFadeEndFrame_ - curFrame);
                         }
                     }
 
@@ -3593,16 +3715,23 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const*,
                         if (targetIdx < 0 || targetIdx >= static_cast<int>(sectionSpans_.size())) {
                             clearQueuedSectionLocked();
                         } else if (curFrame >= boundaryFrame) {
+                            const bool keepPreSongLoop = preSongLoopActive_ && targetIdx == 0 && sectionSpans_[0].isPreSong;
                             jumpTargetFrame = metronome_.getFrameForBar(static_cast<double>(sectionSpans_[static_cast<size_t>(targetIdx)].startBar));
                             metronome_.jumpToFrame(jumpTargetFrame);
-                            clearQueuedSectionLocked();
-                            trackMuteUntilFrame_ = 0;
+                            if (keepPreSongLoop) {
+                                armPreSongLoopLocked();
+                            } else {
+                                clearQueuedSectionLocked();
+                                trackJumpFadeSamplesRemaining_ = kTrackJumpFadeSamples;
+                            }
+                            sectionStartFadeStartFrame_ = 0;
+                            sectionStartFadeEndFrame_ = 0;
                             isSectionStartCountInAtomic_.store(false, std::memory_order_relaxed);
-                            trackJumpFadeSamplesRemaining_ = kTrackJumpFadeSamples;
                             continue;
                         } else if (curFrame + segmentSamples >= boundaryFrame) {
                             segmentSamples = static_cast<int>(boundaryFrame - curFrame);
                             jumpAfterSegment = true;
+                            jumpTargetIdx = targetIdx;
                             jumpTargetFrame = metronome_.getFrameForBar(static_cast<double>(sectionSpans_[static_cast<size_t>(targetIdx)].startBar));
                         }
                     }
@@ -3665,7 +3794,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const*,
                         }
                     }
 
-                    renderSegmentLocked(rendered, segmentSamples, numOutputChannels, playTracks, audioStartFrame);
+                    renderSegmentLocked(rendered, segmentSamples, numOutputChannels, playTracks, audioStartFrame, audioGateFrame);
                     rendered += segmentSamples;
 
                     if (restartClickAfterSegment) {
@@ -3704,11 +3833,18 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const*,
                     }
 
                     if (jumpAfterSegment) {
+                        const bool keepPreSongLoop = preSongLoopActive_ && jumpTargetIdx == 0 &&
+                                                     !sectionSpans_.empty() && sectionSpans_[0].isPreSong;
                         metronome_.jumpToFrame(jumpTargetFrame);
-                        clearQueuedSectionLocked();
-                        trackMuteUntilFrame_ = 0;
+                        if (keepPreSongLoop) {
+                            armPreSongLoopLocked();
+                        } else {
+                            clearQueuedSectionLocked();
+                            trackJumpFadeSamplesRemaining_ = kTrackJumpFadeSamples;
+                        }
+                        sectionStartFadeStartFrame_ = 0;
+                        sectionStartFadeEndFrame_ = 0;
                         isSectionStartCountInAtomic_.store(false, std::memory_order_relaxed);
-                        trackJumpFadeSamplesRemaining_ = kTrackJumpFadeSamples;
                     }
                 }
             }
@@ -3772,7 +3908,8 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const*,
                     clickLoop_.reset();
                     clickLoopEnabled_.store(true, std::memory_order_relaxed);
                     clickRestartQueued_.store(false, std::memory_order_relaxed);
-                    trackMuteUntilFrame_ = 0;
+                    sectionStartFadeStartFrame_ = 0;
+                    sectionStartFadeEndFrame_ = 0;
                     isSectionStartCountInAtomic_.store(false, std::memory_order_relaxed);
                     trackJumpFadeSamplesRemaining_ = 0;
                     for (auto& t : loadedTracks_) {

@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Download audio from a YouTube URL (or local file) and separate it into three
-phase-locked stereo WAV stems tailored for Tracks:
+"""Download audio from a YouTube URL (or local file) and separate it into
+phase-locked stereo WAV stems tailored for Tracks (always keeping Vocals.wav):
 
-  1. Drums.wav       - Drums / unpitched percussion (excluded from pitch shift)
-  2. Instruments.wav - All non-drum, non-vocal instrumentation (pitch-shifted)
-  3. Vocals.wav      - Isolated vocals (pitch-shifted; mute or use for rehearsal)
+  4-stem mode (htdemucs):
+    Drums.wav, Bass.wav, Other.wav, Vocals.wav
+
+  6-stem mode (htdemucs_6s):
+    Drums.wav, Bass.wav, Guitar.wav, Piano.wav, Other.wav, Vocals.wav
 
 Stdout protocol (UTF-8 line-based, flushed immediately):
   TITLE <title>
@@ -23,7 +25,7 @@ import sys
 import tempfile
 import urllib.parse
 import wave
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -121,19 +123,30 @@ def find_ffmpeg() -> str:
     )
 
 
-def combine_stems(
-    sources: np.ndarray, source_names: List[str]
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Combine separated stems into (drums, instruments, vocals).
+STEM_ORDER_4 = ["Drums", "Bass", "Other", "Vocals"]
+STEM_ORDER_6 = ["Drums", "Bass", "Guitar", "Piano", "Other", "Vocals"]
 
-    Args:
-        sources: Array of shape (num_sources, channels, frames), float32/float64.
-        source_names: List of stem names matching axis 0 (e.g. ['drums', 'bass', 'other', 'vocals']).
 
-    Returns:
-        Tuple (drums, instruments, vocals), each float32 with shape (channels, frames).
-        If peak exceeds 0.99, all outputs share a single attenuation scale factor
-        to prevent clipping while preserving exact relative mix balance.
+def expected_stem_names(stem_count: int) -> List[str]:
+    return list(STEM_ORDER_6 if int(stem_count) == 6 else STEM_ORDER_4)
+
+
+def model_for_stem_count(stem_count: int, explicit_model: Optional[str] = None) -> str:
+    if explicit_model and explicit_model.strip():
+        return explicit_model.strip()
+    return "htdemucs_6s" if int(stem_count) == 6 else "htdemucs"
+
+
+def prepare_stems(
+    sources: np.ndarray, source_names: List[str], stem_count: int = 4
+) -> Dict[str, np.ndarray]:
+    """Map separated Demucs stems into 4 or 6 named stereo outputs, always keeping Vocals.
+
+    4-stem output keys: Drums, Bass, Other, Vocals
+    6-stem output keys: Drums, Bass, Guitar, Piano, Other, Vocals
+
+    If any stem exceeds 0.99 peak, all outputs share a single attenuation scale factor
+    to prevent clipping while preserving exact relative mix balance.
     """
     arr = np.asarray(sources, dtype=np.float32)
     if arr.ndim != 3:
@@ -145,36 +158,37 @@ def combine_stems(
     if "drums" not in lower_names:
         raise ValueError(f"Model sources {source_names} do not include a 'drums' stem")
 
-    drums_idx = lower_names.index("drums")
-    drums = arr[drums_idx].copy()
+    use_six = int(stem_count) == 6
+    target_names = expected_stem_names(6 if use_six else 4)
+    shape = arr[0].shape
+    stems: Dict[str, np.ndarray] = {
+        name: np.zeros(shape, dtype=np.float32) for name in target_names
+    }
 
-    vocals = np.zeros_like(drums, dtype=np.float32)
-    instruments = np.zeros_like(drums, dtype=np.float32)
-    included_any_inst = False
-    for idx, name in enumerate(lower_names):
-        if name == "drums":
-            continue
-        if name in ("vocals", "vocal"):
-            vocals += arr[idx]
-            continue
-        instruments += arr[idx]
-        included_any_inst = True
+    for idx, raw_name in enumerate(lower_names):
+        if raw_name == "drums":
+            stems["Drums"] += arr[idx]
+        elif raw_name == "bass":
+            stems["Bass"] += arr[idx]
+        elif raw_name in ("vocals", "vocal"):
+            stems["Vocals"] += arr[idx]
+        elif use_six and raw_name == "guitar":
+            stems["Guitar"] += arr[idx]
+        elif use_six and raw_name == "piano":
+            stems["Piano"] += arr[idx]
+        else:
+            stems["Other"] += arr[idx]
 
-    if not included_any_inst:
-        raise ValueError(f"Model sources {source_names} do not include non-drum instrumental stems")
-
-    peak = float(max(np.max(np.abs(drums)), np.max(np.abs(instruments)), np.max(np.abs(vocals))))
+    peak = float(max(np.max(np.abs(v)) for v in stems.values()))
     if peak > 0.99:
         scale = 0.99 / peak
-        drums *= scale
-        instruments *= scale
-        vocals *= scale
+        for name in target_names:
+            stems[name] *= scale
 
-    return drums, instruments, vocals
+    return stems
 
 
-def write_stereo_wav_int16(path: str, audio: np.ndarray, sample_rate: int) -> None:
-    """Atomically write a (channels, frames) float array as 16-bit PCM stereo WAV."""
+def _normalize_stereo_float(audio: np.ndarray) -> np.ndarray:
     arr = np.asarray(audio, dtype=np.float32)
     if arr.ndim == 1:
         stereo = np.stack([arr, arr], axis=1)
@@ -190,8 +204,12 @@ def write_stereo_wav_int16(path: str, audio: np.ndarray, sample_rate: int) -> No
             stereo = np.stack([arr[0], arr[1]], axis=1)
     else:
         raise ValueError(f"Unsupported audio shape {arr.shape}")
+    return np.clip(stereo, -1.0, 1.0)
 
-    stereo = np.clip(stereo, -1.0, 1.0)
+
+def write_stereo_wav_int16(path: str, audio: np.ndarray, sample_rate: int) -> None:
+    """Atomically write a (channels, frames) float array as 16-bit PCM stereo WAV."""
+    stereo = _normalize_stereo_float(audio)
     pcm = np.rint(stereo * 32767.0).astype("<i2")
 
     out_dir = os.path.dirname(os.path.abspath(path))
@@ -202,6 +220,18 @@ def write_stereo_wav_int16(path: str, audio: np.ndarray, sample_rate: int) -> No
         wf.setsampwidth(2)
         wf.setframerate(int(sample_rate))
         wf.writeframes(pcm.tobytes())
+    os.replace(tmp_path, path)
+
+
+def write_stereo_flac_int16(path: str, audio: np.ndarray, sample_rate: int) -> None:
+    """Atomically write a (channels, frames) float array as 16-bit lossless stereo FLAC."""
+    import soundfile as sf  # type: ignore
+
+    stereo = _normalize_stereo_float(audio)
+    out_dir = os.path.dirname(os.path.abspath(path))
+    os.makedirs(out_dir, exist_ok=True)
+    tmp_path = path + ".tmp"
+    sf.write(tmp_path, stereo, int(sample_rate), format="FLAC", subtype="PCM_16")
     os.replace(tmp_path, path)
 
 
@@ -294,9 +324,11 @@ def separate_wav_with_demucs(
     wav_path: str,
     output_dir: str,
     model_name: str,
+    stem_count: int,
     device_pref: str,
     on_progress: Callable[[int, str], None],
-) -> Tuple[str, str, str]:
+    output_format: str = "flac",
+) -> List[str]:
     try:
         import soundfile as sf  # type: ignore
         import torch  # type: ignore
@@ -344,7 +376,7 @@ def separate_wav_with_demucs(
     last_sep_pct = [42]
 
     def _run_model(run_device: str):
-        on_progress(42, f"Separating Drums & Instruments on {run_device.upper()}...")
+        on_progress(42, f"Separating {stem_count} stems on {run_device.upper()}...")
 
         def _cb(info: dict) -> None:
             if info.get("state") != "end":
@@ -361,7 +393,7 @@ def separate_wav_with_demucs(
                 last_sep_pct[0] = pct
                 on_progress(
                     pct,
-                    f"Separating Drums & Instruments ({int(overall_frac * 100)}%)...",
+                    f"Separating {stem_count} stems ({int(overall_frac * 100)}%)...",
                 )
 
         with torch.no_grad():
@@ -388,33 +420,44 @@ def separate_wav_with_demucs(
 
     # estimates shape: (1, num_sources, channels, frames)
     sources_np = estimates[0].detach().cpu().numpy()
-    source_names = list(getattr(model, "sources", ["drums", "bass", "other", "vocals"]))
+    default_sources = (
+        ["drums", "bass", "other", "vocals", "guitar", "piano"]
+        if int(stem_count) == 6
+        else ["drums", "bass", "other", "vocals"]
+    )
+    source_names = list(getattr(model, "sources", default_sources))
 
-    on_progress(93, "Mixing Drums.wav, Instruments.wav & Vocals.wav...")
-    drums, instruments, vocals = combine_stems(sources_np, source_names)
+    fmt = "wav" if str(output_format).strip().lower() == "wav" else "flac"
+    fmt_label = fmt.upper()
+    on_progress(93, f"Preparing {stem_count} lossless stereo {fmt_label} stems...")
+    stems = prepare_stems(sources_np, source_names, stem_count=stem_count)
 
     os.makedirs(output_dir, exist_ok=True)
-    drums_path = os.path.join(output_dir, "Drums.wav")
-    instruments_path = os.path.join(output_dir, "Instruments.wav")
-    vocals_path = os.path.join(output_dir, "Vocals.wav")
+    written_paths: List[str] = []
+    ordered_names = expected_stem_names(stem_count)
+    for idx, stem_name in enumerate(ordered_names):
+        pct = 94 + int(((idx + 1) / float(len(ordered_names))) * 5.0)
+        out_name = f"{stem_name}.{fmt}"
+        on_progress(pct, f"Writing {out_name}...")
+        out_path = os.path.join(output_dir, out_name)
+        if fmt == "wav":
+            write_stereo_wav_int16(out_path, stems[stem_name], sr)
+        else:
+            write_stereo_flac_int16(out_path, stems[stem_name], sr)
+        written_paths.append(out_path)
 
-    on_progress(95, "Writing Drums.wav...")
-    write_stereo_wav_int16(drums_path, drums, sr)
-    on_progress(97, "Writing Instruments.wav...")
-    write_stereo_wav_int16(instruments_path, instruments, sr)
-    on_progress(99, "Writing Vocals.wav...")
-    write_stereo_wav_int16(vocals_path, vocals, sr)
-
-    return drums_path, instruments_path, vocals_path
+    return written_paths
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Extract Drums.wav and Instruments.wav from YouTube or local audio")
+    parser = argparse.ArgumentParser(description="Extract 4 or 6 lossless stereo FLAC/WAV stems (including Vocals) from YouTube or local audio")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--url", help="YouTube video URL")
     group.add_argument("--input-file", help="Local audio file path")
-    parser.add_argument("--output-dir", required=True, help="Directory to write Drums.wav and Instruments.wav")
-    parser.add_argument("--model", default="htdemucs", help="Demucs model name (default: htdemucs)")
+    parser.add_argument("--output-dir", required=True, help="Directory to write extracted stems")
+    parser.add_argument("--stems", type=int, default=4, choices=[4, 6], help="Number of stems: 4 (htdemucs) or 6 (htdemucs_6s)")
+    parser.add_argument("--format", default="flac", choices=["flac", "wav"], help="Output stem audio format (default: flac)")
+    parser.add_argument("--model", default="", help="Optional Demucs model override")
     parser.add_argument("--device", default="auto", choices=["auto", "mps", "cpu"])
     args = parser.parse_args(argv)
 
@@ -445,9 +488,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         convert_to_wav_44100(ffmpeg_exe, src_audio, decoded_wav)
 
         out_dir = os.path.abspath(args.output_dir)
-        separate_wav_with_demucs(decoded_wav, out_dir, args.model, args.device, emit_progress)
+        model_name = model_for_stem_count(args.stems, args.model)
+        separate_wav_with_demucs(decoded_wav, out_dir, model_name, args.stems, args.device, emit_progress, args.format)
 
-        emit_progress(100, "Extracted Drums.wav, Instruments.wav, and Vocals.wav")
+        stem_list = ", ".join(f"{n}.{args.format}" for n in expected_stem_names(args.stems))
+        emit_progress(100, f"Extracted {args.stems} stems: {stem_list}")
         emit(f"DONE {out_dir}")
         return 0
     except KeyboardInterrupt:

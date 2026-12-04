@@ -16,6 +16,7 @@ struct AvailableSectionGroup {
 // names to those with guide cues.
 inline const std::vector<AvailableSectionGroup>& getAvailableSectionGroups() {
     static const std::vector<AvailableSectionGroup> kGroups = {
+        { "Pre Song", { "Pre Song" } },
         { "Count", { "Count" } },
         { "Intro", { "Intro" } },
         { "Verse", {

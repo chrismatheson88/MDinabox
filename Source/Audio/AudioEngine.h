@@ -73,6 +73,7 @@ public:
     void setClickGain(float gain);
     void setEighthClickGain(float gain);
     void setSixteenthClickGain(float gain);
+    void setClickAccentEnabled(bool enabled);
     void setClickSubdivisions(bool enableEighths, bool enableSixteenths);
     void setGuideGain(float gain);
     void setClickChannel(int channel);
@@ -132,6 +133,7 @@ public:
     void toggleRepeatCurrentSection();
     void clearQueuedSection();
     int getQueuedSectionIndex() const { return queuedSectionIndexAtomic_.load(std::memory_order_relaxed); }
+    bool isPreSongLoopActive() const { return preSongLoopActiveAtomic_.load(std::memory_order_relaxed); }
     int getSelectedStartSectionIndex() const { return selectedStartSectionIndexAtomic_.load(std::memory_order_relaxed); }
     bool isInSectionStartCountIn() const { return isSectionStartCountInAtomic_.load(std::memory_order_relaxed); }
     int getSectionCount() const { return sectionCountAtomic_.load(std::memory_order_relaxed); }
@@ -150,6 +152,12 @@ public:
     }
     int getTransitionCrossfadeBars() const {
         return clampCrossfadeBars(transitionCrossfadeBarsAtomic_.load(std::memory_order_relaxed));
+    }
+    bool hasNextSong() const {
+        return hasNextSongAtomic_.load(std::memory_order_relaxed);
+    }
+    bool isAudioDeviceOpen() const {
+        return deviceManager_.getCurrentAudioDevice() != nullptr;
     }
     void setPreserveCrossfadeOnNextLoad(bool preserve) {
         preserveCrossfadeOnNextLoad_.store(preserve, std::memory_order_relaxed);
@@ -296,10 +304,13 @@ private:
     std::vector<SectionSpan> sectionSpans_;
     int queuedSectionIndex_ = -1;
     int queuedJumpBoundaryBar_ = -1;
+    bool preSongLoopActive_ = false;
+    std::atomic<bool> preSongLoopActiveAtomic_{false};
     int selectedStartSectionIndex_ = -1;
     ClickLoopController clickLoop_;
     bool awaitingTransitionSwap_ = false;
-    int64_t trackMuteUntilFrame_ = 0;
+    int64_t sectionStartFadeStartFrame_ = 0;
+    int64_t sectionStartFadeEndFrame_ = 0;
     int trackJumpFadeSamplesRemaining_ = 0;
     static constexpr int kTrackJumpFadeSamples = 64;
     int64_t fadeOutElapsedSamples_ = 0;
@@ -385,13 +396,16 @@ private:
     void rebuildSectionSpansLocked(const std::vector<SongSection>& sections);
     void updateTimelineMetricsLocked();
     int64_t getAudioStartFrameLocked() const;
+    int64_t getAudioGateFrameLocked() const;
+    void armPreSongLoopLocked();
     void clearQueuedSectionLocked();
     void clearSelectedStartSectionLocked();
     void renderSegmentLocked(int scratchOffset,
                              int segmentSamples,
                              int numOutputChannels,
                              bool playTracks,
-                             int64_t audioStartFrame);
+                             int64_t audioStartFrame,
+                             int64_t audioGateFrame);
 
     // Beat-grid anchor preview state (audio-thread safe under anchorPreviewMutex_)
     struct AnchorPreviewState {
