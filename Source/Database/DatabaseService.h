@@ -22,9 +22,10 @@ public:
 
     void ensureSchema();
     const std::string& getDbPath() const { return dbPath_; }
+    static bool migrateLegacyDatabaseFile(const std::string& legacyPath, const std::string& newPath);
     void exportSnapshotToFile(const std::string& destPath);
     void replaceDatabaseFromFile(const std::string& srcPath);
-    void remapTrackPathsToStorageRoot(const std::string& uploadedTracksRoot);
+    void remapTrackPathsToStorageRoot(const std::string& audioTracksRoot);
 
     struct TrackPathRecord {
         int64_t id = 0;
@@ -46,6 +47,19 @@ public:
                               const std::string& key,
                               const std::string& timeSignature);
     void updateSongChordSheetPath(int64_t songId, const std::string& chordSheetPath);
+    bool hasDuplicateChordSheetVersion(int64_t songId,
+                                       const std::string& version,
+                                       std::optional<int64_t> excludeChordSheetId = std::nullopt);
+    SongChordSheet addSongChordSheet(int64_t songId,
+                                     const std::string& name,
+                                     const std::string& filePath,
+                                     const std::string& version = "");
+    bool updateSongChordSheet(int64_t songId,
+                              int64_t chordSheetId,
+                              const std::string& name,
+                              const std::string& filePath,
+                              const std::string& version = "");
+    void deleteSongChordSheet(int64_t songId, int64_t chordSheetId);
     void updateSongPrintSettings(int64_t songId, const SongPrintSettings& settings);
     void updateArrangementBaseParams(int64_t arrangementId,
                                      int tempo,

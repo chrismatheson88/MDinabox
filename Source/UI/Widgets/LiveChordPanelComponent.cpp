@@ -84,9 +84,12 @@ LiveChordPanelComponent::LiveChordPanelComponent() {
 
 LiveChordPanelComponent::~LiveChordPanelComponent() = default;
 
-void LiveChordPanelComponent::setChordProText(const std::string& rawText, const std::string& fallbackKey) {
+void LiveChordPanelComponent::setChordProText(const std::string& rawText,
+                                              const std::string& fallbackKey,
+                                              const std::string& chordFlow) {
     document_ = ChordProParser::parse(rawText);
     sections_ = ChordProParser::extractSections(document_);
+    chordFlow_ = chordFlow;
     baseKey_ = !document_.key.empty() ? document_.key : fallbackKey;
     if (baseKey_.empty()) baseKey_ = "C";
     if (targetKey_.empty()) targetKey_ = baseKey_;
@@ -94,6 +97,11 @@ void LiveChordPanelComponent::setChordProText(const std::string& rawText, const 
     recomputeTransposition();
     rebuildTimelineBlocks();
     layoutBlocks();
+    clearClickLoopAnchor();
+    if (!clickLoopMode_ && !autoScrollEnabled_) {
+        autoScrollEnabled_ = true;
+        updateAutoScrollButtonStyle();
+    }
     if (autoScrollEnabled_) {
         applyPlaybackFocalTarget(true);
     } else if (!blocks_.empty()) {
@@ -104,13 +112,33 @@ void LiveChordPanelComponent::setChordProText(const std::string& rawText, const 
     repaint();
 }
 
+void LiveChordPanelComponent::setChordFlow(const std::string& chordFlow) {
+    if (chordFlow_ == chordFlow) return;
+    chordFlow_ = chordFlow;
+    if (!hasStructuredTimeline_) {
+        rebuildTimelineBlocks();
+        layoutBlocks();
+        clearClickLoopAnchor();
+        if (autoScrollEnabled_) {
+            applyPlaybackFocalTarget(true);
+        } else if (!blocks_.empty()) {
+            activeBlockIndex_ = 0;
+            currentFocalY_ = targetFocalY_ = blocks_[0].startBoundaryY;
+        }
+        updateSectionButtons();
+        repaint();
+    }
+}
+
 void LiveChordPanelComponent::clearChordSheet() {
     document_ = ChordProDocument{};
     sections_.clear();
+    chordFlow_.clear();
     blocks_.clear();
     baseKey_.clear();
     activeBlockIndex_ = -1;
     isUpcomingPreview_ = false;
+    clearClickLoopAnchor();
     currentFocalY_ = 0.0f;
     targetFocalY_ = 0.0f;
     totalContentHeight_ = 0.0f;
@@ -170,6 +198,7 @@ void LiveChordPanelComponent::setTimelineSpans(const std::vector<SectionSpan>& s
 
     timelineSpans_ = spans;
     hasStructuredTimeline_ = hasStructuredTimeline;
+    clearClickLoopAnchor();
     rebuildTimelineBlocks();
     layoutBlocks();
     if (autoScrollEnabled_) {
@@ -179,12 +208,33 @@ void LiveChordPanelComponent::setTimelineSpans(const std::vector<SectionSpan>& s
     repaint();
 }
 
+void LiveChordPanelComponent::setClickLoopMode(bool enabled) {
+    if (clickLoopMode_ == enabled) return;
+    clickLoopMode_ = enabled;
+    clearClickLoopAnchor();
+    if (!clickLoopMode_ && !autoScrollEnabled_) {
+        autoScrollEnabled_ = true;
+    }
+    updateAutoScrollButtonStyle();
+    if (autoScrollEnabled_ && !blocks_.empty()) {
+        applyPlaybackFocalTarget(true);
+    }
+    repaint();
+}
+
 void LiveChordPanelComponent::setAutoScrollEnabled(bool enabled) {
     if (autoScrollEnabled_ == enabled) return;
     autoScrollEnabled_ = enabled;
     updateAutoScrollButtonStyle();
     if (autoScrollEnabled_ && !blocks_.empty()) {
-        applyPlaybackFocalTarget(true);
+        if (clickLoopMode_) {
+            anchorClickLoopToFocalY(currentFocalY_);
+            updateActiveBlockFromFocalY();
+            updateSectionButtons();
+        } else {
+            clearClickLoopAnchor();
+            applyPlaybackFocalTarget(true);
+        }
     }
     repaint();
 }
@@ -206,11 +256,17 @@ void LiveChordPanelComponent::updateAutoScrollButtonStyle() {
     if (autoScrollEnabled_) {
         autoScrollBtn_.setColour(juce::TextButton::buttonColourId, AppTheme::accentGreen.darker(0.22f));
         autoScrollBtn_.setColour(juce::TextButton::textColourOffId, juce::Colours::white);
-        autoScrollBtn_.setTooltip("Auto-Scroll ON - click to switch to Manual scroll (or scroll manually)");
+        autoScrollBtn_.setTooltip(
+            clickLoopMode_
+                ? "Auto-Scroll ON (Click Loop) - manual scrolling continues from the new position; click to stop Auto-Scroll"
+                : "Auto-Scroll ON - click to pause (manual scrolling also pauses Auto-Scroll)");
     } else {
         autoScrollBtn_.setColour(juce::TextButton::buttonColourId, AppTheme::bgPanel);
         autoScrollBtn_.setColour(juce::TextButton::textColourOffId, AppTheme::textMuted);
-        autoScrollBtn_.setTooltip("Auto-Scroll OFF (Manual) - click to resume Auto-Scroll");
+        autoScrollBtn_.setTooltip(
+            clickLoopMode_
+                ? "Auto-Scroll OFF (Manual) - click to resume Auto-Scroll from current position"
+                : "Auto-Scroll OFF (Manual) - click to jump back to live playback position");
     }
 }
 
@@ -241,16 +297,38 @@ void LiveChordPanelComponent::rebuildTimelineBlocks() {
             blocks_.push_back(std::move(blk));
         }
     } else {
-        // Unsectioned / Just-Click mode: show all ChordPro sections in chart order
-        blocks_.reserve(sections_.size());
-        for (size_t i = 0; i < sections_.size(); ++i) {
-            TimelineBlock blk;
-            blk.displayHeader = sections_[i].header;
-            blk.blockType = sections_[i].blockType;
-            blk.chordSectionIndex = static_cast<int>(i);
-            blk.startBar = static_cast<int>(i);
-            blk.endBar = static_cast<int>(i + 1);
-            blocks_.push_back(std::move(blk));
+        // Unsectioned / Click-Loop mode: if arrangement defines a Chord Flow, expand EVERY step in full!
+        const auto flowTokens = ChordProParser::parseFlowTokens(chordFlow_);
+        if (!flowTokens.empty()) {
+            blocks_.reserve(flowTokens.size());
+            int stepIdx = 0;
+            for (const auto& tok : flowTokens) {
+                const int matchIdx = ChordProParser::matchSectionIndex(sections_, tok);
+                if (matchIdx >= 0 && matchIdx < static_cast<int>(sections_.size())) {
+                    const auto& sec = sections_[static_cast<size_t>(matchIdx)];
+                    TimelineBlock blk;
+                    blk.displayHeader = sec.header.empty() ? tok : sec.header;
+                    blk.blockType = sec.blockType;
+                    blk.chordSectionIndex = matchIdx;
+                    blk.startBar = stepIdx;
+                    blk.endBar = stepIdx + 1;
+                    blocks_.push_back(std::move(blk));
+                    ++stepIdx;
+                }
+            }
+        }
+        if (blocks_.empty()) {
+            // Fall back to all ChordPro sections in written chart order
+            blocks_.reserve(sections_.size());
+            for (size_t i = 0; i < sections_.size(); ++i) {
+                TimelineBlock blk;
+                blk.displayHeader = sections_[i].header;
+                blk.blockType = sections_[i].blockType;
+                blk.chordSectionIndex = static_cast<int>(i);
+                blk.startBar = static_cast<int>(i);
+                blk.endBar = static_cast<int>(i + 1);
+                blocks_.push_back(std::move(blk));
+            }
         }
     }
 
@@ -552,6 +630,95 @@ float LiveChordPanelComponent::computeMaxFocalY() const {
     return std::max(0.0f, totalContentHeight_);
 }
 
+void LiveChordPanelComponent::clearClickLoopAnchor() {
+    hasClickLoopAnchor_ = false;
+    clickLoopBarOffset_ = 0.0;
+    clickLoopSecOffset_ = 0.0;
+    clickLoopAnchorFocalY_ = 0.0f;
+}
+
+double LiveChordPanelComponent::computeCurrentClickElapsedSeconds(double bars) const {
+    const double effectiveBpb = playbackCompoundMeter_
+        ? (static_cast<double>(playbackBeatsPerBar_) / 3.0)
+        : static_cast<double>(playbackBeatsPerBar_);
+    const double secondsPerBar = (60.0 / static_cast<double>(std::max(20, playbackTempoBpm_))) *
+                                 std::max(1.0, effectiveBpb);
+    return std::max(0.0, (bars - 2.0) * secondsPerBar);
+}
+
+double LiveChordPanelComponent::focalYToVirtualBar(float focalY) const {
+    if (blocks_.empty()) return 2.0;
+    size_t firstVis = 0;
+    while (firstVis + 1 < blocks_.size() && blocks_[firstVis].isPreSong) {
+        ++firstVis;
+    }
+    if (focalY <= blocks_[firstVis].startBoundaryY) {
+        return static_cast<double>(blocks_[firstVis].startBar);
+    }
+    if (focalY >= blocks_.back().endBoundaryY) {
+        return static_cast<double>(blocks_.back().endBar);
+    }
+    for (size_t i = firstVis; i < blocks_.size(); ++i) {
+        const auto& blk = blocks_[i];
+        if (blk.isPreSong) continue;
+        if (focalY >= blk.startBoundaryY && focalY <= blk.endBoundaryY) {
+            const double spanPx = std::max(1e-3, static_cast<double>(blk.endBoundaryY - blk.startBoundaryY));
+            const double t = std::clamp(static_cast<double>(focalY - blk.startBoundaryY) / spanPx, 0.0, 1.0);
+            return static_cast<double>(blk.startBar) +
+                   t * static_cast<double>(std::max(1, blk.endBar - blk.startBar));
+        }
+    }
+    return static_cast<double>(blocks_.back().endBar);
+}
+
+void LiveChordPanelComponent::anchorClickLoopToFocalY(float focalY) {
+    if (blocks_.empty()) return;
+    const float clampedY = std::clamp(focalY, computeMinFocalY(), computeMaxFocalY());
+    clickLoopAnchorFocalY_ = clampedY;
+    hasClickLoopAnchor_ = true;
+
+    if (hasStructuredTimeline_ && !timelineSpans_.empty()) {
+        const double virtualBar = focalYToVirtualBar(clampedY);
+        const double baseBars = (lastIsPlaying_ && lastTotalBarsElapsed_ >= 2.0) ? lastTotalBarsElapsed_ : 2.0;
+        clickLoopBarOffset_ = virtualBar - baseBars;
+    } else {
+        const float firstY = blocks_[0].startBoundaryY;
+        const float lastY = blocks_.back().endBoundaryY;
+        const double spanPx = std::max(1e-3, static_cast<double>(lastY - firstY));
+        const double progress = std::clamp(static_cast<double>(clampedY - firstY) / spanPx, 0.0, 1.0);
+        const double durSec = static_cast<double>(std::max(15, clickScrollDurationSeconds_));
+        const double targetElapsedSec = progress * durSec;
+        const double baseElapsedSec = (lastIsPlaying_ && lastTotalBarsElapsed_ >= 2.0)
+                                          ? computeCurrentClickElapsedSeconds(lastTotalBarsElapsed_)
+                                          : 0.0;
+        clickLoopSecOffset_ = targetElapsedSec - baseElapsedSec;
+    }
+}
+
+void LiveChordPanelComponent::updateActiveBlockFromFocalY() {
+    if (blocks_.empty()) {
+        activeBlockIndex_ = -1;
+        return;
+    }
+    int found = -1;
+    for (int i = 0; i < static_cast<int>(blocks_.size()); ++i) {
+        const auto& blk = blocks_[static_cast<size_t>(i)];
+        if (blk.isPreSong) continue;
+        if (currentFocalY_ >= blk.startBoundaryY && currentFocalY_ <= blk.endBoundaryY) {
+            found = i;
+            break;
+        }
+    }
+    if (found < 0) {
+        size_t firstVis = 0;
+        while (firstVis + 1 < blocks_.size() && blocks_[firstVis].isPreSong) ++firstVis;
+        found = (currentFocalY_ <= blocks_[firstVis].startBoundaryY)
+                    ? static_cast<int>(firstVis)
+                    : (static_cast<int>(blocks_.size()) - 1);
+    }
+    activeBlockIndex_ = found;
+}
+
 void LiveChordPanelComponent::updatePlaybackPosition(double totalBarsElapsed,
                                                      bool isPlaying,
                                                      int selectedStartSectionIndex,
@@ -565,6 +732,13 @@ void LiveChordPanelComponent::updatePlaybackPosition(double totalBarsElapsed,
     if (!playStateChanged && !startSelectionChanged && !countInChanged && !barMoved &&
         queuedSectionIndex == lastQueuedSection_) {
         return;
+    }
+
+    const bool stoppedNow = (lastIsPlaying_ && !isPlaying);
+    const bool restartedFromBackToStart =
+        (lastIsPlaying_ && isPlaying && lastTotalBarsElapsed_ >= 2.0 && totalBarsElapsed < 2.0);
+    if (stoppedNow || restartedFromBackToStart) {
+        clearClickLoopAnchor();
     }
 
     lastTotalBarsElapsed_ = totalBarsElapsed;
@@ -595,61 +769,78 @@ void LiveChordPanelComponent::applyPlaybackFocalTarget(bool snapImmediately) {
     bool newUpcoming = false;
     float newTargetFocal = targetFocalY_;
 
+    auto findBlockForY = [this, blockCount](float y) -> int {
+        for (int i = 0; i < blockCount; ++i) {
+            const auto& blk = blocks_[static_cast<size_t>(i)];
+            if (blk.isPreSong) continue;
+            if (y >= blk.startBoundaryY && y <= blk.endBoundaryY) {
+                return i;
+            }
+        }
+        return (y <= blocks_[0].startBoundaryY) ? 0 : (blockCount - 1);
+    };
+
     if (!hasStructuredTimeline_ || timelineSpans_.empty()) {
-        // Click-only / Just-Click mode: when playing with Auto-Scroll enabled,
-        // hold during the 2-bar count-in and then smoothly scroll from top to bottom
-        // over the configured default click-scroll duration (Settings).
+        // Unsectioned Click Loop mode: hold during the 2-bar count-in (or at user's scrolled anchor),
+        // then smoothly scroll across the chart over clickScrollDurationSeconds_.
         const float firstY = blocks_[0].startBoundaryY;
         const float lastY = blocks_.back().endBoundaryY;
         if (!lastIsPlaying_ || lastTotalBarsElapsed_ < 2.0) {
-            newActive = 0;
-            newTargetFocal = firstY;
-            newUpcoming = lastIsPlaying_ && (lastTotalBarsElapsed_ < 2.0);
+            if (clickLoopMode_ && hasClickLoopAnchor_) {
+                newTargetFocal = clickLoopAnchorFocalY_;
+                newActive = findBlockForY(newTargetFocal);
+                newUpcoming = lastIsPlaying_ && (lastTotalBarsElapsed_ < 2.0);
+            } else {
+                newActive = 0;
+                newTargetFocal = firstY;
+                newUpcoming = lastIsPlaying_ && (lastTotalBarsElapsed_ < 2.0);
+            }
         } else {
-            const double effectiveBpb = playbackCompoundMeter_
-                ? (static_cast<double>(playbackBeatsPerBar_) / 3.0)
-                : static_cast<double>(playbackBeatsPerBar_);
-            const double secondsPerBar = (60.0 / static_cast<double>(std::max(20, playbackTempoBpm_))) *
-                                         std::max(1.0, effectiveBpb);
-            const double elapsedSec = std::max(0.0, (lastTotalBarsElapsed_ - 2.0) * secondsPerBar);
+            const double elapsedSec = computeCurrentClickElapsedSeconds(lastTotalBarsElapsed_) +
+                                      (clickLoopMode_ && hasClickLoopAnchor_ ? clickLoopSecOffset_ : 0.0);
             const double durSec = static_cast<double>(std::max(15, clickScrollDurationSeconds_));
             const double progress = std::clamp(elapsedSec / durSec, 0.0, 1.0);
             newTargetFocal = firstY + static_cast<float>(progress) * std::max(0.0f, lastY - firstY);
-            newActive = 0;
-            for (int i = 0; i < blockCount; ++i) {
-                if (newTargetFocal >= blocks_[static_cast<size_t>(i)].startBoundaryY &&
-                    newTargetFocal <= blocks_[static_cast<size_t>(i)].endBoundaryY) {
-                    newActive = i;
-                    break;
-                }
-            }
+            newActive = findBlockForY(newTargetFocal);
             if (progress >= 1.0) newActive = blockCount - 1;
             newUpcoming = false;
         }
     } else if (!lastIsPlaying_) {
-        // Stopped / Pre-play: center on selected start section (or first non-Pre-Song, non-Count musical section)
-        int defaultIdx = 0;
-        while (defaultIdx + 1 < blockCount &&
-               (blocks_[static_cast<size_t>(defaultIdx)].isPreSong ||
-                blocks_[static_cast<size_t>(defaultIdx)].isCount)) {
-            ++defaultIdx;
+        if (clickLoopMode_ && hasClickLoopAnchor_) {
+            newTargetFocal = clickLoopAnchorFocalY_;
+            newActive = findBlockForY(newTargetFocal);
+            newUpcoming = false;
+        } else {
+            // Stopped / Pre-play: center on selected start section (or first non-Pre-Song, non-Count musical section)
+            int defaultIdx = 0;
+            while (defaultIdx + 1 < blockCount &&
+                   (blocks_[static_cast<size_t>(defaultIdx)].isPreSong ||
+                    blocks_[static_cast<size_t>(defaultIdx)].isCount)) {
+                ++defaultIdx;
+            }
+            int startIdx = (lastSelectedStartSection_ >= 0 && lastSelectedStartSection_ < blockCount &&
+                            !blocks_[static_cast<size_t>(lastSelectedStartSection_)].isPreSong)
+                ? lastSelectedStartSection_
+                : defaultIdx;
+            newActive = std::clamp(startIdx, 0, blockCount - 1);
+            newTargetFocal = blocks_[static_cast<size_t>(newActive)].startBoundaryY;
+            newUpcoming = false;
         }
-        int startIdx = (lastSelectedStartSection_ >= 0 && lastSelectedStartSection_ < blockCount &&
-                        !blocks_[static_cast<size_t>(lastSelectedStartSection_)].isPreSong)
-            ? lastSelectedStartSection_
-            : defaultIdx;
-        newActive = std::clamp(startIdx, 0, blockCount - 1);
-        newTargetFocal = blocks_[static_cast<size_t>(newActive)].startBoundaryY;
-        newUpcoming = false;
     } else if (lastInSectionStartCountIn_) {
         // 1-bar pre-roll count-in into a chosen start section: hold at its start boundary ready to go
         int startIdx = std::clamp(lastSelectedStartSection_, 0, blockCount - 1);
         newActive = startIdx;
         newTargetFocal = blocks_[static_cast<size_t>(startIdx)].startBoundaryY;
         newUpcoming = true;
+    } else if (clickLoopMode_ && hasClickLoopAnchor_ && lastTotalBarsElapsed_ < 2.0) {
+        // Click Loop 2-bar count-in with user-scrolled anchor: hold at user's scrolled spot until bar 2 begins
+        newTargetFocal = clickLoopAnchorFocalY_;
+        newActive = findBlockForY(newTargetFocal);
+        newUpcoming = true;
     } else {
         // Active continuous playback: interpolate smoothly between startBoundaryY and endBoundaryY
-        const double bars = std::max(0.0, lastTotalBarsElapsed_);
+        const double bars = std::max(
+            0.0, lastTotalBarsElapsed_ + (clickLoopMode_ && hasClickLoopAnchor_ ? clickLoopBarOffset_ : 0.0));
         if (bars < static_cast<double>(blocks_[0].startBar)) {
             // Prepended 2-bar count-in before Section 0: hold at boundary 0 ready for downbeat
             newActive = 0;
@@ -698,6 +889,9 @@ void LiveChordPanelComponent::applyPlaybackFocalTarget(bool snapImmediately) {
 
     if (headerChanged) {
         updateSectionButtons();
+        if (onDisplayedSectionChanged) {
+            onDisplayedSectionChanged();
+        }
     }
     if (headerChanged || std::abs(currentFocalY_ - prevFocal) > 0.05f) {
         repaint();
@@ -747,7 +941,7 @@ void LiveChordPanelComponent::setActivePlaybackSection(const std::string& nowSec
 
 void LiveChordPanelComponent::stepManualSection(int delta) {
     if (blocks_.empty()) return;
-    if (autoScrollEnabled_) {
+    if (!clickLoopMode_ && autoScrollEnabled_) {
         autoScrollEnabled_ = false;
         updateAutoScrollButtonStyle();
     }
@@ -771,7 +965,13 @@ void LiveChordPanelComponent::stepManualSection(int delta) {
 
     targetFocalY_ = blocks_[static_cast<size_t>(activeBlockIndex_)].startBoundaryY;
     currentFocalY_ = targetFocalY_;
+    if (clickLoopMode_ && autoScrollEnabled_) {
+        anchorClickLoopToFocalY(currentFocalY_);
+    }
     updateSectionButtons();
+    if (onDisplayedSectionChanged) {
+        onDisplayedSectionChanged();
+    }
     repaint();
 }
 
@@ -790,6 +990,26 @@ std::string LiveChordPanelComponent::getDisplayedSectionHeader() const {
             }
         }
         return cur.displayHeader;
+    }
+    return {};
+}
+
+std::string LiveChordPanelComponent::getNextDisplayedSectionHeader() const {
+    if (activeBlockIndex_ < 0 || activeBlockIndex_ >= static_cast<int>(blocks_.size())) {
+        return {};
+    }
+    int curIdx = activeBlockIndex_;
+    while (curIdx + 1 < static_cast<int>(blocks_.size()) &&
+           blocks_[static_cast<size_t>(curIdx)].isPreSong) {
+        ++curIdx;
+    }
+    int nextIdx = curIdx + 1;
+    while (nextIdx < static_cast<int>(blocks_.size()) &&
+           blocks_[static_cast<size_t>(nextIdx)].isPreSong) {
+        ++nextIdx;
+    }
+    if (nextIdx < static_cast<int>(blocks_.size())) {
+        return blocks_[static_cast<size_t>(nextIdx)].displayHeader;
     }
     return {};
 }
@@ -816,8 +1036,14 @@ float LiveChordPanelComponent::getBlockLyricsTopY(int blockIndex) const {
 
 bool LiveChordPanelComponent::isBlockLitUp(int blockIndex) const {
     if (blockIndex < 0 || blockIndex >= static_cast<int>(blocks_.size())) return false;
-    if (activeBlockIndex_ < 0) return false;
     if (blocks_[static_cast<size_t>(blockIndex)].isPreSong) return false;
+
+    // On a Click Loop, keep all visible sections fully lit up at 100% brightness
+    if (clickLoopMode_) {
+        return true;
+    }
+
+    if (activeBlockIndex_ < 0) return false;
 
     if (blockIndex == activeBlockIndex_) {
         return true;
@@ -841,7 +1067,8 @@ bool LiveChordPanelComponent::isBlockLitUp(int blockIndex) const {
             if (activeBlk.isCount) {
                 return true;
             }
-            const double bars = std::max(0.0, lastTotalBarsElapsed_);
+            const double bars = std::max(
+                0.0, lastTotalBarsElapsed_ + (clickLoopMode_ && hasClickLoopAnchor_ ? clickLoopBarOffset_ : 0.0));
             if (bars >= static_cast<double>(activeBlk.endBar) - 1.0 &&
                 bars < static_cast<double>(activeBlk.endBar)) {
                 return true;
@@ -862,30 +1089,36 @@ void LiveChordPanelComponent::updateSectionButtons() {
     nextSectionBtn_.setEnabled(firstVis < lastVis && activeBlockIndex_ < lastVis);
 }
 
+void LiveChordPanelComponent::scrollByPixels(float deltaPx) {
+    if (blocks_.empty()) return;
+
+    if (!clickLoopMode_ && autoScrollEnabled_) {
+        autoScrollEnabled_ = false;
+        updateAutoScrollButtonStyle();
+    }
+    const int prevActive = activeBlockIndex_;
+    currentFocalY_ = std::clamp(currentFocalY_ + deltaPx, computeMinFocalY(), computeMaxFocalY());
+    targetFocalY_ = currentFocalY_;
+    updateActiveBlockFromFocalY();
+
+    if (clickLoopMode_ && autoScrollEnabled_) {
+        anchorClickLoopToFocalY(currentFocalY_);
+    }
+    updateSectionButtons();
+    if (activeBlockIndex_ != prevActive && onDisplayedSectionChanged) {
+        onDisplayedSectionChanged();
+    }
+    repaint();
+}
+
 void LiveChordPanelComponent::mouseWheelMove(const juce::MouseEvent& event, const juce::MouseWheelDetails& wheel) {
     if (blocks_.empty()) {
         juce::Component::mouseWheelMove(event, wheel);
         return;
     }
 
-    if (autoScrollEnabled_) {
-        autoScrollEnabled_ = false;
-        updateAutoScrollButtonStyle();
-    }
     const float deltaPx = (wheel.isReversed ? 1.0f : -1.0f) * wheel.deltaY * 140.0f;
-    currentFocalY_ = std::clamp(currentFocalY_ + deltaPx, computeMinFocalY(), computeMaxFocalY());
-    targetFocalY_ = currentFocalY_;
-
-    // Track which block is currently passing the vertical centre
-    for (int i = 0; i < static_cast<int>(blocks_.size()); ++i) {
-        if (currentFocalY_ >= blocks_[static_cast<size_t>(i)].startBoundaryY &&
-            currentFocalY_ <= blocks_[static_cast<size_t>(i)].endBoundaryY) {
-            activeBlockIndex_ = i;
-            break;
-        }
-    }
-    updateSectionButtons();
-    repaint();
+    scrollByPixels(deltaPx);
 }
 
 void LiveChordPanelComponent::paint(juce::Graphics& g) {

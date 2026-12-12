@@ -17,7 +17,7 @@ public:
     MacSleepAssertion& operator=(const MacSleepAssertion&) = delete;
 
     void setOsAssertionEnabled(bool enabled);
-    void setActive(bool active, const std::string& reason = "Tracks Live Playback");
+    void setActive(bool active, const std::string& reason = "MDinabox Live Playback");
     bool isActive() const { return active_; }
 
 private:

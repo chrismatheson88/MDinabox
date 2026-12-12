@@ -40,7 +40,9 @@ struct SetlistEntry {
     std::optional<std::string> overrideKey;
     std::optional<std::string> overrideTimeSignature;
     std::optional<int64_t> arrangementId;
+    std::optional<int64_t> chordSheetId;
     bool justClick = false;
+    PlaybackMode playbackMode = PlaybackMode::Tracks;
     SongTransitionMode transitionMode = SongTransitionMode::StayInCurrentSong;
     int transitionCrossfadeBars = 1;
 
@@ -83,9 +85,43 @@ struct SetlistEntry {
         return eff;
     }
 
+    // Returns the selected arrangement regardless of playback mode,
+    // so arrangement sections, timed autoscroll, tempo/key, and chord sheet flow remain available in Click Loop & Just Guide modes.
     const SongArrangement* getSelectedArrangement() const {
-        if (justClick || !song.has_value()) return nullptr;
+        if (!song.has_value()) return nullptr;
         return song->findArrangement(arrangementId);
+    }
+
+    PlaybackMode getRequestedPlaybackMode() const {
+        if (playbackMode != PlaybackMode::Tracks) return playbackMode;
+        return justClick ? PlaybackMode::ClickLoop : PlaybackMode::Tracks;
+    }
+
+    PlaybackMode getEffectivePlaybackMode() const {
+        const auto* arr = getSelectedArrangement();
+        if (arr == nullptr) {
+            return PlaybackMode::ClickLoop;
+        }
+        const PlaybackMode req = getRequestedPlaybackMode();
+        if (req == PlaybackMode::Tracks && arr->tracks.empty()) {
+            return PlaybackMode::JustGuide;
+        }
+        return req;
+    }
+
+    void setPlaybackMode(PlaybackMode mode) {
+        playbackMode = mode;
+        justClick = (mode == PlaybackMode::ClickLoop);
+    }
+
+    const SongChordSheet* getSelectedChordSheet() const {
+        if (!song.has_value()) return nullptr;
+        return song->findChordSheet(chordSheetId);
+    }
+
+    std::string getEffectiveChordSheetPath() const {
+        if (!song.has_value()) return {};
+        return song->getEffectiveChordSheetPath(chordSheetId);
     }
 
     int getEffectiveTempo() const {

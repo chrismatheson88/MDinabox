@@ -20,7 +20,10 @@ public:
     LiveChordPanelComponent();
     ~LiveChordPanelComponent() override;
 
-    void setChordProText(const std::string& rawText, const std::string& fallbackKey = "");
+    void setChordProText(const std::string& rawText,
+                         const std::string& fallbackKey = "",
+                         const std::string& chordFlow = "");
+    void setChordFlow(const std::string& chordFlow);
     void clearChordSheet();
     bool hasChordSheet() const { return !sections_.empty(); }
 
@@ -33,6 +36,9 @@ public:
 
     void setAutoScrollEnabled(bool enabled);
     bool isAutoScrollEnabled() const { return autoScrollEnabled_; }
+    void setClickLoopMode(bool enabled);
+    bool isClickLoopMode() const { return clickLoopMode_; }
+    void scrollByPixels(float deltaPx);
     void setClickScrollDurationSeconds(int seconds);
     int getClickScrollDurationSeconds() const { return clickScrollDurationSeconds_; }
     void setPlaybackMeterContext(int tempoBpm, int beatsPerBar, bool compoundMeter);
@@ -56,6 +62,7 @@ public:
 
     int getDisplayedSectionIndex() const { return activeBlockIndex_; }
     std::string getDisplayedSectionHeader() const;
+    std::string getNextDisplayedSectionHeader() const;
     bool isShowingUpcomingPreview() const { return isUpcomingPreview_; }
     int getSectionCount() const { return static_cast<int>(blocks_.size()); }
 
@@ -68,6 +75,7 @@ public:
     bool isBlockLitUp(int blockIndex) const;
 
     std::function<void(LiveChordDisplayMode)> onDisplayModeChanged;
+    std::function<void()> onDisplayedSectionChanged;
 
     void paint(juce::Graphics& g) override;
     void resized() override;
@@ -126,11 +134,17 @@ private:
     void updateAutoScrollButtonStyle();
     void stepManualSection(int delta);
     void applyPlaybackFocalTarget(bool snapImmediately);
+    void anchorClickLoopToFocalY(float focalY);
+    void clearClickLoopAnchor();
+    double focalYToVirtualBar(float focalY) const;
+    double computeCurrentClickElapsedSeconds(double bars) const;
+    void updateActiveBlockFromFocalY();
     float computeMaxFocalY() const;
     float computeMinFocalY() const;
 
     ChordProDocument document_;
     std::vector<ChordProSection> sections_;
+    std::string chordFlow_;
     std::vector<SectionSpan> timelineSpans_;
     bool hasStructuredTimeline_ = false;
     std::vector<TimelineBlock> blocks_;
@@ -153,6 +167,11 @@ private:
     int activeBlockIndex_ = -1;
     bool isUpcomingPreview_ = false;
     bool autoScrollEnabled_ = true;
+    bool clickLoopMode_ = false;
+    bool hasClickLoopAnchor_ = false;
+    double clickLoopBarOffset_ = 0.0;
+    double clickLoopSecOffset_ = 0.0;
+    float clickLoopAnchorFocalY_ = 0.0f;
     int clickScrollDurationSeconds_ = 240;
     int playbackTempoBpm_ = 120;
     int playbackBeatsPerBar_ = 4;

@@ -41,6 +41,10 @@ public:
                               bool shouldDrawButtonAsHighlighted,
                               bool shouldDrawButtonAsDown) override;
 
+    int getSliderThumbRadius(juce::Slider& slider) override;
+
+    static juce::Rectangle<float> getVerticalFaderCapBounds(int trackX, int trackWidth, float sliderPos);
+
     void drawLinearSlider(juce::Graphics& g,
                           int x, int y, int width, int height,
                           float sliderPos,
@@ -49,9 +53,19 @@ public:
                           const juce::Slider::SliderStyle style,
                           juce::Slider& slider) override;
 
+    static juce::Font fitFontToWidth(const juce::String& text,
+                                     float maxWidth,
+                                     float maxPointSize,
+                                     float minPointSize,
+                                     bool bold = false);
+
+    juce::Label* createSliderTextBox(juce::Slider& slider) override;
+
     void drawComboBox(juce::Graphics& g, int width, int height, bool isButtonDown,
                       int buttonX, int buttonY, int buttonW, int buttonH,
                       juce::ComboBox& box) override;
+
+    juce::Font getComboBoxFont(juce::ComboBox& box) override;
 
     void positionComboBoxText(juce::ComboBox& box, juce::Label& label) override;
 

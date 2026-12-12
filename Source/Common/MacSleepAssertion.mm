@@ -30,13 +30,13 @@ void MacSleepAssertion::setActive(bool active, const std::string& reason) {
 #if defined(__APPLE__)
             CFStringRef cfReason = CFStringCreateWithCString(
                 kCFAllocatorDefault,
-                reason.empty() ? "Tracks Live Playback" : reason.c_str(),
+                reason.empty() ? "MDinabox Live Playback" : reason.c_str(),
                 kCFStringEncodingUTF8);
             IOPMAssertionID id = kIOPMNullAssertionID;
             IOReturn rc = IOPMAssertionCreateWithName(
                 kIOPMAssertionTypePreventUserIdleDisplaySleep,
                 kIOPMAssertionLevelOn,
-                cfReason ? cfReason : CFSTR("Tracks Live Playback"),
+                cfReason ? cfReason : CFSTR("MDinabox Live Playback"),
                 &id);
             if (cfReason != nullptr) {
                 CFRelease(cfReason);

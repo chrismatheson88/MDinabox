@@ -23,6 +23,10 @@ struct StageSetlistItemSnapshot {
     int tempo = 120;
     std::string key = "C";
     std::string timeSignature = "4/4";
+    std::string rawChordProText; // Attached ChordPro text for one-screen Chord Sheets stage view
+    std::string chordFlow;       // Effective arrangement section order (Just Click chordFlow or Guided sections)
+    int printColumns = -1;       // -1 = auto (1 col if fits on 1 screen, else 2 cols), 1 = 1 col, 2 = 2 cols
+    int printCapoFret = 0;       // Optional saved Capo fret (0 = off)
 };
 
 struct StageSongSnapshot {
@@ -36,8 +40,10 @@ struct StageSongSnapshot {
     std::vector<StageSetlistItemSnapshot> setlist;
     std::vector<SectionSpan> sectionSpans;
     bool hasStructuredTimeline = false;
+    bool clickLoopMode = false;
     double totalTimelineBars = 0.0;
     std::string rawChordProText;
+    std::string chordFlow; // App-controlled flow for click-loop stage expansion (repeats expanded in full)
     std::vector<float> waveformPeaks;
     double waveformStartFraction = 0.0;
     double waveformDurationFraction = 1.0;

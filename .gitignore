@@ -36,10 +36,13 @@ ENV/
 *.sqlite3-journal
 *.db
 
-# Local uploaded and generated audio/assets
+# Local audio tracks, chord sheets, backups, and generated assets
+audio_tracks/
 uploaded_tracks/
 chord_sheets/
 Backup/
+MDinabox_Backup_*.zip
+StageMD_Backup_*.zip
 Tracks_Backup_*.zip
 assets/tts/
 tts_cache/

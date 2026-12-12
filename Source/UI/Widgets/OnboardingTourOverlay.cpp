@@ -220,8 +220,8 @@ void OnboardingTourOverlay::paint(juce::Graphics& g) {
     g.drawText(stepLabel, static_cast<int>(x), static_cast<int>(topY), 120, 18, juce::Justification::centredLeft);
 
     const int nSteps = static_cast<int>(steps_.size());
-    const float dotSize = 6.0f;
-    const float dotGap = 6.0f;
+    const float dotSize = (nSteps > 10) ? 5.5f : 6.0f;
+    const float dotGap = (nSteps > 10) ? 4.5f : 6.0f;
     const float totalDotsW = static_cast<float>(nSteps) * dotSize + static_cast<float>(std::max(0, nSteps - 1)) * dotGap;
     float dotX = cardRect_.getRight() - 18.0f - totalDotsW;
     const float dotY = topY + 6.0f;

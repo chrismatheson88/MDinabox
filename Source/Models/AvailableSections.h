@@ -11,9 +11,9 @@ struct AvailableSectionGroup {
     std::vector<std::string> sections;
 };
 
-// Canonical list of available track sections, referenced from the playback_female
-// guide cue set plus "Count". Used by the Track Sections editor to constrain section
-// names to those with guide cues.
+// Canonical list of available track sections matching the Kokoro guide cue set
+// plus "Pre Song" and "Count". Used by the Track Sections editor to constrain
+// section names to those with guide cues.
 inline const std::vector<AvailableSectionGroup>& getAvailableSectionGroups() {
     static const std::vector<AvailableSectionGroup> kGroups = {
         { "Pre Song", { "Pre Song" } },

@@ -227,12 +227,16 @@ public:
                    bool preferFlats,
                    float fontSize,
                    bool twoColumns,
-                   int viewportWidth) {
+                   int viewportWidth,
+                   int capoFret = 0,
+                   bool capoPreferFlats = false) {
         doc_ = doc;
         transposeSemitones_ = transposeSemitones;
         preferFlats_ = preferFlats;
         fontSize_ = fontSize;
         twoColumns_ = twoColumns;
+        capoFret_ = std::clamp(capoFret, 0, 11);
+        capoPreferFlats_ = capoPreferFlats;
 
         const int contentW = std::max(280, viewportWidth);
         const int contentH = rebuildLayout(contentW);
@@ -332,14 +336,21 @@ public:
                     case CachedItem::Kind::LyricSubLine: {
                         const float bx = sx + item.relX;
                         if (item.subLine.hasChord) {
-                            g.setColour(juce::Colour(0xFF60A5FA));
-                            g.setFont(chordFont_);
                             const int baselineY = static_cast<int>(std::round(itemTop + chordAscent));
                             for (const auto& run : item.subLine.runs) {
                                 if (run.chord.isNotEmpty()) {
+                                    g.setColour(juce::Colour(0xFF60A5FA));
+                                    g.setFont(chordFont_);
                                     g.drawSingleLineText(run.chord,
                                                          static_cast<int>(std::round(bx + run.x)),
                                                          baselineY);
+                                    if (run.capoChord.isNotEmpty()) {
+                                        g.setColour(AppTheme::warningAmber.brighter(0.25f));
+                                        g.setFont(capoFont_);
+                                        g.drawSingleLineText(run.capoChord,
+                                                             static_cast<int>(std::round(bx + run.x + run.chordWidth)),
+                                                             baselineY);
+                                    }
                                 }
                             }
                         }
@@ -547,7 +558,8 @@ private:
                 case ChordProLineKind::LyricWithChords: {
                     if (drawAccentIndent && accentStartY < 0.0f) accentStartY = y;
                     auto subLines = layoutLyricLine(*line, transposeSemitones_, preferFlats_,
-                                                    chordFont_, lyricFont_, bodyW, widthCache_);
+                                                    chordFont_, lyricFont_, bodyW, widthCache_,
+                                                    capoFret_, capoPreferFlats_, &capoFont_);
                     for (auto& sub : subLines) {
                         float stepH = 0.0f;
                         if (sub.hasChord && sub.hasLyric) {
@@ -596,16 +608,17 @@ private:
 
         lyricFont_ = juce::Font { juce::FontOptions(fontSize_) };
         chordFont_ = juce::Font { juce::FontOptions(fontSize_ * 0.94f, juce::Font::bold) };
+        capoFont_ = juce::Font { juce::FontOptions(std::max(10.0f, fontSize_ * 0.84f), juce::Font::plain) };
         headerFont_ = juce::Font { juce::FontOptions(std::max(11.0f, fontSize_ * 0.80f), juce::Font::bold) };
         commentFont_ = juce::Font { juce::FontOptions(fontSize_ * 0.88f, juce::Font::italic) };
         tabFont_ = juce::Font { juce::FontOptions(juce::Font::getDefaultMonospacedFontName(),
                                                   fontSize_ * 0.84f, juce::Font::plain) };
         widthCache_.prepare(fontSize_, lyricFont_);
 
-        const float padX = 24.0f;
+        const bool useTwoCols = twoColumns_ && totalWidth >= 420;
+        const float padX = (useTwoCols && totalWidth < 680) ? 14.0f : 24.0f;
         const float padY = 20.0f;
-        const float colGap = 32.0f;
-        const bool useTwoCols = twoColumns_ && totalWidth >= 640;
+        const float colGap = (useTwoCols && totalWidth < 680) ? 20.0f : 32.0f;
 
         const auto groups = buildSectionGroups();
         const float colWidth = useTwoCols
@@ -668,9 +681,12 @@ private:
     bool preferFlats_ = false;
     float fontSize_ = 15.0f;
     bool twoColumns_ = false;
+    int capoFret_ = 0;
+    bool capoPreferFlats_ = false;
 
     juce::Font lyricFont_ { juce::FontOptions(15.0f) };
     juce::Font chordFont_ { juce::FontOptions(14.0f, juce::Font::bold) };
+    juce::Font capoFont_ { juce::FontOptions(12.5f, juce::Font::plain) };
     juce::Font headerFont_ { juce::FontOptions(12.0f, juce::Font::bold) };
     juce::Font commentFont_ { juce::FontOptions(13.0f, juce::Font::italic) };
     juce::Font tabFont_ { juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 12.5f, juce::Font::plain) };
@@ -788,31 +804,72 @@ ChordSheetViewerComponent::ChordSheetViewerComponent(const std::string& rawChord
     viewport_.setScrollBarsShown(true, false);
     addAndMakeVisible(viewport_);
 
+    // Header editable Chart Title & Version boxes (rendered in place of the static title)
+    chartTitleEditor_.setFont(juce::Font(juce::FontOptions(18.5f, juce::Font::bold)));
+    chartTitleEditor_.setColour(juce::TextEditor::backgroundColourId, AppTheme::bgDark.brighter(0.06f));
+    chartTitleEditor_.setColour(juce::TextEditor::textColourId, AppTheme::textLight);
+    chartTitleEditor_.setColour(juce::TextEditor::outlineColourId, AppTheme::borderCol.withAlpha(0.65f));
+    chartTitleEditor_.setColour(juce::TextEditor::focusedOutlineColourId, AppTheme::primaryBlue);
+    chartTitleEditor_.setTextToShowWhenEmpty("Chart title", AppTheme::textMuted.withAlpha(0.55f));
+    chartTitleEditor_.setTooltip("Edit chord sheet title (displayed as Title - Version)");
+    chartTitleEditor_.setJustification(juce::Justification::centredLeft);
+    chartTitleEditor_.setIndents(7, 3);
+    chartTitleEditor_.onTextChange = [this]() {
+        if (!updatingControls_) handleHeaderMetadataEdited();
+    };
+    chartTitleEditor_.onReturnKey = [this]() {
+        handleHeaderMetadataEdited();
+        chartTitleEditor_.giveAwayKeyboardFocus();
+    };
+    addChildComponent(chartTitleEditor_);
+
+    chartVersionEditor_.setFont(juce::Font(juce::FontOptions(14.5f, juce::Font::bold)));
+    chartVersionEditor_.setColour(juce::TextEditor::backgroundColourId, AppTheme::primaryBlue.withAlpha(0.14f));
+    chartVersionEditor_.setColour(juce::TextEditor::textColourId, AppTheme::primaryBlue.brighter(0.55f));
+    chartVersionEditor_.setColour(juce::TextEditor::outlineColourId, AppTheme::primaryBlue.withAlpha(0.45f));
+    chartVersionEditor_.setColour(juce::TextEditor::focusedOutlineColourId, AppTheme::primaryBlue.brighter(0.25f));
+    chartVersionEditor_.setTextToShowWhenEmpty("v1", AppTheme::textMuted.withAlpha(0.55f));
+    chartVersionEditor_.setTooltip("Edit chord sheet version (e.g. v1, v2, Acoustic)");
+    chartVersionEditor_.setJustification(juce::Justification::centred);
+    chartVersionEditor_.setIndents(6, 4);
+    chartVersionEditor_.onTextChange = [this]() {
+        if (!updatingControls_) handleHeaderMetadataEdited();
+    };
+    chartVersionEditor_.onReturnKey = [this]() {
+        handleHeaderMetadataEdited();
+        chartVersionEditor_.giveAwayKeyboardFocus();
+    };
+    chartVersionEditor_.onFocusLost = [this]() {
+        if (!isNewChart_ && !versionErrorMsg_.empty()) {
+            updatingControls_ = true;
+            chartVersion_ = lastValidChartVersion_;
+            chartVersionEditor_.setText(juce::String::fromUTF8(lastValidChartVersion_.c_str()), false);
+            updatingControls_ = false;
+            versionErrorMsg_.clear();
+            chartVersionEditor_.setColour(juce::TextEditor::outlineColourId, AppTheme::primaryBlue.withAlpha(0.45f));
+            chartVersionEditor_.setColour(juce::TextEditor::focusedOutlineColourId, AppTheme::primaryBlue.brighter(0.25f));
+            layoutHeaderMetadataEditors();
+            repaint();
+        }
+    };
+    addChildComponent(chartVersionEditor_);
+
     // View-mode toolbar controls
     keyLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
-    keyLabel_.setFont(juce::FontOptions(13.0f, juce::Font::bold));
+    keyLabel_.setFont(juce::FontOptions(12.5f, juce::Font::bold));
     keyLabel_.setJustificationType(juce::Justification::centredRight);
     addAndMakeVisible(keyLabel_);
 
-    const auto& keys = standardKeys();
-    for (size_t i = 0; i < keys.size(); ++i) {
-        keyCombo_.addItem(keys[i], static_cast<int>(i + 1));
+    for (int semi = -5; semi <= 6; ++semi) {
+        juce::String label = (semi > 0) ? ("+" + juce::String(semi)) : juce::String(semi);
+        keyCombo_.addItem(label, semi + 6); // IDs 1..12 map to -5..+6
     }
+    keyCombo_.setTooltip("Transpose chords by semitones (-5 to +6)");
     keyCombo_.onChange = [this]() {
         if (updatingControls_) return;
-        const std::string selectedKey = keyCombo_.getText().toStdString();
-        if (selectedKey.empty()) return;
-        if (!baseKey_.empty()) {
-            transposeSemitones_ = ChordProParser::semitonesBetweenKeys(baseKey_, selectedKey);
-        }
-        preferFlats_ = ChordProParser::keyPrefersFlats(selectedKey);
-        updateCapoComboItems();
-        refreshCanvas();
-        repaint();
-        if (printableMode_) {
-            const std::string songDefaultKey = !initialTargetKey_.empty() ? initialTargetKey_ : baseKey_;
-            savedPrintSettings_.key = (selectedKey != songDefaultKey) ? selectedKey : "";
-            notifyPrintSettingsChanged();
+        const int id = keyCombo_.getSelectedId();
+        if (id >= 1 && id <= 12) {
+            setTransposeSemitones(id - 6);
         }
     };
     addAndMakeVisible(keyCombo_);
@@ -825,9 +882,14 @@ ChordSheetViewerComponent::ChordSheetViewerComponent(const std::string& rawChord
     transposeUpBtn_.onClick = [this]() { setTransposeSemitones(transposeSemitones_ + 1); };
     addAndMakeVisible(transposeUpBtn_);
 
-    resetKeyBtn_.setTooltip("Reset to original chart key");
+    resetKeyBtn_.setTooltip("Reset transpose to 0 (song's key)");
     resetKeyBtn_.onClick = [this]() { setTransposeSemitones(0); };
     addAndMakeVisible(resetKeyBtn_);
+
+    textSizeLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
+    textSizeLabel_.setFont(juce::FontOptions(12.5f, juce::Font::bold));
+    textSizeLabel_.setJustificationType(juce::Justification::centredRight);
+    addAndMakeVisible(textSizeLabel_);
 
     fontDownBtn_.setTooltip("Decrease chart text size");
     fontDownBtn_.onClick = [this]() {
@@ -856,22 +918,30 @@ ChordSheetViewerComponent::ChordSheetViewerComponent(const std::string& rawChord
     addAndMakeVisible(twoColToggle_);
 
     capoLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
-    capoLabel_.setFont(juce::FontOptions(13.0f, juce::Font::bold));
+    capoLabel_.setFont(juce::FontOptions(12.5f, juce::Font::bold));
     capoLabel_.setJustificationType(juce::Justification::centredRight);
-    addChildComponent(capoLabel_);
+    addAndMakeVisible(capoLabel_);
 
-    capoCombo_.setTooltip("Show capo'd chord shapes in brackets after each chord on the printable sheet");
+    capoCombo_.setTooltip("Capo fret (0-11) - shows capo'd chord shapes in brackets after each chord");
     capoCombo_.onChange = [this]() {
         if (updatingControls_) return;
         const int id = capoCombo_.getSelectedId();
         setPrintableCapoFret(id > 1 ? (id - 1) : 0);
     };
-    addChildComponent(capoCombo_);
+    addAndMakeVisible(capoCombo_);
+
+    useArrangementFlowToggle_.setWantsKeyboardFocus(false);
+    useArrangementFlowToggle_.setTooltip("When ticked, displays sections in the selected arrangement's order; when unticked, uses the source file order");
+    useArrangementFlowToggle_.onClick = [this]() {
+        if (updatingControls_) return;
+        setUseArrangementFlow(useArrangementFlowToggle_.getToggleState());
+    };
+    addAndMakeVisible(useArrangementFlowToggle_);
 
     printableBtn_.setWantsKeyboardFocus(false);
     printableBtn_.setColour(juce::TextButton::buttonColourId, AppTheme::bgPanel.brighter(0.12f));
-    printableBtn_.setTooltip("Switch to an A4 portrait printable layout (auto-selects 2 columns if needed to fit on 1 sheet)");
-    printableBtn_.onClick = [this]() { setPrintableMode(true); };
+    printableBtn_.setTooltip("Switch between dark Visual view and A4 Printable layout");
+    printableBtn_.onClick = [this]() { setPrintableMode(!printableMode_); };
     addAndMakeVisible(printableBtn_);
 
     fitOnePageBtn_.setWantsKeyboardFocus(false);
@@ -898,7 +968,13 @@ ChordSheetViewerComponent::ChordSheetViewerComponent(const std::string& rawChord
 
     editBtn_.setTooltip("Edit this ChordPro chart with live preview");
     editBtn_.setColour(juce::TextButton::buttonColourId, AppTheme::bgPanel.brighter(0.12f));
-    editBtn_.onClick = [this]() { setEditMode(true); };
+    editBtn_.onClick = [this]() {
+        if (onEditRequested) {
+            onEditRequested();
+        } else {
+            setEditMode(true);
+        }
+    };
     addAndMakeVisible(editBtn_);
 
     replaceBtn_.setTooltip("Import a different ChordPro file for this song");
@@ -1118,13 +1194,11 @@ void ChordSheetViewerComponent::setChordProText(const std::string& rawChordProTe
     baseKey_ = !document_.key.empty() ? document_.key : initialKey;
     if (baseKey_.empty()) baseKey_ = "C";
 
-    transposeSemitones_ = 0;
-    if (!initialKey.empty() && !document_.key.empty()) {
-        transposeSemitones_ = ChordProParser::semitonesBetweenKeys(document_.key, initialKey);
-        preferFlats_ = ChordProParser::keyPrefersFlats(initialKey);
-    } else {
-        preferFlats_ = ChordProParser::keyPrefersFlats(baseKey_);
-    }
+    chartKeyOffset_ = (!initialKey.empty() && !document_.key.empty())
+        ? ChordProParser::semitonesBetweenKeys(document_.key, initialKey)
+        : 0;
+    transposeSemitones_ = 0; // Transpose 0 always represents the key the song is in
+    preferFlats_ = ChordProParser::keyPrefersFlats(getSongReferenceKey());
 
     updatingControls_ = true;
     codeEditor_.setText(juce::String::fromUTF8(savedRawText_.c_str()), false);
@@ -1395,6 +1469,23 @@ bool ChordSheetViewerComponent::saveEdits() {
     if (editMode_ && visualEditMode_ && visualEditor_) {
         visualEditor_->flushInlineEdits();
     }
+    if (hasChartMetadata_) {
+        std::string verErr;
+        if (!versionErrorMsg_.empty()) {
+            verErr = versionErrorMsg_;
+        } else if (isNewChart_ && onValidateChartVersion && !onValidateChartVersion(getChartVersion(), &verErr)) {
+            if (verErr.empty()) verErr = "That version name already exists for this song.";
+        }
+        if (!verErr.empty()) {
+            versionErrorMsg_ = verErr;
+            chartVersionEditor_.setColour(juce::TextEditor::outlineColourId, AppTheme::dangerRed);
+            chartVersionEditor_.setColour(juce::TextEditor::focusedOutlineColourId, AppTheme::dangerRed);
+            editStatusLabel_.setColour(juce::Label::textColourId, AppTheme::dangerRed.brighter(0.25f));
+            editStatusLabel_.setText(juce::String::fromUTF8(verErr.c_str()), juce::dontSendNotification);
+            repaint();
+            return false;
+        }
+    }
     const std::string editedText = getCurrentRawText();
     std::string err;
     if (onSaveText) {
@@ -1410,10 +1501,10 @@ bool ChordSheetViewerComponent::saveEdits() {
     isNewChart_ = false;
     document_ = ChordProParser::parse(savedRawText_);
     baseKey_ = !document_.key.empty() ? document_.key : (!initialTargetKey_.empty() ? initialTargetKey_ : "C");
+    chartKeyOffset_ = (!initialTargetKey_.empty() && !document_.key.empty())
+        ? ChordProParser::semitonesBetweenKeys(document_.key, initialTargetKey_)
+        : 0;
     savedTransposeSemitones_ = 0;
-    if (!initialTargetKey_.empty() && !document_.key.empty()) {
-        savedTransposeSemitones_ = ChordProParser::semitonesBetweenKeys(document_.key, initialTargetKey_);
-    }
 
     editStatusLabel_.setText("", juce::dontSendNotification);
     if (editMode_) {
@@ -1432,6 +1523,9 @@ void ChordSheetViewerComponent::handleCancelEdit() {
     }
     document_ = ChordProParser::parse(savedRawText_);
     baseKey_ = !document_.key.empty() ? document_.key : (!initialTargetKey_.empty() ? initialTargetKey_ : "C");
+    chartKeyOffset_ = (!initialTargetKey_.empty() && !document_.key.empty())
+        ? ChordProParser::semitonesBetweenKeys(document_.key, initialTargetKey_)
+        : 0;
     setEditMode(false);
 }
 
@@ -1484,14 +1578,25 @@ void ChordSheetViewerComponent::setTransposeSemitones(int semitones) {
     }
 }
 
-std::string ChordSheetViewerComponent::getDisplayedKey() const {
-    if (baseKey_.empty()) return "";
-    if (transposeSemitones_ == 0) return baseKey_;
+std::string ChordSheetViewerComponent::getSongReferenceKey() const {
+    return !initialTargetKey_.empty() ? initialTargetKey_ : baseKey_;
+}
 
-    const bool isMinor = (!baseKey_.empty() && baseKey_.back() == 'm');
+int ChordSheetViewerComponent::getEffectiveChordTransposeSemitones() const {
+    int wrapped = (((chartKeyOffset_ + transposeSemitones_) % 12) + 12) % 12;
+    if (wrapped > 6) wrapped -= 12;
+    return wrapped;
+}
+
+std::string ChordSheetViewerComponent::getDisplayedKey() const {
+    const std::string refKey = getSongReferenceKey();
+    if (refKey.empty()) return "";
+    if (transposeSemitones_ == 0) return refKey;
+
+    const bool isMinor = (!refKey.empty() && refKey.back() == 'm');
     size_t consumed = 0;
-    const int basePc = ChordProParser::noteToPitchClass(baseKey_, consumed);
-    if (basePc < 0) return baseKey_;
+    const int basePc = ChordProParser::noteToPitchClass(refKey, consumed);
+    if (basePc < 0) return refKey;
     const int targetPc = ((basePc + transposeSemitones_) % 12 + 12) % 12;
 
     const auto& keys = standardKeys();
@@ -1525,6 +1630,21 @@ void ChordSheetViewerComponent::setTwoColumnLayout(bool enabled, bool explicitUs
     refreshCanvas();
 }
 
+void ChordSheetViewerComponent::setShowHeaderBar(bool show) {
+    if (showHeaderBar_ == show) return;
+    showHeaderBar_ = show;
+    resized();
+    repaint();
+}
+
+void ChordSheetViewerComponent::setShowEditButton(bool show) {
+    if (showEditButton_ == show) return;
+    showEditButton_ = show;
+    updateToolbarVisibility();
+    resized();
+    repaint();
+}
+
 void ChordSheetViewerComponent::setSavedPrintSettings(const SongPrintSettings& settings) {
     savedPrintSettings_.columns = (settings.columns == 1 || settings.columns == 2) ? settings.columns : -1;
     savedPrintSettings_.fontSizePt = (settings.fontSizePt > 0.0f)
@@ -1542,8 +1662,9 @@ void ChordSheetViewerComponent::setSavedPrintSettings(const SongPrintSettings& s
     }
 
     if (printableMode_) {
-        if (!savedPrintSettings_.key.empty() && !baseKey_.empty()) {
-            transposeSemitones_ = ChordProParser::semitonesBetweenKeys(baseKey_, savedPrintSettings_.key);
+        const std::string refKey = getSongReferenceKey();
+        if (!savedPrintSettings_.key.empty() && !refKey.empty()) {
+            transposeSemitones_ = ChordProParser::semitonesBetweenKeys(refKey, savedPrintSettings_.key);
             preferFlats_ = ChordProParser::keyPrefersFlats(savedPrintSettings_.key);
             updateKeyComboSelection();
         }
@@ -1560,6 +1681,228 @@ void ChordSheetViewerComponent::notifyPrintSettingsChanged() {
     if (onPrintSettingsChanged) {
         onPrintSettingsChanged(savedPrintSettings_);
     }
+}
+
+void ChordSheetViewerComponent::setChartMetadata(const std::string& chartTitle, const std::string& chartVersion) {
+    chartTitle_ = chartTitle;
+    chartVersion_ = chartVersion;
+    lastValidChartTitle_ = chartTitle;
+    lastValidChartVersion_ = chartVersion;
+    versionErrorMsg_.clear();
+    hasChartMetadata_ = true;
+
+    updatingControls_ = true;
+    chartTitleEditor_.setText(juce::String::fromUTF8(chartTitle_.c_str()), false);
+    chartVersionEditor_.setText(juce::String::fromUTF8(chartVersion_.c_str()), false);
+    updatingControls_ = false;
+    chartVersionEditor_.setColour(juce::TextEditor::outlineColourId, AppTheme::primaryBlue.withAlpha(0.45f));
+    chartVersionEditor_.setColour(juce::TextEditor::focusedOutlineColourId, AppTheme::primaryBlue.brighter(0.25f));
+
+    updateToolbarVisibility();
+    layoutHeaderMetadataEditors();
+    repaint();
+}
+
+std::string ChordSheetViewerComponent::getChartTitle() const {
+    if (hasChartMetadata_) {
+        return ChordProParser::trim(chartTitleEditor_.getText().toStdString());
+    }
+    return !document_.title.empty() ? document_.title : fallbackTitle_;
+}
+
+std::string ChordSheetViewerComponent::getChartVersion() const {
+    if (hasChartMetadata_) {
+        return ChordProParser::trim(chartVersionEditor_.getText().toStdString());
+    }
+    return chartVersion_;
+}
+
+void ChordSheetViewerComponent::handleHeaderMetadataEdited() {
+    if (!hasChartMetadata_) return;
+    chartTitle_ = ChordProParser::trim(chartTitleEditor_.getText().toStdString());
+    chartVersion_ = ChordProParser::trim(chartVersionEditor_.getText().toStdString());
+    layoutHeaderMetadataEditors();
+
+    std::string err;
+    bool valid = true;
+    if (!isNewChart_ && onChartMetadataChanged) {
+        valid = onChartMetadataChanged(chartTitle_, chartVersion_, &err);
+    } else if (isNewChart_ && onValidateChartVersion) {
+        valid = onValidateChartVersion(chartVersion_, &err);
+    }
+
+    if (valid) {
+        versionErrorMsg_.clear();
+        lastValidChartTitle_ = chartTitle_;
+        lastValidChartVersion_ = chartVersion_;
+        chartVersionEditor_.setColour(juce::TextEditor::outlineColourId, AppTheme::primaryBlue.withAlpha(0.45f));
+        chartVersionEditor_.setColour(juce::TextEditor::focusedOutlineColourId, AppTheme::primaryBlue.brighter(0.25f));
+    } else {
+        versionErrorMsg_ = err.empty() ? "Version already exists" : err;
+        chartVersionEditor_.setColour(juce::TextEditor::outlineColourId, AppTheme::dangerRed);
+        chartVersionEditor_.setColour(juce::TextEditor::focusedOutlineColourId, AppTheme::dangerRed);
+    }
+    repaint();
+}
+
+int ChordSheetViewerComponent::computeHeaderBadgesLeftX() const {
+    auto headerArea = getLocalBounds().removeFromTop(66);
+    auto leftHeader = headerArea.reduced(18, 10);
+
+    std::vector<juce::String> badgeTexts;
+    if (editMode_) {
+        badgeTexts.emplace_back(isNewChart_ ? "NEW CHART" : "EDITING");
+    } else if (printableMode_) {
+        badgeTexts.emplace_back("A4 PRINTABLE");
+    }
+    const std::string dispKey = editMode_ ? baseKey_ : getDisplayedKey();
+    const std::string refKey = getSongReferenceKey();
+    if (!dispKey.empty()) {
+        juce::String keyBadge = "Key: " + juce::String::fromUTF8(dispKey.c_str());
+        if (!editMode_ && transposeSemitones_ != 0) {
+            keyBadge += " (orig. " + juce::String::fromUTF8(refKey.c_str()) + ")";
+        }
+        badgeTexts.push_back(std::move(keyBadge));
+    }
+    const std::string tempoStr = !document_.tempo.empty() ? document_.tempo : fallbackTempo_;
+    if (!tempoStr.empty()) {
+        juce::String t = juce::String::fromUTF8(tempoStr.c_str());
+        if (!t.containsIgnoreCase("bpm")) t += " BPM";
+        badgeTexts.push_back(std::move(t));
+    }
+    const std::string timeStr = !document_.timeSignature.empty() ? document_.timeSignature : fallbackTimeSig_;
+    if (!timeStr.empty()) {
+        badgeTexts.push_back(juce::String::fromUTF8(timeStr.c_str()));
+    }
+    if (!editMode_ && printableMode_ && printableCapoFret_ > 0) {
+        juce::String capoTxt = "Capo " + juce::String(printableCapoFret_);
+        const std::string capoK = getPrintableCapoKey();
+        if (!capoK.empty()) {
+            capoTxt += " (" + juce::String::fromUTF8(capoK.c_str()) + ")";
+        }
+        badgeTexts.push_back(std::move(capoTxt));
+    } else if (!document_.capo.empty()) {
+        badgeTexts.push_back("Capo " + juce::String::fromUTF8(document_.capo.c_str()));
+    }
+
+    const juce::Font badgeFont { juce::FontOptions(12.0f, juce::Font::bold) };
+    int rightEdge = leftHeader.getRight();
+    for (auto it = badgeTexts.rbegin(); it != badgeTexts.rend(); ++it) {
+        const int w = static_cast<int>(std::ceil(measureTextWidth(badgeFont, *it))) + 18;
+        rightEdge -= (w + 8);
+    }
+    return rightEdge;
+}
+
+void ChordSheetViewerComponent::layoutHeaderMetadataEditors() {
+    const bool showEditors = showHeaderBar_ && hasChartMetadata_ && !printableMode_;
+    chartTitleEditor_.setVisible(showEditors);
+    chartVersionEditor_.setVisible(showEditors);
+    if (!showEditors) {
+        headerDashBounds_ = {};
+        return;
+    }
+
+    auto headerArea = getLocalBounds().removeFromTop(66);
+    auto leftHeader = headerArea.reduced(18, 8);
+    const int badgesLeftX = computeHeaderBadgesLeftX();
+    const int maxRight = std::max(leftHeader.getX() + 200, badgesLeftX - 12);
+    auto titleRow = leftHeader.withRight(maxRight).removeFromTop(28);
+
+    const juce::Font titleFont(juce::FontOptions(18.5f, juce::Font::bold));
+    const juce::Font verFont(juce::FontOptions(14.5f, juce::Font::bold));
+    const juce::String titleSample = chartTitleEditor_.getText().isEmpty() ? juce::String("Chart title") : chartTitleEditor_.getText();
+    const juce::String verSample = chartVersionEditor_.getText().isEmpty() ? juce::String("v1") : chartVersionEditor_.getText();
+
+    const int dashW = 20;
+    const int desiredVerW = std::clamp(static_cast<int>(std::ceil(measureTextWidth(verFont, verSample))) + 26, 56, 148);
+    const int maxTitleW = std::max(110, titleRow.getWidth() - dashW - desiredVerW);
+    const int desiredTitleW = std::clamp(static_cast<int>(std::ceil(measureTextWidth(titleFont, titleSample))) + 28,
+                                         std::min(140, maxTitleW),
+                                         maxTitleW);
+
+    chartTitleEditor_.setBounds(titleRow.removeFromLeft(desiredTitleW));
+    headerDashBounds_ = titleRow.removeFromLeft(dashW);
+    chartVersionEditor_.setBounds(titleRow.removeFromLeft(std::min(desiredVerW, std::max(48, titleRow.getWidth()))));
+}
+
+void ChordSheetViewerComponent::setFlowOptions(std::vector<ChordFlowOption> options, int initialIndex) {
+    flowOptions_ = std::move(options);
+    if (flowOptions_.empty()) {
+        selectedFlowIndex_ = 0;
+        preferredFlowIndex_ = 0;
+    } else {
+        selectedFlowIndex_ = std::clamp(initialIndex, 0, static_cast<int>(flowOptions_.size()) - 1);
+        preferredFlowIndex_ = 0;
+        if (selectedFlowIndex_ > 0 && !flowOptions_[static_cast<size_t>(selectedFlowIndex_)].chordFlow.empty()) {
+            preferredFlowIndex_ = selectedFlowIndex_;
+        } else {
+            for (size_t i = 1; i < flowOptions_.size(); ++i) {
+                if (!flowOptions_[i].chordFlow.empty()) {
+                    preferredFlowIndex_ = static_cast<int>(i);
+                    break;
+                }
+            }
+        }
+    }
+
+    const bool hasArrFlow = (preferredFlowIndex_ > 0);
+    updatingControls_ = true;
+    useArrangementFlowToggle_.setEnabled(hasArrFlow);
+    useArrangementFlowToggle_.setToggleState(hasArrFlow && selectedFlowIndex_ > 0, juce::dontSendNotification);
+    if (hasArrFlow) {
+        const auto& lbl = flowOptions_[static_cast<size_t>(preferredFlowIndex_)].label;
+        useArrangementFlowToggle_.setTooltip(
+            "When ticked, displays sections using \"" + juce::String::fromUTF8(lbl.c_str()) +
+            "\" arrangement order; when unticked, uses the source file order");
+    } else {
+        useArrangementFlowToggle_.setTooltip("Selected arrangement has no section flow defined (using source file order)");
+    }
+    updatingControls_ = false;
+
+    updateToolbarVisibility();
+    resized();
+    if (!editMode_) {
+        refreshCanvas();
+        repaint();
+    }
+}
+
+void ChordSheetViewerComponent::setSelectedFlowIndex(int index) {
+    if (flowOptions_.empty()) {
+        selectedFlowIndex_ = 0;
+        return;
+    }
+    const int clamped = std::clamp(index, 0, static_cast<int>(flowOptions_.size()) - 1);
+    if (selectedFlowIndex_ == clamped) return;
+    selectedFlowIndex_ = clamped;
+    if (selectedFlowIndex_ > 0) {
+        preferredFlowIndex_ = selectedFlowIndex_;
+    }
+
+    updatingControls_ = true;
+    useArrangementFlowToggle_.setToggleState(selectedFlowIndex_ > 0, juce::dontSendNotification);
+    updatingControls_ = false;
+
+    if (!editMode_) {
+        refreshCanvas();
+        repaint();
+    }
+}
+
+void ChordSheetViewerComponent::setUseArrangementFlow(bool enabled) {
+    if (enabled && preferredFlowIndex_ > 0 && preferredFlowIndex_ < static_cast<int>(flowOptions_.size())) {
+        setSelectedFlowIndex(preferredFlowIndex_);
+    } else {
+        setSelectedFlowIndex(0);
+    }
+}
+
+std::string ChordSheetViewerComponent::getActivePrintableChordFlow() const {
+    if (selectedFlowIndex_ >= 0 && selectedFlowIndex_ < static_cast<int>(flowOptions_.size())) {
+        return flowOptions_[static_cast<size_t>(selectedFlowIndex_)].chordFlow;
+    }
+    return "";
 }
 
 void ChordSheetViewerComponent::setPrintableFontSizePt(float pt) {
@@ -1587,8 +1930,9 @@ void ChordSheetViewerComponent::setPrintableMode(bool enabled) {
         prePrintableTransposeSemitones_ = transposeSemitones_;
         prePrintablePreferFlats_ = preferFlats_;
 
-        if (!savedPrintSettings_.key.empty() && !baseKey_.empty()) {
-            transposeSemitones_ = ChordProParser::semitonesBetweenKeys(baseKey_, savedPrintSettings_.key);
+        const std::string refKey = getSongReferenceKey();
+        if (!savedPrintSettings_.key.empty() && !refKey.empty()) {
+            transposeSemitones_ = ChordProParser::semitonesBetweenKeys(refKey, savedPrintSettings_.key);
             preferFlats_ = ChordProParser::keyPrefersFlats(savedPrintSettings_.key);
             updateKeyComboSelection();
         }
@@ -1612,15 +1956,16 @@ void ChordSheetViewerComponent::setPrintableMode(bool enabled) {
             probe.doc = &document_;
             probe.title = fallbackTitle_;
             probe.artist = fallbackArtist_;
-            probe.baseKey = baseKey_;
+            probe.baseKey = refKey;
             probe.displayedKey = getDisplayedKey();
             probe.tempo = fallbackTempo_;
             probe.timeSig = fallbackTimeSig_;
-            probe.transposeSemitones = transposeSemitones_;
+            probe.transposeSemitones = getEffectiveChordTransposeSemitones();
             probe.preferFlats = preferFlats_;
             probe.capoFret = printableCapoFret_;
             probe.capoKey = getPrintableCapoKey();
             probe.capoPreferFlats = ChordProParser::keyPrefersFlats(probe.capoKey);
+            probe.chordFlow = getActivePrintableChordFlow();
             probe.printFontPt = printFontSizePt_;
             probe.twoColumns = false;
             probe.viewportWidth = std::max(400, viewport_.getWidth());
@@ -1661,11 +2006,11 @@ void ChordSheetViewerComponent::setPrintableCapoFret(int fret) {
     updatingControls_ = true;
     capoCombo_.setSelectedId(printableCapoFret_ + 1, juce::dontSendNotification);
     updatingControls_ = false;
-    if (printableMode_) {
+    if (!editMode_) {
         refreshCanvas();
         repaint();
-        notifyPrintSettingsChanged();
     }
+    notifyPrintSettingsChanged();
 }
 
 std::string ChordSheetViewerComponent::getPrintableCapoKey() const {
@@ -1678,17 +2023,8 @@ std::string ChordSheetViewerComponent::getPrintableCapoKey() const {
 void ChordSheetViewerComponent::updateCapoComboItems() {
     updatingControls_ = true;
     capoCombo_.clear(juce::dontSendNotification);
-    capoCombo_.addItem("Off", 1);
-    const std::string dispKey = getDisplayedKey();
-    for (int fret = 1; fret <= 11; ++fret) {
-        juce::String label = "Capo " + juce::String(fret);
-        if (!dispKey.empty()) {
-            const std::string capoK = ChordProParser::transposeKeyName(dispKey, -fret);
-            if (!capoK.empty()) {
-                label += " (play " + juce::String::fromUTF8(capoK.c_str()) + ")";
-            }
-        }
-        capoCombo_.addItem(label, fret + 1);
+    for (int fret = 0; fret <= 11; ++fret) {
+        capoCombo_.addItem(juce::String(fret), fret + 1);
     }
     capoCombo_.setSelectedId(std::clamp(printableCapoFret_, 0, 11) + 1, juce::dontSendNotification);
     updatingControls_ = false;
@@ -1751,15 +2087,16 @@ bool ChordSheetViewerComponent::resolvePrintableTwoColumns() const {
         probe.doc = &document_;
         probe.title = fallbackTitle_;
         probe.artist = fallbackArtist_;
-        probe.baseKey = baseKey_;
+        probe.baseKey = getSongReferenceKey();
         probe.displayedKey = getDisplayedKey();
         probe.tempo = fallbackTempo_;
         probe.timeSig = fallbackTimeSig_;
-        probe.transposeSemitones = transposeSemitones_;
+        probe.transposeSemitones = getEffectiveChordTransposeSemitones();
         probe.preferFlats = preferFlats_;
         probe.capoFret = printableCapoFret_;
         probe.capoKey = getPrintableCapoKey();
         probe.capoPreferFlats = ChordProParser::keyPrefersFlats(probe.capoKey);
+        probe.chordFlow = getActivePrintableChordFlow();
         probe.printFontPt = ChordProPrintExporter::viewerFontToPrintFontPt(fontSize_);
         probe.twoColumns = false;
         probe.viewportWidth = std::max(400, viewport_.getWidth());
@@ -1778,11 +2115,11 @@ std::string ChordSheetViewerComponent::buildPrintableHtml(bool* usedTwoColumnsOu
     opts.document = document_;
     opts.fallbackTitle = fallbackTitle_;
     opts.fallbackArtist = fallbackArtist_;
-    opts.baseKey = baseKey_;
+    opts.baseKey = getSongReferenceKey();
     opts.displayedKey = getDisplayedKey();
     opts.fallbackTempo = fallbackTempo_;
     opts.fallbackTimeSig = fallbackTimeSig_;
-    opts.transposeSemitones = transposeSemitones_;
+    opts.transposeSemitones = getEffectiveChordTransposeSemitones();
     opts.preferFlats = preferFlats_;
     opts.viewerFontSizePt = fontSize_;
     opts.viewerTwoColumns = printableMode_ ? printableTwoColumns_ : twoColumnLayout_;
@@ -1798,6 +2135,7 @@ void ChordSheetViewerComponent::rebuildHeaderAndControls() {
     updateKeyComboSelection();
     updateCapoComboItems();
     updateToolbarVisibility();
+    layoutHeaderMetadataEditors();
 }
 
 void ChordSheetViewerComponent::updateToolbarVisibility() {
@@ -1814,21 +2152,30 @@ void ChordSheetViewerComponent::updateToolbarVisibility() {
     transposeDownBtn_.setVisible(!editMode_);
     transposeUpBtn_.setVisible(!editMode_);
     resetKeyBtn_.setVisible(!editMode_);
+    textSizeLabel_.setVisible(!editMode_);
     twoColToggle_.setVisible(!editMode_);
+    capoLabel_.setVisible(!editMode_);
+    capoCombo_.setVisible(!editMode_);
+    useArrangementFlowToggle_.setVisible(!editMode_);
+    useArrangementFlowToggle_.setEnabled(preferredFlowIndex_ > 0);
+    printableBtn_.setVisible(!editMode_);
+    printableBtn_.setButtonText(inPrintable ? "Visual Version" : "Printable Version");
+    printableBtn_.setTooltip(inPrintable ? "Switch back to dark Visual Chord Sheet view (Esc)"
+                                         : "Switch to an A4 portrait printable layout");
+    printableBtn_.setColour(juce::TextButton::buttonColourId,
+                            inPrintable ? AppTheme::primaryBlue : AppTheme::bgPanel.brighter(0.12f));
     closeBtn_.setVisible(!editMode_ && static_cast<bool>(onCloseClicked));
 
     // Normal View-only controls
-    printableBtn_.setVisible(inNormalView);
-    editBtn_.setVisible(inNormalView && static_cast<bool>(onSaveText));
+    editBtn_.setVisible(inNormalView && showEditButton_ &&
+                        (static_cast<bool>(onSaveText) || static_cast<bool>(onEditRequested)));
     replaceBtn_.setVisible(inNormalView && static_cast<bool>(onReplaceClicked));
 
     // Printable View-only controls
-    capoLabel_.setVisible(inPrintable);
-    capoCombo_.setVisible(inPrintable);
     fitOnePageBtn_.setVisible(inPrintable);
     printPageBadgeLabel_.setVisible(inPrintable);
     printPdfBtn_.setVisible(inPrintable);
-    exitPrintableBtn_.setVisible(inPrintable);
+    exitPrintableBtn_.setVisible(false);
 
     // Shared Edit-mode controls
     visualModeBtn_.setVisible(editMode_);
@@ -1862,31 +2209,31 @@ void ChordSheetViewerComponent::updateToolbarVisibility() {
 
     // Formatted view / Source live-preview viewport
     viewport_.setVisible(!inVisualEdit);
+
+    // Header editable title & version boxes (visible in both View and Edit modes, read-only in Printable)
+    const bool showHeaderMetaEditors = showHeaderBar_ && hasChartMetadata_ && !printableMode_;
+    chartTitleEditor_.setVisible(showHeaderMetaEditors);
+    chartVersionEditor_.setVisible(showHeaderMetaEditors);
 }
 
 void ChordSheetViewerComponent::updateKeyComboSelection() {
     updatingControls_ = true;
-    const std::string displayed = getDisplayedKey();
-    const auto& keys = standardKeys();
-    int matchId = 0;
-    size_t dispConsumed = 0;
-    const int dispPc = ChordProParser::noteToPitchClass(displayed, dispConsumed);
-    const bool dispMinor = (!displayed.empty() && displayed.back() == 'm');
+    int wrapped = ((transposeSemitones_ % 12) + 12) % 12;
+    if (wrapped > 6) wrapped -= 12;
+    transposeSemitones_ = wrapped;
 
-    for (size_t i = 0; i < keys.size(); ++i) {
-        if (displayed == keys[i]) {
-            matchId = static_cast<int>(i + 1);
-            break;
-        }
+    keyCombo_.setSelectedId(transposeSemitones_ + 6, juce::dontSendNotification);
+
+    const bool isTransposed = (transposeSemitones_ != 0);
+    resetKeyBtn_.setEnabled(isTransposed);
+    if (isTransposed) {
+        resetKeyBtn_.setColour(juce::TextButton::buttonColourId, AppTheme::warningAmber.darker(0.15f));
+        resetKeyBtn_.setColour(juce::TextButton::textColourOffId, juce::Colours::white);
+    } else {
+        resetKeyBtn_.setColour(juce::TextButton::buttonColourId, AppTheme::bgPanel);
+        resetKeyBtn_.setColour(juce::TextButton::textColourOffId, AppTheme::textMuted);
     }
-    if (matchId == 0 && dispPc >= 0) {
-        const size_t offset = dispMinor ? 12 : 0;
-        matchId = static_cast<int>(offset + static_cast<size_t>(dispPc) + 1);
-    }
-    if (matchId > 0) {
-        keyCombo_.setSelectedId(matchId, juce::dontSendNotification);
-    }
-    resetKeyBtn_.setEnabled(transposeSemitones_ != 0);
+    resetKeyBtn_.repaint();
     updatingControls_ = false;
 }
 
@@ -1898,15 +2245,16 @@ void ChordSheetViewerComponent::refreshCanvas() {
         cfg.doc = &document_;
         cfg.title = fallbackTitle_;
         cfg.artist = fallbackArtist_;
-        cfg.baseKey = baseKey_;
+        cfg.baseKey = getSongReferenceKey();
         cfg.displayedKey = getDisplayedKey();
         cfg.tempo = fallbackTempo_;
         cfg.timeSig = fallbackTimeSig_;
-        cfg.transposeSemitones = transposeSemitones_;
+        cfg.transposeSemitones = getEffectiveChordTransposeSemitones();
         cfg.preferFlats = preferFlats_;
         cfg.capoFret = printableCapoFret_;
         cfg.capoKey = getPrintableCapoKey();
         cfg.capoPreferFlats = ChordProParser::keyPrefersFlats(cfg.capoKey);
+        cfg.chordFlow = getActivePrintableChordFlow();
         cfg.printFontPt = printFontSizePt_;
         cfg.twoColumns = printableTwoColumns_;
         cfg.viewportWidth = viewW;
@@ -1916,36 +2264,53 @@ void ChordSheetViewerComponent::refreshCanvas() {
     }
     if (!canvas_) return;
     const bool useTwoCols = editMode_ ? false : twoColumnLayout_;
-    const int effectiveTranspose = editMode_ ? 0 : transposeSemitones_;
-    canvas_->configure(&document_, effectiveTranspose, preferFlats_, fontSize_, useTwoCols, viewW);
+    const int effectiveTranspose = editMode_ ? 0 : getEffectiveChordTransposeSemitones();
+    const int effectiveCapo = editMode_ ? 0 : printableCapoFret_;
+    const bool capoFlats = (effectiveCapo > 0) ? ChordProParser::keyPrefersFlats(getPrintableCapoKey()) : false;
+    const ChordProDocument* docToRender = &document_;
+    if (!editMode_) {
+        const std::string activeFlow = getActivePrintableChordFlow();
+        if (!activeFlow.empty()) {
+            viewFlowDocument_ = ChordProParser::applyFlow(document_, activeFlow, true);
+            docToRender = &viewFlowDocument_;
+        }
+    }
+    canvas_->configure(docToRender, effectiveTranspose, preferFlats_, fontSize_, useTwoCols, viewW, effectiveCapo, capoFlats);
 }
 
 void ChordSheetViewerComponent::paint(juce::Graphics& g) {
     g.fillAll(AppTheme::bgDark);
 
-    // Header band
-    auto headerArea = getLocalBounds().removeFromTop(66);
-    g.setColour(AppTheme::bgPanel);
-    g.fillRect(headerArea);
+    const int headerH = showHeaderBar_ ? 66 : 0;
 
-    // Toolbar band (2 compact rows in Printable Mode for Capo + Print controls)
-    const int toolbarH = (!editMode_ && printableMode_) ? 76 : 44;
-    auto toolbarArea = getLocalBounds().withTrimmedTop(66).removeFromTop(toolbarH);
+    // Header band (optional — hidden when embedded inside Song Library card)
+    juce::Rectangle<int> headerArea;
+    if (showHeaderBar_) {
+        headerArea = getLocalBounds().removeFromTop(headerH);
+        g.setColour(AppTheme::bgPanel);
+        g.fillRect(headerArea);
+    }
+
+    // Toolbar band (consistent 2-row layout across both Visual & Printable modes; single row in Edit mode)
+    const int toolbarH = (!editMode_) ? 76 : 44;
+    auto toolbarArea = getLocalBounds().withTrimmedTop(headerH).removeFromTop(toolbarH);
     g.setColour(juce::Colour(0xFF1A1D27));
     g.fillRect(toolbarArea);
 
     g.setColour(AppTheme::borderCol);
-    g.drawHorizontalLine(66, 0.0f, static_cast<float>(getWidth()));
-    if (!editMode_ && printableMode_) {
+    if (showHeaderBar_) {
+        g.drawHorizontalLine(headerH, 0.0f, static_cast<float>(getWidth()));
+    }
+    if (!editMode_) {
         g.setColour(AppTheme::borderCol.withAlpha(0.45f));
-        g.drawHorizontalLine(66 + 38, 0.0f, static_cast<float>(getWidth()));
+        g.drawHorizontalLine(headerH + 38, 0.0f, static_cast<float>(getWidth()));
         g.setColour(AppTheme::borderCol);
     }
-    g.drawHorizontalLine(66 + toolbarH, 0.0f, static_cast<float>(getWidth()));
+    g.drawHorizontalLine(headerH + toolbarH, 0.0f, static_cast<float>(getWidth()));
 
     // Split divider & pane headers in Source Edit Mode
     if (editMode_ && !visualEditMode_) {
-        const int bodyTop = 110;
+        const int bodyTop = headerH + 44;
         const int paneHeaderH = 26;
         g.setColour(juce::Colour(0xFF141720));
         g.fillRect(0, bodyTop, getWidth(), paneHeaderH);
@@ -1953,6 +2318,10 @@ void ChordSheetViewerComponent::paint(juce::Graphics& g) {
         g.drawHorizontalLine(bodyTop + paneHeaderH, 0.0f, static_cast<float>(getWidth()));
         const int midX = getWidth() / 2;
         g.drawVerticalLine(midX, static_cast<float>(bodyTop), static_cast<float>(getHeight()));
+    }
+
+    if (!showHeaderBar_) {
+        return;
     }
 
     // Title & Artist on left of header
@@ -1968,10 +2337,11 @@ void ChordSheetViewerComponent::paint(juce::Graphics& g) {
         badges.emplace_back("A4 PRINTABLE", AppTheme::accentGreen);
     }
     const std::string dispKey = editMode_ ? baseKey_ : getDisplayedKey();
+    const std::string refKey = getSongReferenceKey();
     if (!dispKey.empty()) {
         juce::String keyBadge = "Key: " + juce::String::fromUTF8(dispKey.c_str());
         if (!editMode_ && transposeSemitones_ != 0) {
-            keyBadge += " (orig. " + juce::String::fromUTF8(baseKey_.c_str()) + ")";
+            keyBadge += " (orig. " + juce::String::fromUTF8(refKey.c_str()) + ")";
         }
         badges.emplace_back(keyBadge, (!editMode_ && transposeSemitones_ != 0) ? AppTheme::tabLiveAccent : AppTheme::primaryBlue);
     }
@@ -2013,12 +2383,34 @@ void ChordSheetViewerComponent::paint(juce::Graphics& g) {
     }
 
     auto titleBox = leftHeader.withRight(std::max(leftHeader.getX() + 120, rightEdge - 10));
-    g.setColour(AppTheme::textLight);
-    g.setFont(juce::FontOptions(20.0f, juce::Font::bold));
-    g.drawText(titleStr.empty() ? "Chord Sheet" : juce::String::fromUTF8(titleStr.c_str()),
-               titleBox.removeFromTop(26), juce::Justification::centredLeft, true);
+    if (hasChartMetadata_ && !printableMode_) {
+        // Editable chartTitleEditor_ & chartVersionEditor_ render in the top 28px; paint the " - " separator between them
+        titleBox.removeFromTop(28);
+        if (!headerDashBounds_.isEmpty()) {
+            g.setColour(AppTheme::textMuted);
+            g.setFont(juce::FontOptions(18.0f, juce::Font::bold));
+            g.drawText("-", headerDashBounds_, juce::Justification::centred, false);
+        }
+    } else {
+        std::string displayTitleLine;
+        if (hasChartMetadata_) {
+            const std::string baseT = !chartTitle_.empty() ? chartTitle_ : (titleStr.empty() ? "Chord Sheet" : titleStr);
+            displayTitleLine = !chartVersion_.empty() ? (baseT + " - " + chartVersion_) : baseT;
+        } else {
+            displayTitleLine = titleStr.empty() ? "Chord Sheet" : titleStr;
+        }
+        g.setColour(AppTheme::textLight);
+        g.setFont(juce::FontOptions(20.0f, juce::Font::bold));
+        g.drawText(juce::String::fromUTF8(displayTitleLine.c_str()),
+                   titleBox.removeFromTop(26), juce::Justification::centredLeft, true);
+    }
 
-    if (!artistStr.empty()) {
+    if (!versionErrorMsg_.empty() && hasChartMetadata_ && !printableMode_) {
+        g.setColour(AppTheme::dangerRed.brighter(0.28f));
+        g.setFont(juce::FontOptions(12.5f, juce::Font::bold));
+        g.drawText(juce::String::fromUTF8(versionErrorMsg_.c_str()),
+                   titleBox.removeFromTop(18), juce::Justification::centredLeft, true);
+    } else if (!artistStr.empty()) {
         g.setColour(AppTheme::textMuted);
         g.setFont(juce::FontOptions(13.0f));
         g.drawText(juce::String::fromUTF8(artistStr.c_str()),
@@ -2028,89 +2420,80 @@ void ChordSheetViewerComponent::paint(juce::Graphics& g) {
 
 void ChordSheetViewerComponent::resized() {
     auto area = getLocalBounds();
-    area.removeFromTop(66); // Header painted in paint()
+    if (showHeaderBar_) {
+        area.removeFromTop(66); // Header painted in paint()
+    }
 
     updateToolbarVisibility();
+    layoutHeaderMetadataEditors();
 
-    if (!editMode_ && printableMode_) {
-        auto toolbarTop = area.removeFromTop(38).reduced(14, 5);
-        auto toolbarBot = area.removeFromTop(38).reduced(14, 5);
+    if (!editMode_) {
+        auto toolbarTop = area.removeFromTop(38).reduced(10, 5);
+        auto toolbarBot = area.removeFromTop(38).reduced(10, 5);
 
-        // Row 1: Key transposition + Capo selector on left; Back to View / Close on right
-        if (closeBtn_.isVisible()) {
-            closeBtn_.setBounds(toolbarTop.removeFromRight(64));
-            toolbarTop.removeFromRight(6);
-        }
-        exitPrintableBtn_.setBounds(toolbarTop.removeFromRight(96));
-        toolbarTop.removeFromRight(10);
-
-        keyLabel_.setBounds(toolbarTop.removeFromLeft(34));
-        toolbarTop.removeFromLeft(4);
-        keyCombo_.setBounds(toolbarTop.removeFromLeft(68));
-        toolbarTop.removeFromLeft(5);
-        transposeDownBtn_.setBounds(toolbarTop.removeFromLeft(28));
+        // Row 1 (identical in Visual & Printable modes):
+        // Transpose (-5..+6) + Reset | Text: A- A+ 2 Columns | Capo: 0-11
+        keyLabel_.setBounds(toolbarTop.removeFromLeft(66));
         toolbarTop.removeFromLeft(3);
-        transposeUpBtn_.setBounds(toolbarTop.removeFromLeft(28));
-        toolbarTop.removeFromLeft(5);
-        resetKeyBtn_.setBounds(toolbarTop.removeFromLeft(42));
-        toolbarTop.removeFromLeft(12);
-        capoLabel_.setBounds(toolbarTop.removeFromLeft(40));
-        toolbarTop.removeFromLeft(4);
-        capoCombo_.setBounds(toolbarTop.removeFromLeft(std::min(156, std::max(100, toolbarTop.getWidth()))));
+        keyCombo_.setBounds(toolbarTop.removeFromLeft(52));
+        toolbarTop.removeFromLeft(3);
+        transposeDownBtn_.setBounds(toolbarTop.removeFromLeft(26));
+        toolbarTop.removeFromLeft(2);
+        transposeUpBtn_.setBounds(toolbarTop.removeFromLeft(26));
+        toolbarTop.removeFromLeft(3);
+        resetKeyBtn_.setBounds(toolbarTop.removeFromLeft(48));
+        toolbarTop.removeFromLeft(10);
+        textSizeLabel_.setBounds(toolbarTop.removeFromLeft(34));
+        toolbarTop.removeFromLeft(3);
+        fontDownBtn_.setBounds(toolbarTop.removeFromLeft(36));
+        toolbarTop.removeFromLeft(3);
+        fontUpBtn_.setBounds(toolbarTop.removeFromLeft(36));
+        toolbarTop.removeFromLeft(6);
+        twoColToggle_.setBounds(toolbarTop.removeFromLeft(86));
+        toolbarTop.removeFromLeft(10);
+        capoLabel_.setBounds(toolbarTop.removeFromLeft(36));
+        toolbarTop.removeFromLeft(3);
+        capoCombo_.setBounds(toolbarTop.removeFromLeft(std::min(52, std::max(42, toolbarTop.getWidth()))));
 
-        // Row 2: Text size + Columns on left; Page count + Fit 1 Page + Print / PDF on right
-        printPdfBtn_.setBounds(toolbarBot.removeFromRight(104));
-        toolbarBot.removeFromRight(8);
-        fitOnePageBtn_.setBounds(toolbarBot.removeFromRight(78));
-        toolbarBot.removeFromRight(6);
-        printPageBadgeLabel_.setBounds(toolbarBot.removeFromRight(84));
-        toolbarBot.removeFromRight(8);
-
-        fontDownBtn_.setBounds(toolbarBot.removeFromLeft(30));
-        toolbarBot.removeFromLeft(3);
-        fontUpBtn_.setBounds(toolbarBot.removeFromLeft(30));
-        toolbarBot.removeFromLeft(10);
-        twoColToggle_.setBounds(toolbarBot.removeFromLeft(96));
-
-        viewport_.setBounds(area);
-    } else if (!editMode_) {
-        auto toolbar = area.removeFromTop(44).reduced(14, 7);
+        // Row 2: "Use Arrangement flow" tickbox + Printable/Visual Version toggle (+ Fit to 1 Page & Print/PDF in Printable mode)
         if (closeBtn_.isVisible()) {
-            closeBtn_.setBounds(toolbar.removeFromRight(66));
-            toolbar.removeFromRight(6);
-        }
-        if (replaceBtn_.isVisible()) {
-            replaceBtn_.setBounds(toolbar.removeFromRight(80));
-            toolbar.removeFromRight(6);
-        }
-        if (editBtn_.isVisible()) {
-            editBtn_.setBounds(toolbar.removeFromRight(54));
-            toolbar.removeFromRight(6);
-        }
-        if (printableBtn_.isVisible()) {
-            printableBtn_.setBounds(toolbar.removeFromRight(120));
-            toolbar.removeFromRight(6);
+            closeBtn_.setBounds(toolbarBot.removeFromRight(66));
+            toolbarBot.removeFromRight(6);
         }
         if (reconvertBtn_.isVisible()) {
-            reconvertBtn_.setBounds(toolbar.removeFromRight(86));
-            toolbar.removeFromRight(8);
+            reconvertBtn_.setBounds(toolbarBot.removeFromRight(90));
+            toolbarBot.removeFromRight(6);
+        }
+        if (replaceBtn_.isVisible()) {
+            replaceBtn_.setBounds(toolbarBot.removeFromRight(84));
+            toolbarBot.removeFromRight(6);
         }
 
-        keyLabel_.setBounds(toolbar.removeFromLeft(34));
-        toolbar.removeFromLeft(4);
-        keyCombo_.setBounds(toolbar.removeFromLeft(70));
-        toolbar.removeFromLeft(5);
-        transposeDownBtn_.setBounds(toolbar.removeFromLeft(28));
-        toolbar.removeFromLeft(3);
-        transposeUpBtn_.setBounds(toolbar.removeFromLeft(28));
-        toolbar.removeFromLeft(5);
-        resetKeyBtn_.setBounds(toolbar.removeFromLeft(44));
-        toolbar.removeFromLeft(10);
-        fontDownBtn_.setBounds(toolbar.removeFromLeft(30));
-        toolbar.removeFromLeft(3);
-        fontUpBtn_.setBounds(toolbar.removeFromLeft(30));
-        toolbar.removeFromLeft(10);
-        twoColToggle_.setBounds(toolbar.removeFromLeft(96));
+        const int printableToggleW = 124;
+        const int fitW = 88;
+        const int printPdfW = 96;
+        const int editW = 58;
+        useArrangementFlowToggle_.setBounds(toolbarBot.removeFromLeft(164));
+        toolbarBot.removeFromLeft(10);
+
+        printableBtn_.setBounds(toolbarBot.removeFromLeft(printableToggleW));
+        if (printableMode_) {
+            toolbarBot.removeFromLeft(6);
+            fitOnePageBtn_.setBounds(toolbarBot.removeFromLeft(fitW));
+            toolbarBot.removeFromLeft(6);
+            printPdfBtn_.setBounds(toolbarBot.removeFromLeft(printPdfW));
+            if (toolbarBot.getWidth() >= 64) {
+                toolbarBot.removeFromLeft(6);
+                printPageBadgeLabel_.setVisible(true);
+                printPageBadgeLabel_.setBounds(toolbarBot.removeFromRight(std::min(78, toolbarBot.getWidth())));
+            } else {
+                printPageBadgeLabel_.setVisible(false);
+                printPageBadgeLabel_.setBounds(0, 0, 0, 0);
+            }
+        } else if (editBtn_.isVisible()) {
+            toolbarBot.removeFromLeft(6);
+            editBtn_.setBounds(toolbarBot.removeFromLeft(editW));
+        }
 
         viewport_.setBounds(area);
     } else if (visualEditMode_) {
@@ -2119,9 +2502,9 @@ void ChordSheetViewerComponent::resized() {
         toolbar.removeFromRight(8);
         saveBtn_.setBounds(toolbar.removeFromRight(74));
         toolbar.removeFromRight(12);
-        fontUpBtn_.setBounds(toolbar.removeFromRight(32));
+        fontUpBtn_.setBounds(toolbar.removeFromRight(40));
         toolbar.removeFromRight(4);
-        fontDownBtn_.setBounds(toolbar.removeFromRight(32));
+        fontDownBtn_.setBounds(toolbar.removeFromRight(40));
         toolbar.removeFromRight(12);
 
         visualModeBtn_.setBounds(toolbar.removeFromLeft(66));
@@ -2149,9 +2532,9 @@ void ChordSheetViewerComponent::resized() {
         toolbar.removeFromRight(10);
         reconvertBtn_.setBounds(toolbar.removeFromRight(90));
         toolbar.removeFromRight(10);
-        fontUpBtn_.setBounds(toolbar.removeFromRight(32));
+        fontUpBtn_.setBounds(toolbar.removeFromRight(40));
         toolbar.removeFromRight(4);
-        fontDownBtn_.setBounds(toolbar.removeFromRight(32));
+        fontDownBtn_.setBounds(toolbar.removeFromRight(40));
         toolbar.removeFromRight(10);
 
         visualModeBtn_.setBounds(toolbar.removeFromLeft(66));

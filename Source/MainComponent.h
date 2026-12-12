@@ -34,6 +34,7 @@ public:
     DatabaseService* getDatabase() { return db_.get(); }
     OpenSetView* getOpenSetView() { return openSetView_.get(); }
     LibraryView* getLibraryView() { return libraryView_.get(); }
+    SettingsView* getSettingsView() { return settingsView_.get(); }
     StageDisplayServer* getStageDisplayServer() { return stageDisplayServer_.get(); }
     OnboardingTourOverlay* getTourOverlay() { return tourOverlay_.get(); }
     int getAnnouncementCount() const { return songAnnouncementCount_; }
@@ -57,9 +58,8 @@ private:
     std::unique_ptr<StageDisplayServer> stageDisplayServer_;
 
     // Top Navigation Bar
-    juce::Image brandIcon_;
-    juce::Rectangle<int> brandIconBounds_;
-    juce::Label brandLabel_{{}, "TRACKS"};
+    juce::Image brandWordmark_;
+    juce::Rectangle<int> brandWordmarkBounds_;
     std::unique_ptr<NavTabButton> navLibraryButton_;
     std::unique_ptr<NavTabButton> navOpenSetButton_;
     std::unique_ptr<NavTabButton> navSettingsButton_;

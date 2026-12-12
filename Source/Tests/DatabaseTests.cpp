@@ -251,23 +251,41 @@ void runDatabaseTests() {
     assert(tracklessEntry.getEffectiveKey() == "D");
     assert(tracklessEntry.getEffectiveTimeSignature() == "3/4");
 
-    // "Just click" mode persisted on a setlist entry ignores arrangements and uses song base settings
+    // Click Loop and Just Guide modes persisted on setlist entries preserve the selected arrangement
     tracks::Setlist justClickSet;
     justClickSet.name = "Click Only Set";
     tracks::SetlistEntry jcEntry;
     jcEntry.songId = *savedWithTrackless.id;
     jcEntry.orderIndex = 0;
-    jcEntry.arrangementId = loudId;
+    jcEntry.arrangementId = quietId;
     jcEntry.justClick = true;
     justClickSet.entries.push_back(jcEntry);
+    tracks::SetlistEntry jgEntry;
+    jgEntry.songId = *savedWithTrackless.id;
+    jgEntry.orderIndex = 1;
+    jgEntry.arrangementId = quietId;
+    jgEntry.setPlaybackMode(tracks::PlaybackMode::JustGuide);
+    justClickSet.entries.push_back(jgEntry);
     auto savedJcSet = db.saveSetlist(justClickSet);
     auto loadedJcSet = db.loadSetlist(*savedJcSet.id);
-    assert(loadedJcSet.has_value());
-    assert(loadedJcSet->entries.size() == 1);
-    assert(loadedJcSet->entries[0].justClick == true);
-    assert(loadedJcSet->entries[0].getSelectedArrangement() == nullptr);
-    assert(loadedJcSet->entries[0].getEffectiveTempo() == savedWithTrackless.tempo);
-    assert(loadedJcSet->entries[0].getEffectiveKey() == savedWithTrackless.key);
+    if (!loadedJcSet.has_value() || loadedJcSet->entries.size() != 2) {
+        throw std::runtime_error("Expected 2 entries in playback mode persistence test");
+    }
+    if (!loadedJcSet->entries[0].justClick ||
+        loadedJcSet->entries[0].getEffectivePlaybackMode() != tracks::PlaybackMode::ClickLoop ||
+        loadedJcSet->entries[0].getSelectedArrangement() == nullptr ||
+        loadedJcSet->entries[0].getSelectedArrangement()->id != quietId) {
+        throw std::runtime_error("ClickLoop persistence mismatch");
+    }
+    if (loadedJcSet->entries[1].justClick ||
+        loadedJcSet->entries[1].playbackMode != tracks::PlaybackMode::JustGuide ||
+        loadedJcSet->entries[1].getEffectivePlaybackMode() != tracks::PlaybackMode::JustGuide ||
+        loadedJcSet->entries[1].getSelectedArrangement() == nullptr ||
+        loadedJcSet->entries[1].getSelectedArrangement()->id != quietId) {
+        throw std::runtime_error("JustGuide persistence mismatch");
+    }
+    assert(loadedJcSet->entries[0].getEffectiveTempo() == 82);
+    assert(loadedJcSet->entries[0].getEffectiveKey() == "G");
 
     // Test 3: Save and load Setlist with overrides
     std::cout << "[Test] Saving Setlist with overrides..." << std::endl;
@@ -348,6 +366,64 @@ void runDatabaseTests() {
         requireDb(foundInList, "song with chord sheet found in listSongs");
         db.updateSongChordSheetPath(s1Id, "");
         requireDb(db.loadSong(s1Id)->chordSheetPath.empty(), "chordSheetPath cleared cleanly");
+        requireDb(db.loadSong(s1Id)->chordSheets.empty(), "chordSheets cleared cleanly");
+
+        // Multiple independent chord sheets per song + default v1/v2 versions + setlist_items.chord_sheet_id persistence
+        auto cs1 = db.addSongChordSheet(s1Id, "Amazing Grace", "1_Amazing_Grace/standard.cho");
+        auto cs2 = db.addSongChordSheet(s1Id, "Amazing Grace", "1_Amazing_Grace/acoustic.cho");
+        requireDb(cs1.id.has_value() && cs2.id.has_value() && *cs1.id != *cs2.id,
+                  "multiple chord sheets assigned distinct IDs");
+        requireDb(cs1.version == "v1" && cs2.version == "v2",
+                  "chord sheets default to v1, v2 versions automatically");
+        requireDb(cs1.toDisplayLabel() == "Amazing Grace - v1" && cs2.toDisplayLabel() == "Amazing Grace - v2",
+                  "chord sheet display label formatted as '{Title} - {Version}'");
+        auto s1Multi = db.loadSong(s1Id);
+        requireDb(s1Multi.has_value() && s1Multi->chordSheets.size() == 2, "loadSong returns both chord sheets");
+        requireDb(s1Multi->chordSheets[0].toDisplayLabel() == "Amazing Grace - v1" &&
+                      s1Multi->chordSheets[1].toDisplayLabel() == "Amazing Grace - v2",
+                  "chord sheet order, titles, and versions preserved");
+        requireDb(s1Multi->chordSheetPath == "1_Amazing_Grace/standard.cho",
+                  "primary chordSheetPath mirrors first chord sheet");
+
+        // saveSong preserves chord sheet IDs and versions in place
+        s1Multi->notes = "Resave keeps multi-sheet IDs";
+        db.saveSong(*s1Multi);
+        auto s1MultiAfterSave = db.loadSong(s1Id);
+        requireDb(s1MultiAfterSave.has_value() && s1MultiAfterSave->chordSheets.size() == 2 &&
+                      s1MultiAfterSave->chordSheets[1].id == cs2.id &&
+                      s1MultiAfterSave->chordSheets[1].version == "v2",
+                  "saveSong preserves song_chord_sheets IDs and versions");
+
+        // Reject duplicate version name on the same song (case-insensitive)
+        requireDb(db.hasDuplicateChordSheetVersion(s1Id, "V1", *cs2.id),
+                  "hasDuplicateChordSheetVersion detects case-insensitive duplicate");
+        requireDb(!db.updateSongChordSheet(s1Id, *cs2.id, "Amazing Grace", "Amazing_Grace_v1.txt", "V1"),
+                  "updateSongChordSheet rejects duplicate version name on same song");
+
+        // Edit title and version on second sheet & select it on a setlist item independently of arrangement
+        requireDb(db.updateSongChordSheet(s1Id, *cs2.id, "Amazing Grace Acoustic", "Amazing_Grace_Acoustic_Capo_2.txt", "Capo 2"),
+                  "updateSongChordSheet succeeds for unique version");
+        auto setForSheet = db.loadSetlist(setId);
+        requireDb(setForSheet.has_value() && !setForSheet->entries.empty(), "setlist loaded for chord_sheet_id test");
+        setForSheet->entries[0].chordSheetId = cs2.id;
+        db.saveSetlist(*setForSheet);
+        auto setAfterSheet = db.loadSetlist(setId);
+        requireDb(setAfterSheet.has_value() &&
+                      setAfterSheet->entries[0].chordSheetId == cs2.id &&
+                      setAfterSheet->entries[0].getEffectiveChordSheetPath() == "Amazing_Grace_Acoustic_Capo_2.txt" &&
+                      setAfterSheet->entries[0].getSelectedChordSheet() != nullptr &&
+                      setAfterSheet->entries[0].getSelectedChordSheet()->toDisplayLabel() == "Amazing Grace Acoustic - Capo 2",
+                  "setlist_items.chord_sheet_id persists and resolves edited title & version independently");
+
+        // Deleting second sheet removes only that row and keeps first sheet intact
+        db.deleteSongChordSheet(s1Id, *cs2.id);
+        auto s1AfterDelCs2 = db.loadSong(s1Id);
+        requireDb(s1AfterDelCs2.has_value() && s1AfterDelCs2->chordSheets.size() == 1 &&
+                      s1AfterDelCs2->chordSheets[0].id == cs1.id,
+                  "deleteSongChordSheet deletes only target sheet");
+        db.deleteSongChordSheet(s1Id, *cs1.id);
+        requireDb(db.loadSong(s1Id)->chordSheets.empty() && db.loadSong(s1Id)->chordSheetPath.empty(),
+                  "deleting last chord sheet clears chordSheetPath");
 
         // Targeted per-song Printable View settings persistence & saveSong/listSongs/loadSong round-trip
         auto s1DefaultPrint = db.loadSong(s1Id);
@@ -416,6 +492,85 @@ void runDatabaseTests() {
     db.setAppSetting("volume.master_db", "0.0");
     assert(db.getAppSetting("volume.master_db") == "0.0");
     assert(db.getAppSetting("non_existent", "default_val") == "default_val");
+
+    // Test 4b: Unified arrangement sections + legacy click_only/chord_flow auto-migration
+    std::cout << "[Test] Arrangement sections & legacy click_only auto-migration..." << std::endl;
+    {
+        auto require = [](bool cond, const std::string& msg) {
+            if (!cond) throw std::runtime_error("DatabaseTests arrangement sections failed: " + msg);
+        };
+        tracks::Song flowSong;
+        flowSong.title = "Flow Test Song";
+        flowSong.tempo = 74;
+        flowSong.key = "G";
+        flowSong.timeSignature = "4/4";
+
+        tracks::SongArrangement legacyClickArr;
+        legacyClickArr.name = "Legacy Click";
+        legacyClickArr.clickOnly = true;
+        legacyClickArr.tempo = 74;
+        legacyClickArr.key = "G";
+        legacyClickArr.timeSignature = "4/4";
+        legacyClickArr.chordFlow = "Verse 1, Chorus, Verse 2, Chorus";
+        flowSong.arrangements.push_back(legacyClickArr);
+
+        tracks::SongArrangement guidedArr;
+        guidedArr.name = "Full Band";
+        guidedArr.clickOnly = false;
+        guidedArr.tempo = 74;
+        guidedArr.key = "G";
+        guidedArr.timeSignature = "4/4";
+        guidedArr.sections = {
+            { std::nullopt, "Pre Song", 2, 0 },
+            { std::nullopt, "Count", 2, 1 },
+            { std::nullopt, "Intro", 4, 2 },
+            { std::nullopt, "Verse 1", 8, 3 },
+            { std::nullopt, "Chorus", 8, 4 }
+        };
+        flowSong.arrangements.push_back(guidedArr);
+
+        auto savedFlow = db.saveSong(flowSong);
+        require(savedFlow.id.has_value(), "flowSong saved with ID");
+
+        // Re-opening DatabaseService on the same file runs ensureSchema() legacy migration,
+        // converting click_only=1 / chord_flow rows into 8-bar unified song_sections.
+        {
+            tracks::DatabaseService migratedDb(testDbPath);
+            auto loadedFlow = migratedDb.loadSong(*savedFlow.id);
+            require(loadedFlow.has_value(), "flowSong loaded after migration");
+            require(loadedFlow->arrangements.size() == 2, "both arrangements preserved across migration");
+            require(loadedFlow->arrangements[0].clickOnly == false,
+                    "legacy click_only arrangement migrated to clickOnly=false");
+            require(loadedFlow->arrangements[0].sections.size() == 4,
+                    "legacy chord_flow migrated into 4 bar-based sections");
+            require(loadedFlow->arrangements[0].sections[0].name == "Verse 1" &&
+                        loadedFlow->arrangements[0].sections[0].lengthBars == 8 &&
+                        loadedFlow->arrangements[0].sections[1].name == "Chorus" &&
+                        loadedFlow->arrangements[0].sections[2].name == "Verse 2" &&
+                        loadedFlow->arrangements[0].sections[3].name == "Chorus",
+                    "migrated sections preserve order with 8-bar defaults");
+            require(loadedFlow->arrangements[0].getEffectiveChordFlow() == "Verse 1, Chorus, Verse 2, Chorus",
+                    "migrated arrangement getEffectiveChordFlow matches original flow");
+            require(loadedFlow->arrangements[1].clickOnly == false &&
+                        loadedFlow->arrangements[1].getEffectiveChordFlow() == "Intro, Verse 1, Chorus",
+                    "second arrangement preserves bar sections and excludes Pre Song & Count from flow");
+
+            bool foundInList = false;
+            for (const auto& s : migratedDb.listSongs()) {
+                if (s.id.has_value() && *s.id == *savedFlow.id) {
+                    foundInList = true;
+                    require(s.arrangements.size() == 2 &&
+                            s.arrangements[0].clickOnly == false &&
+                            s.arrangements[0].sections.size() == 4 &&
+                            s.arrangements[0].getEffectiveChordFlow() == "Verse 1, Chorus, Verse 2, Chorus" &&
+                            s.arrangements[1].getEffectiveChordFlow() == "Intro, Verse 1, Chorus",
+                            "listSongs bulk load returns migrated unified arrangements");
+                }
+            }
+            require(foundInList, "flowSong present in listSongs");
+        }
+        db.deleteSong(*savedFlow.id);
+    }
 
     // Test 5: Cascade delete test
     std::cout << "[Test] Cascade delete test..." << std::endl;

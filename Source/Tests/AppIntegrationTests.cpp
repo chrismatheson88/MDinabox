@@ -248,6 +248,25 @@ void testSettingsViewRefreshPreservesPlayback() {
     renderAudioBlocks(engine, 44100, 512);
     require(engine.getTotalBarsElapsed() > 1.7, "playback continues advancing smoothly after visiting Settings");
 
+    // Verify all 4 Settings sub-tabs switch, lay out, and paint cleanly without interrupting playback
+    settingsView.setBounds(0, 0, 1080, 680);
+    require(settingsView.getActiveTab() == tracks::SettingsView::SettingsTab::Audio,
+            "SettingsView defaults to Audio sub-tab");
+    const tracks::SettingsView::SettingsTab allTabs[] = {
+        tracks::SettingsView::SettingsTab::Audio,
+        tracks::SettingsView::SettingsTab::StorageAndBackup,
+        tracks::SettingsView::SettingsTab::MidiAndShortcuts,
+        tracks::SettingsView::SettingsTab::StageDisplay
+    };
+    for (auto tab : allTabs) {
+        settingsView.selectTab(tab);
+        require(settingsView.getActiveTab() == tab, "SettingsView switches active sub-tab");
+        juce::Image img(juce::Image::ARGB, 1080, 680, true);
+        juce::Graphics g(img);
+        settingsView.paintEntireComponent(g, false);
+    }
+    require(engine.isPlaying(), "switching Settings sub-tabs preserves active playback");
+
     engine.stop();
 }
 
@@ -353,18 +372,20 @@ void testOpenSetViewOverridesSaveToLibraryAndAppend() {
     require(openSetView.getSelectedEntryIndex() == 0, "initial load selects row 0");
     require(!openSetView.getSaveToLibraryState().first, "no unsaved changes initially");
 
-    // 1. Entry 0 ("Just click"): live BPM/Key/Sig override enables Save-to-Library, saving updates Library & clears overrides
+    // 1. Entry 0 (Click Loop with Song A's trackless arrangement): live BPM/Key/Sig override enables Save-to-Library,
+    //    saving updates the selected arrangement in Library & clears overrides
     openSetView.applySongParameters(74, "F", "6/8");
-    require(openSetView.getSaveToLibraryState().first, "Save-to-Library enabled after Just-click live edit");
+    require(openSetView.getSaveToLibraryState().first, "Save-to-Library enabled after Click Loop live edit");
     require(lastSaveEnabled.has_value() && *lastSaveEnabled, "onSaveLibraryStateChanged notified true");
 
-    require(openSetView.saveCurrentSongChangesToLibrary(), "saveCurrentSongChangesToLibrary succeeds for Just click");
+    require(openSetView.saveCurrentSongChangesToLibrary(), "saveCurrentSongChangesToLibrary succeeds for Click Loop");
     require(!openSetView.getSaveToLibraryState().first, "Save-to-Library disabled again after saving");
 
     auto reloadedSongA = db.loadSong(*songA.id);
-    require(reloadedSongA.has_value() && reloadedSongA->tempo == 74 && reloadedSongA->key == "F" &&
-                reloadedSongA->timeSignature == "6/8",
-            "Song A base params persisted to Library");
+    require(reloadedSongA.has_value() && reloadedSongA->arrangements.size() == 1 &&
+                reloadedSongA->arrangements[0].tempo == 74 && reloadedSongA->arrangements[0].key == "F" &&
+                reloadedSongA->arrangements[0].timeSignature == "6/8",
+            "Song A selected arrangement params persisted to Library during Click Loop");
     auto reloadedSetAfter0 = db.loadSetlist(*set.id);
     require(reloadedSetAfter0.has_value() && !reloadedSetAfter0->entries[0].overrideTempo.has_value() &&
                 !reloadedSetAfter0->entries[0].overrideKey.has_value() &&
@@ -776,7 +797,7 @@ void testTransportAndBeatPlayheadHeadlessUi() {
 
         transport.setSongInfo("Way Maker", "Sinach", 76, "D", "6/8");
         transport.syncTracksAvailability(101, {}, false, arr.sections);
-        transport.syncArrangements({ arr }, 42, false, 68, "E", "4/4", true, false, 0.8f, 0.5f);
+        transport.syncArrangements({ arr }, 42, tracks::PlaybackMode::Tracks, 68, "E", "4/4", true, false, 0.8f, 0.5f);
         transport.syncClickSubdivisions(101, true, true, 0.8f, 0.6f);
         transport.setSongNavigationState(true, true);
         transport.setTransitionConfig(tracks::SongTransitionMode::Crossfade, 3);
@@ -793,7 +814,7 @@ void testTransportAndBeatPlayheadHeadlessUi() {
         }
 
         // Switch to Just click mode (reveals Back to Start button) and repaint
-        transport.syncArrangements({ arr }, std::nullopt, true, 68, "E", "4/4", false, false, 1.0f, 1.0f);
+        transport.syncArrangements({ arr }, std::nullopt, tracks::PlaybackMode::ClickLoop, 68, "E", "4/4", false, false, 1.0f, 1.0f);
         transport.resized();
         {
             juce::Image img(juce::Image::ARGB, 900, 620, true);
@@ -821,7 +842,7 @@ void testTransportAndBeatPlayheadHeadlessUi() {
             transport.onClickGainChanged = [&](float g) { lastClickGain = g; };
             transport.onGuideGainChanged = [&](float g) { lastGuideGain = g; };
 
-            transport.syncArrangements({ arr }, 42, false, 68, "E", "4/4", false, false, 1.0f, 1.0f);
+            transport.syncArrangements({ arr }, 42, tracks::PlaybackMode::Tracks, 68, "E", "4/4", false, false, 1.0f, 1.0f);
             transport.syncTracksAvailability(102, tracksList, true, arr.sections);
             transport.resized();
 
@@ -1687,11 +1708,32 @@ void testSoloSafetyLibraryAddToSetAndShortcutHints() {
                     updatedSet->entries[0].arrangementId == song.arrangements[0].id,
                 "song and selected arrangement persisted in target setlist");
 
+        // Also test adding a different (non-selected) song directly via row '+' helper
+        tracks::Song song2;
+        song2.title = "Second Library Song";
+        song2.artist = "Artist B";
+        song2.tempo = 100;
+        song2.key = "D";
+        song2.timeSignature = "4/4";
+        song2 = db.saveSong(song2);
+        lib.refreshSongList();
+        lib.selectSong(*song.id);
+        require(lib.addSongToSetlist(*song2.id, *sl.id), "addSongToSetlist succeeded for non-selected song");
+        updatedSet = db.loadSetlist(*sl.id);
+        require(updatedSet.has_value() && updatedSet->entries.size() == 2 &&
+                    updatedSet->entries[1].songId == *song2.id,
+                "non-selected song persisted via row add-to-set helper");
+        {
+            juce::Image img(juce::Image::ARGB, 1000, 680, true);
+            juce::Graphics g(img);
+            lib.paintEntireComponent(g, false);
+        }
+
         // 4. MainComponent header hardware status pills & Stage Display Settings UI paint cleanly
         tracks::MainComponent mainComp(dbPath.string(), /*headless=*/true);
         require(mainComp.getStageDisplayServer() != nullptr &&
-                    mainComp.getStageDisplayServer()->getPresets().size() == 4,
-                "MainComponent initialized StageDisplayServer with 4 default presets");
+                    mainComp.getStageDisplayServer()->getPresets().size() == 5,
+                "MainComponent initialized StageDisplayServer with 5 default presets (including Chord Sheets)");
         for (auto view : { tracks::MainComponent::ActiveView::OpenSet,
                            tracks::MainComponent::ActiveView::Settings }) {
             mainComp.switchView(view);
@@ -1797,6 +1839,12 @@ void testChordSheetViewerAndLibraryImport() {
         require(viewer.getDisplayedKey() == "E", "viewer transposes +2 semitones to E");
         viewer.setFontSize(17.0f);
 
+        viewer.setChartMetadata("Bright Horizon (Acoustic)", "v1");
+        require(viewer.getChartTitle() == "Bright Horizon (Acoustic)" && viewer.getChartVersion() == "v1",
+                "viewer header stores editable chart title and version");
+        require(viewer.areChartMetadataEditorsVisible(),
+                "editable title and version boxes visible in chord sheet window");
+
         for (bool twoCols : { false, true }) {
             viewer.setTwoColumnLayout(twoCols);
             viewer.setBounds(0, 0, 860, 720);
@@ -1812,6 +1860,8 @@ void testChordSheetViewerAndLibraryImport() {
         };
         viewer.setEditMode(true);
         require(viewer.isEditMode(), "viewer switched to split edit mode");
+        require(viewer.areChartMetadataEditorsVisible(),
+                "editable title and version boxes remain visible in edit mode");
         const std::string editedChart =
             "{title: Bright Horizon (Acoustic)}\n"
             "{artist: Session Keys}\n"
@@ -1848,13 +1898,73 @@ void testChordSheetViewerAndLibraryImport() {
             tracks::ChordProService::buildChordProTemplate("Bright Horizon (Acoustic)", "Session Keys", "G", 98, "4/4");
         require(lib.saveManualChordSheetText(manualChart, &err), "manual chart created from scratch: " + err);
         require(!lib.getCurrentChordSheetPath().empty(), "manual chart path stored on song");
-        auto manualRead = tracks::ChordProService::readChordSheetText(lib.getCurrentChordSheetPath());
+        const std::string firstSheetPath = lib.getCurrentChordSheetPath();
+        auto manualRead = tracks::ChordProService::readChordSheetText(firstSheetPath);
         require(manualRead.has_value() && manualRead->find("{key: G}") != std::string::npos,
                 "manual chart readable from managed storage");
 
-        // LiveChordPanelComponent section matching, transposition & display modes inside TransportComponent
+        require(lib.getCurrentChordSheetDisplayName() == "Bright Horizon (Acoustic) - v1",
+                "first chord sheet defaults to '{Song name} - v1'");
+        require(firstSheetPath == "Bright_Horizon_Acoustic_v1.txt",
+                "first chord sheet stored flat in chord_sheets/ as Bright_Horizon_Acoustic_v1.txt");
+
+        // Adding a SECOND independent ChordPro chart to the same song preserves the first chart and defaults to v2
+        const fs::path altFile = sampleFile.parent_path() / "bright_horizon_easy.cho";
+        {
+            std::ofstream ofs(altFile);
+            ofs << "{title: Bright Horizon}\n{key: C}\n\nVerse 1:\n[C]Easy chords version [F]line\n";
+        }
+        require(lib.importChordSheetFromFile(altFile.string(), &err),
+                "importing a second chord sheet onto same song succeeded: " + err);
+        require(lib.getCurrentChordSheetCount() == 2, "song now has 2 attached chord sheets");
+        require(lib.getCurrentChordSheetDisplayName() == "Bright Horizon (Acoustic) - v2",
+                "second chord sheet defaults to '{Song name} - v2'");
+        const std::string secondSheetPathBeforeRename = lib.getCurrentChordSheetPath();
+        require(secondSheetPathBeforeRename == "Bright_Horizon_Acoustic_v2.txt",
+                "imported .cho saved flat as Bright_Horizon_Acoustic_v2.txt");
+        require(fs::exists(tracks::ChordProService::resolveChordSheetPath(firstSheetPath), ec) &&
+                fs::exists(tracks::ChordProService::resolveChordSheetPath(secondSheetPathBeforeRename), ec),
+                "both chord sheet files coexist flat in chord_sheets/");
+
+        // Reject duplicate version name on the same song (case-insensitive)
+        std::string dupErr;
+        require(!lib.updateCurrentChordSheetMetadata("Bright Horizon", "V1", &dupErr) && !dupErr.empty(),
+                "duplicate version name rejected on same song");
+
+        // Editing title and version renames the .txt file on disk automatically
+        require(lib.updateCurrentChordSheetMetadata("Bright Horizon", "Easy Chords", &dupErr),
+                "updating chord sheet title and version succeeded");
+        const std::string secondSheetPath = lib.getCurrentChordSheetPath();
+        require(secondSheetPath == "Bright_Horizon_Easy_Chords.txt",
+                "file renamed on disk to Bright_Horizon_Easy_Chords.txt");
+        require(!fs::exists(tracks::ChordProService::resolveChordSheetPath(secondSheetPathBeforeRename), ec) &&
+                fs::exists(tracks::ChordProService::resolveChordSheetPath(secondSheetPath), ec),
+                "old .txt filename removed and renamed .txt file exists on disk");
+        require(lib.getCurrentChordSheetDisplayName() == "Bright Horizon - Easy Chords",
+                "edited chord sheet displays as '{Title} - {Version}'");
+
+        // Verify Play Live (OpenSetView + TransportComponent) exposes independent Chord Sheet picker when 2+ sheets exist
+        auto songWith2Sheets = db.loadSong(*songId);
+        require(songWith2Sheets.has_value() && songWith2Sheets->chordSheets.size() == 2 &&
+                songWith2Sheets->chordSheets[0].toDisplayLabel() == "Bright Horizon (Acoustic) - v1" &&
+                songWith2Sheets->chordSheets[1].toDisplayLabel() == "Bright Horizon - Easy Chords",
+                "DB holds both independent chord sheets with editable title and version");
+
+        tracks::Setlist liveSet;
+        liveSet.name = "Multi Chart Set";
+        tracks::SetlistEntry liveEntry;
+        liveEntry.songId = *songId;
+        liveEntry.orderIndex = 0;
+        liveSet.entries.push_back(liveEntry);
+        liveSet = db.saveSetlist(liveSet);
+
+        tracks::OpenSetView liveView(db, engine);
+        liveView.refreshSetlists();
+        liveView.setBounds(0, 0, 1040, 720);
+
         tracks::TransportComponent transport(engine);
         transport.setLayoutMode(tracks::TransportComponent::LayoutMode::ExpandedPanel);
+        transport.setBounds(0, 0, 920, 620);
         transport.setSongInfo("Bright Horizon", "Session Keys", 98, "E", "4/4");
         std::vector<tracks::SongSection> songSections = {
             { std::nullopt, "Intro", 4, 0 },
@@ -1863,6 +1973,43 @@ void testChordSheetViewerAndLibraryImport() {
             { std::nullopt, "Chorus 2", 8, 3 }
         };
         transport.syncTracksAvailability(*songId, {}, false, songSections);
+
+        // Chord Sheet picker stays visible in its dedicated Play Live slot: disabled for single-sheet song, enabled for 2+ sheets
+        transport.syncChordSheetOptions({ songWith2Sheets->chordSheets[0] }, songWith2Sheets->chordSheets[0].id);
+        require(transport.isChordSheetPickerVisible() && !transport.isChordSheetPickerEnabled(),
+                "Chord Sheet picker visible and disabled for single-sheet song");
+        transport.syncChordSheetOptions(songWith2Sheets->chordSheets, songWith2Sheets->chordSheets[0].id);
+        require(transport.isChordSheetPickerVisible() && transport.isChordSheetPickerEnabled() &&
+                    transport.getChordSheetOptionCount() == 2,
+                "Chord Sheet picker visible and enabled on Play Live when song has 2+ chord sheets");
+
+        std::string lastLiveSheetPath;
+        liveView.onChordSheetSelectedForCurrentSong = [&](const tracks::Song& effSong) {
+            lastLiveSheetPath = effSong.chordSheetPath;
+            transport.syncChordSheet(effSong.id, effSong.chordSheetPath, effSong.activeChordFlow);
+        };
+        transport.onChordSheetChanged = [&](std::optional<int64_t> sheetId) {
+            liveView.selectChordSheetForCurrentSong(sheetId);
+        };
+        transport.selectChordSheetOptionByIndex(1);
+        require(lastLiveSheetPath == secondSheetPath,
+                "switching Chord Sheet on Play Live selects the second chart");
+        auto stageItems = liveView.getCurrentSetlistItemsSnapshot();
+        require(stageItems.size() == 1 && stageItems[0].rawChordProText.find("Easy chords version") != std::string::npos,
+                "Stage Display setlist snapshot reflects chosen Play Live chord sheet");
+        auto reloadedSet = db.loadSetlist(*liveSet.id);
+        require(reloadedSet.has_value() && reloadedSet->entries.size() == 1 &&
+                reloadedSet->entries[0].chordSheetId == songWith2Sheets->chordSheets[1].id,
+                "selected chord sheet persisted on setlist entry");
+
+        // Removing the second sheet deletes only its file while leaving the first sheet intact
+        lib.selectChordSheetIndex(1);
+        require(lib.removeCurrentChordSheet(), "removing second chord sheet succeeded");
+        require(lib.getCurrentChordSheetCount() == 1 && lib.getCurrentChordSheetPath() == firstSheetPath,
+                "first chord sheet remains intact after removing second sheet");
+        require(fs::exists(tracks::ChordProService::resolveChordSheetPath(firstSheetPath), ec) &&
+                !fs::exists(tracks::ChordProService::resolveChordSheetPath(secondSheetPath), ec),
+                "only removed chord sheet deleted from disk");
         transport.syncChordSheet(*songId, lib.getCurrentChordSheetPath());
 
         // Test all 3 display modes & offscreen painting inside ExpandedPanel TransportComponent
@@ -2242,44 +2389,52 @@ void testHelpDialogAndGuidedOnboardingTour() {
         helpDlg.selectCategory(0);
     }
 
-    // 2. Interactive Spotlight Guided Tour across Library -> OpenSet -> Settings -> Library
+    // 2. Interactive Spotlight Guided Tour across Library (5 steps) -> Play Live (6 steps) -> Settings (2 steps)
     auto* tour = mainComp.getTourOverlay();
     require(tour != nullptr, "MainComponent owns OnboardingTourOverlay");
     require(!tour->isActive(), "tour stays inactive in headless mode until explicitly started");
 
     mainComp.startGuidedTour();
     require(tour->isActive(), "tour becomes active when started");
-    require(tour->getStepCount() == 8, "guided tour has 8 steps");
+    require(tour->getStepCount() == 13, "guided tour has 13 steps");
     require(tour->getCurrentStepIndex() == 0, "starts on step 0");
     require(mainComp.getActiveView() == tracks::MainComponent::ActiveView::Library, "step 0 shows Library");
 
     // Step through every step, verifying view transitions & offscreen paint
     for (int step = 0; step < tour->getStepCount(); ++step) {
         require(tour->getCurrentStepIndex() == step, "tour step index matches");
-        if (step >= 3 && step <= 5) {
+        if (step <= 4) {
+            require(mainComp.getActiveView() == tracks::MainComponent::ActiveView::Library,
+                    "steps 0-4 show Song Library view");
+        } else if (step >= 5 && step <= 10) {
             require(mainComp.getActiveView() == tracks::MainComponent::ActiveView::OpenSet,
-                    "steps 3-5 show Play Live view");
-        } else if (step == 6) {
+                    "steps 5-10 show Play Live view");
+        } else {
             require(mainComp.getActiveView() == tracks::MainComponent::ActiveView::Settings,
-                    "step 6 shows Settings view");
+                    "steps 11-12 show Settings view");
+            if (auto* sv = mainComp.getSettingsView()) {
+                if (step == 11) {
+                    require(sv->getActiveTab() == tracks::SettingsView::SettingsTab::Audio,
+                            "step 11 shows Settings Audio tab");
+                } else if (step == 12) {
+                    require(sv->getActiveTab() == tracks::SettingsView::SettingsTab::StageDisplay,
+                            "step 12 shows Settings Stage Display tab");
+                }
+            }
         }
         juce::Image img(juce::Image::ARGB, 1180, 760, true);
         juce::Graphics g(img);
         mainComp.paintEntireComponent(g, false);
 
-        if (step == 4) {
+        if (step == 7) {
             // Verify Back / Left arrow navigation works cleanly
             require(mainComp.dispatchKeyPress(juce::KeyPress(juce::KeyPress::leftKey)), "Left arrow steps back");
-            require(tour->getCurrentStepIndex() == 3, "stepped back to step 3");
+            require(tour->getCurrentStepIndex() == 6, "stepped back to step 6");
             require(mainComp.dispatchKeyPress(juce::KeyPress(juce::KeyPress::rightKey)), "Right arrow steps forward");
-            require(tour->getCurrentStepIndex() == 4, "stepped forward to step 4");
+            require(tour->getCurrentStepIndex() == 7, "stepped forward to step 7");
         }
 
-        if (step + 1 < tour->getStepCount()) {
-            tour->nextStep();
-        } else {
-            tour->nextStep(); // Finish!
-        }
+        tour->nextStep();
     }
 
     require(!tour->isActive(), "tour hides cleanly after final Finish");
@@ -2338,7 +2493,19 @@ void testHelpDialogAndGuidedOnboardingTour() {
         require(imported->timeSignature == "6/8", "time signature autofilled from ChordPro");
         require(imported->notes == "Capo 2", "capo autofilled into notes");
         require(!imported->chordSheetPath.empty(), "ChordPro file attached to new song");
-        require(imported->arrangements.empty(), "Add from ChordPro must NOT create any arrangements");
+        require(imported->arrangements.size() == 1,
+                "Add from ChordPro auto-creates a default bar-based arrangement");
+        require(imported->arrangements[0].clickOnly == false &&
+                    imported->arrangements[0].tracks.empty() &&
+                    imported->arrangements[0].sections.size() == 4,
+                "auto-created default arrangement uses unified bar-based sections (no tracks)");
+        require(imported->arrangements[0].sections[0].name == "Verse 1" &&
+                    imported->arrangements[0].sections[0].lengthBars == 8 &&
+                    imported->arrangements[0].getEffectiveChordFlow() == "Verse 1, Chorus, Verse 2, Chorus",
+                "auto-created default arrangement loads {flow:} into 8-bar sections");
+        require(imported->arrangements[0].tempo == 78 && imported->arrangements[0].key == "Eb" &&
+                    imported->arrangements[0].timeSignature == "6/8",
+                "auto-created default arrangement inherits song tempo, key, and time signature");
 
         // 3c. Minimal ChordPro with no metadata falls back cleanly to filename stem & defaults
         const fs::path bareCho = tmpDir / "Simple_Acoustic_Tune.txt";
@@ -2353,7 +2520,20 @@ void testHelpDialogAndGuidedOnboardingTour() {
         require(bare->title == "Simple Acoustic Tune", "filename stem underscores replaced with spaces");
         require(bare->artist.empty() && bare->tempo == 120 && bare->key == "C" && bare->timeSignature == "4/4",
                 "bare file uses sensible defaults for missing metadata");
-        require(bare->arrangements.empty(), "bare ChordPro import creates no arrangements");
+        require(bare->arrangements.size() == 1 &&
+                    bare->arrangements[0].clickOnly == false &&
+                    bare->arrangements[0].tracks.empty() &&
+                    bare->arrangements[0].sections.size() == 1 &&
+                    bare->arrangements[0].sections[0].name == "Verse 1" &&
+                    bare->arrangements[0].sections[0].lengthBars == 8 &&
+                    bare->arrangements[0].getEffectiveChordFlow() == "Verse 1",
+                "bare ChordPro import creates default unified arrangement from written section order");
+        {
+            std::string bareReadErr;
+            auto bareDiskText = tracks::ChordProService::readChordSheetText(bare->chordSheetPath, &bareReadErr);
+            require(bareDiskText.has_value() && bareDiskText->find("{flow:") == std::string::npos,
+                    "default flow is stored in app only and NOT written back into ChordPro file");
+        }
 
         // 3d. Plain-text chords-over-lyrics file is auto-converted to ChordPro BEFORE autofilling song details
         const fs::path plainTextChart = tmpDir / "Great_Is_Thy_Faithfulness.txt";
@@ -2380,7 +2560,12 @@ void testHelpDialogAndGuidedOnboardingTour() {
         require(convertedSong->tempo == 68, "tempo autofilled after conversion");
         require(convertedSong->timeSignature == "3/4", "time signature autofilled after conversion");
         require(convertedSong->notes == "Capo 2", "capo autofilled after conversion");
-        require(convertedSong->arrangements.empty(), "converted song creates no arrangements");
+        require(convertedSong->arrangements.size() == 1 &&
+                    convertedSong->arrangements[0].clickOnly == false &&
+                    convertedSong->arrangements[0].tracks.empty() &&
+                    convertedSong->arrangements[0].sections.size() == 2 &&
+                    convertedSong->arrangements[0].getEffectiveChordFlow() == "Verse 1, Chorus",
+                "converted song creates default unified arrangement from written sections");
 
         std::string readStoredErr;
         auto storedText = tracks::ChordProService::readChordSheetText(convertedSong->chordSheetPath, &readStoredErr);
@@ -2468,11 +2653,20 @@ void testHelpDialogAndGuidedOnboardingTour() {
                         batchLoaded->key == "F" &&
                         batchLoaded->timeSignature == "3/4",
                     "inline edits from review dialog persisted to new song");
-            require(batchLoaded->arrangements.empty(), "batch-imported song has zero arrangements");
+            require(batchLoaded->arrangements.size() == 1 &&
+                        batchLoaded->arrangements[0].clickOnly == false &&
+                        batchLoaded->arrangements[0].tracks.empty() &&
+                        batchLoaded->arrangements[0].sections.size() == 1 &&
+                        batchLoaded->arrangements[0].getEffectiveChordFlow() == "Verse 1" &&
+                        batchLoaded->arrangements[0].tempo == 86 &&
+                        batchLoaded->arrangements[0].key == "F" &&
+                        batchLoaded->arrangements[0].timeSignature == "3/4",
+                    "batch-imported song creates default unified arrangement inheriting edited params");
             std::string batchChartErr;
             auto batchChart = tracks::ChordProService::readChordSheetText(batchLoaded->chordSheetPath, &batchChartErr);
-            require(batchChart.has_value() && tracks::ChordProParser::isChordProFormat(*batchChart),
-                    "batch-imported chart stored as converted ChordPro");
+            require(batchChart.has_value() && tracks::ChordProParser::isChordProFormat(*batchChart) &&
+                        batchChart->find("{flow:") == std::string::npos,
+                    "batch-imported chart stored as converted ChordPro without writing {flow:} to disk");
         }
 
         tracks::ChordProService::setChordSheetsRootOverride({});
@@ -3109,6 +3303,381 @@ void testVisualChordEditorAndSourceModeToggle() {
                         dlg2.getSongPageCount(1) == 1,
                         "Reset clears set-level overrides and reverts song 2 to auto 2-col 1 page");
 
+                // Regression: PrintableA4SheetEngine must remain valid after source ChordProDocument is destroyed and engine is moved
+                {
+                    tracks::PrintableA4SheetEngine movedEngine;
+                    {
+                        auto tempDoc = std::make_unique<tracks::ChordProDocument>(
+                            tracks::ChordProParser::parse(longOss.str()));
+                        tracks::PrintableA4SheetEngine localEngine;
+                        tracks::PrintableA4SheetEngine::Config cfg;
+                        cfg.doc = tempDoc.get();
+                        cfg.title = "Temp";
+                        cfg.baseKey = "G";
+                        cfg.displayedKey = "G";
+                        cfg.printFontPt = 10.0f;
+                        cfg.twoColumns = true;
+                        localEngine.build(cfg);
+                        movedEngine = std::move(localEngine);
+                    }
+                    // tempDoc & localEngine are destroyed here; rendering movedEngine must not touch dangling pointers
+                    auto img = movedEngine.renderPageToImage(0, 595, 842);
+                    require(img.isValid() && movedEngine.getPageCount() == 1,
+                            "PrintableA4SheetEngine renders safely after move and source doc destruction");
+                }
+
+                // LiveChordPanelComponent click-loop expanded flow & ChordSheetViewerComponent printable flow switcher
+                {
+                    const std::string flowChart =
+                        "{title: Flow Integration}\n{key: G}\n\n"
+                        "Verse 1:\n[G]Line one of verse one\n\n"
+                        "Chorus:\n[C]Sing the chorus [D]loud\n\n"
+                        "Verse 2:\n[G]Line one of verse two\n\n"
+                        "Bridge:\n[Em]Optional bridge\n";
+
+                    tracks::LiveChordPanelComponent livePanel;
+                    livePanel.setBounds(0, 0, 520, 480);
+                    livePanel.setTimelineSpans({}, false);
+                    livePanel.setChordProText(flowChart, "G", "Verse 1, Chorus, Verse 2, Chorus");
+                    require(livePanel.getSectionCount() == 4,
+                            "LiveChordPanelComponent expands click-loop chordFlow repeats in full (4 blocks)");
+
+                    livePanel.setChordFlow("Verse 1, Chorus");
+                    require(livePanel.getSectionCount() == 2,
+                            "LiveChordPanelComponent updates immediately when switching click-loop chordFlow");
+
+                    tracks::ChordSheetViewerComponent flowViewer(flowChart, "Flow Integration", "", "G", "120", "4/4");
+                    flowViewer.setBounds(0, 0, 960, 720);
+                    flowViewer.setFlowOptions({
+                        {"Chart Order", ""},
+                        {"Default (Click)", "Verse 1, Chorus, Verse 2, Chorus"},
+                        {"Short", "Verse 1, Chorus"}
+                    }, 1);
+                    flowViewer.setPrintableMode(true);
+                    flowViewer.resized();
+                    require(flowViewer.getActivePrintableChordFlow() == "Verse 1, Chorus, Verse 2, Chorus",
+                            "ChordSheetViewerComponent starts on selected flow option");
+                    require(flowViewer.getPrintablePageCount() == 1,
+                            "Printable View with flow renders cleanly on 1 A4 page");
+
+                    juce::Image printImg(juce::Image::ARGB, 960, 720, true);
+                    juce::Graphics pg(printImg);
+                    flowViewer.paintEntireComponent(pg, false);
+
+                    flowViewer.setSelectedFlowIndex(2);
+                    require(flowViewer.getActivePrintableChordFlow() == "Verse 1, Chorus",
+                            "Switching Flow dropdown updates active printable chordFlow");
+
+                    // Guided Cues arrangement derives printed flow from Track Sections (excluding Pre Song & Count)
+                    tracks::SongArrangement guided;
+                    guided.name = "Guided Full";
+                    guided.clickOnly = false;
+                    guided.sections = {
+                        { std::nullopt, "Pre Song", 2, 0 },
+                        { std::nullopt, "Count", 1, 1 },
+                        { std::nullopt, "Verse 1", 8, 2 },
+                        { std::nullopt, "Chorus", 8, 3 },
+                        { std::nullopt, "Bridge", 8, 4 },
+                        { std::nullopt, "Chorus", 8, 5 }
+                    };
+                    require(guided.getEffectiveChordFlow() == "Verse 1, Chorus, Bridge, Chorus",
+                            "Guided Cues arrangement derives chordFlow from bar sections for printing");
+                    const auto guidedPrintDoc = tracks::ChordProParser::applyFlow(
+                        tracks::ChordProParser::parse(flowChart), guided.getEffectiveChordFlow(), false);
+                    const auto guidedPrintSecs = tracks::ChordProParser::extractSections(guidedPrintDoc);
+                    require(guidedPrintSecs.size() == 3 &&
+                                guidedPrintSecs[0].header == "Verse 1" &&
+                                guidedPrintSecs[1].header == "Chorus" &&
+                                guidedPrintSecs[2].header == "Bridge",
+                            "Guided Cues printed sheet renders unique sections in Track Sections order");
+
+                    // Decoupled Arrangement + Click Loop on Play Live:
+                    // Selecting an arrangement with Click Loop ON suppresses tracks & spoken cues while keeping
+                    // bar-timed autoscroll spans aligned to Click Loop's 2-bar count-in.
+                    {
+                        tracks::Song timedClickSong;
+                        timedClickSong.title = "Timed Click Loop Song";
+                        timedClickSong.tempo = 100;
+                        timedClickSong.key = "G";
+                        timedClickSong.timeSignature = "4/4";
+                        tracks::SongArrangement arr1;
+                        arr1.name = "Main";
+                        arr1.tempo = 100;
+                        arr1.key = "G";
+                        arr1.timeSignature = "4/4";
+                        arr1.sections = {
+                            { std::nullopt, "Pre Song", 2, 0 },
+                            { std::nullopt, "Count", 2, 1 },
+                            { std::nullopt, "Verse 1", 4, 2 },
+                            { std::nullopt, "Chorus", 4, 3 }
+                        };
+                        timedClickSong.arrangements.push_back(arr1);
+                        timedClickSong = setDb.saveSong(timedClickSong);
+                        require(timedClickSong.id.has_value() && !timedClickSong.arrangements.empty() &&
+                                    timedClickSong.arrangements[0].id.has_value(),
+                                "timedClickSong saved with arrangement");
+                        auto relTimedChart = tracks::ChordProService::saveChordSheetTextForSong(
+                            *timedClickSong.id, timedClickSong.title, flowChart, "", nullptr, "v1");
+                        require(relTimedChart.has_value(), "timedClickSong chord sheet saved");
+                        setDb.updateSongChordSheetPath(*timedClickSong.id, *relTimedChart);
+                        timedClickSong = *setDb.loadSong(*timedClickSong.id);
+
+                        tracks::Setlist timedSet;
+                        timedSet.name = "Timed Click Loop Set";
+                        tracks::SetlistEntry te;
+                        te.songId = *timedClickSong.id;
+                        te.arrangementId = timedClickSong.arrangements[0].id;
+                        te.justClick = true;
+                        te.orderIndex = 0;
+                        timedSet.entries.push_back(te);
+                        timedSet = setDb.saveSetlist(timedSet);
+                        require(timedSet.id.has_value(), "timedSet saved");
+
+                        tracks::AudioEngine clickLoopEngine;
+                        tracks::OpenSetView openSet(setDb, clickLoopEngine);
+                        tracks::TransportComponent transport(clickLoopEngine);
+                        transport.setLayoutMode(tracks::TransportComponent::LayoutMode::ExpandedPanel);
+                        transport.setBounds(0, 0, 1180, 680);
+
+                        tracks::Song lastSelected;
+                        openSet.onSongSelectedForPlayback = [&](const tracks::Song& s) {
+                            lastSelected = s;
+                            clickLoopEngine.loadSong(s);
+                            transport.setSongInfo(s.title, s.artist, s.tempo, s.key, s.timeSignature);
+                            transport.syncTracksAvailability(s.id, s.tracks, !s.tracks.empty(), s.sections);
+                            transport.syncChordSheet(s.id, s.chordSheetPath, s.activeChordFlow);
+                            transport.syncArrangements(s.arrangements, s.activeArrangementId, s.getEffectivePlaybackMode(),
+                                                       s.tempo, s.key, s.timeSignature, false, false, 1.0f, 1.0f, true);
+                        };
+                        openSet.refreshSetlists();
+                        openSet.selectSetlist(*timedSet.id);
+                        require(openSet.getCurrentSetlistName() == "Timed Click Loop Set",
+                                "selected Timed Click Loop Set in OpenSetView");
+                        require(lastSelected.justClickMode == true,
+                                "effective song carries justClickMode=true");
+                        require(lastSelected.activeArrangementId == timedClickSong.arrangements[0].id,
+                                "effective song preserves selected arrangement while Click Loop is enabled");
+                        require(lastSelected.sections.size() == 4,
+                                "effective song keeps arrangement bar sections during Click Loop");
+                        require(clickLoopEngine.isClickLoopMode() && !clickLoopEngine.isStructuredTimelineMode(),
+                                "AudioEngine runs Click Loop (no spoken cues) when arrangement + Click Loop are active");
+                        require(transport.isClickLoopMode(),
+                                "TransportComponent reports Click Loop mode active");
+                        const auto& spans = transport.getCurrentSectionSpans();
+                        require(spans.size() == 2 &&
+                                    spans[0].name == "Verse 1" && spans[0].startBar == 2 && spans[0].endBar == 6 &&
+                                    spans[1].name == "Chorus" && spans[1].startBar == 6 && spans[1].endBar == 10,
+                                "TransportComponent aligns Click Loop autoscroll spans to 2-bar count-in");
+                        require(transport.getLiveChordPanel().getSectionCount() == 2,
+                                "LiveChordPanelComponent builds bar-timed blocks from arrangement during Click Loop");
+                        require(transport.getLiveChordPanel().isBlockLitUp(0) &&
+                                    transport.getLiveChordPanel().isBlockLitUp(1),
+                                "Play Live lyrics panel lights up all visible sections during Click Loop");
+                        {
+                            const auto& bannerAtTop = transport.getNowNextBanner();
+                            require(bannerAtTop.nowLabel == "Click Loop" &&
+                                        bannerAtTop.nextLabel == "LOOP ACTIVE" &&
+                                        bannerAtTop.nowSubtext.empty() &&
+                                        bannerAtTop.nextSectionBars == 0 &&
+                                        bannerAtTop.nextCountdown.empty(),
+                                    "Play Live Click Loop banner shows Count In / Loop only with no section names or bar counts");
+
+                            // Scrolling Play Live lyrics panel keeps banner showing Click Loop (no section names or bar counts)
+                            auto& livePanelMut = transport.getLiveChordPanel();
+                            const float chTop = livePanelMut.getBlockStartBoundaryY(1);
+                            livePanelMut.scrollByPixels(chTop - livePanelMut.getCurrentFocalY() + 10.0f);
+                            const auto& bannerAfterScroll = transport.getNowNextBanner();
+                            require(bannerAfterScroll.nowLabel == "Click Loop" &&
+                                        bannerAfterScroll.nextLabel == "LOOP ACTIVE" &&
+                                        bannerAfterScroll.nowSubtext.empty() &&
+                                        bannerAfterScroll.nextSectionBars == 0 &&
+                                        bannerAfterScroll.nextCountdown.empty(),
+                                    "Play Live Click Loop banner stays on Click Loop state without bar counts or sections");
+                        }
+
+                        // Trackless arrangement disables "Tracks" in playback mode dropdown
+                        require(transport.isPlaybackModeItemEnabled(tracks::PlaybackMode::ClickLoop) &&
+                                    transport.isPlaybackModeItemEnabled(tracks::PlaybackMode::JustGuide) &&
+                                    !transport.isPlaybackModeItemEnabled(tracks::PlaybackMode::Tracks),
+                                "Trackless arrangement enables Click Loop & Just Guide and disables Tracks");
+
+                        // Turning Click Loop OFF preserves the same arrangement and enters Just Guide structured timeline
+                        openSet.setClickLoopForCurrentSong(false);
+                        require(!lastSelected.justClickMode &&
+                                    lastSelected.getEffectivePlaybackMode() == tracks::PlaybackMode::JustGuide &&
+                                    lastSelected.activeArrangementId == timedClickSong.arrangements[0].id &&
+                                    lastSelected.tracks.empty() &&
+                                    !clickLoopEngine.isClickLoopMode() &&
+                                    clickLoopEngine.isStructuredTimelineMode() &&
+                                    transport.getPlaybackMode() == tracks::PlaybackMode::JustGuide,
+                                "Disabling Click Loop on trackless arrangement enters Just Guide structured timeline");
+
+                        // Verify Just Guide on a track-bearing arrangement uses arrangement sections without loading any audio files
+                        {
+                            tracks::Song trackBearingSong;
+                            trackBearingSong.title = "Just Guide Trackless Load Test";
+                            trackBearingSong.tempo = 124;
+                            trackBearingSong.key = "D";
+                            trackBearingSong.timeSignature = "4/4";
+                            tracks::SongArrangement fullArr;
+                            fullArr.name = "Full Band";
+                            fullArr.tempo = 124;
+                            fullArr.key = "D";
+                            fullArr.timeSignature = "4/4";
+                            fullArr.sections = {
+                                { std::nullopt, "Intro", 4, 0 },
+                                { std::nullopt, "Chorus", 8, 1 }
+                            };
+                            tracks::SongTrack dummyStem;
+                            dummyStem.name = "Drums";
+                            dummyStem.filePath = "nonexistent/should_not_load.wav";
+                            dummyStem.outputChannel = 0;
+                            fullArr.tracks.push_back(dummyStem);
+                            trackBearingSong.arrangements.push_back(fullArr);
+                            trackBearingSong = setDb.saveSong(trackBearingSong);
+
+                            tracks::Setlist jgSet;
+                            jgSet.name = "Just Guide Mode Set";
+                            tracks::SetlistEntry jge;
+                            jge.songId = *trackBearingSong.id;
+                            jge.arrangementId = trackBearingSong.arrangements[0].id;
+                            jge.setPlaybackMode(tracks::PlaybackMode::JustGuide);
+                            jge.orderIndex = 0;
+                            jgSet.entries.push_back(jge);
+                            jgSet = setDb.saveSetlist(jgSet);
+
+                            openSet.refreshSetlists();
+                            openSet.selectSetlist(*jgSet.id);
+
+                            require(lastSelected.getEffectivePlaybackMode() == tracks::PlaybackMode::JustGuide,
+                                    "Track-bearing arrangement in Just Guide mode reports PlaybackMode::JustGuide");
+                            require(lastSelected.tracks.empty() && !clickLoopEngine.hasLoadedTracks(),
+                                    "Just Guide mode must NOT load any audio track files");
+                            require(lastSelected.sections.size() == 2 &&
+                                        !clickLoopEngine.isClickLoopMode() &&
+                                        clickLoopEngine.isStructuredTimelineMode(),
+                                    "Just Guide mode runs arrangement sections and spoken guide timeline");
+                            require(transport.isPlaybackModeItemEnabled(tracks::PlaybackMode::ClickLoop) &&
+                                        transport.isPlaybackModeItemEnabled(tracks::PlaybackMode::JustGuide) &&
+                                        transport.isPlaybackModeItemEnabled(tracks::PlaybackMode::Tracks) &&
+                                        transport.getPlaybackMode() == tracks::PlaybackMode::JustGuide,
+                                    "Track-bearing arrangement enables all 3 playback modes and selects Just Guide");
+
+                            // Switching to Tracks mode populates tracks on the effective song
+                            openSet.setPlaybackModeForCurrentSong(tracks::PlaybackMode::Tracks);
+                            require(lastSelected.getEffectivePlaybackMode() == tracks::PlaybackMode::Tracks &&
+                                        lastSelected.tracks.size() == 1 &&
+                                        transport.getPlaybackMode() == tracks::PlaybackMode::Tracks,
+                                    "Switching to Tracks mode restores arrangement audio tracks");
+                        }
+
+                        // Mode-aware autoscroll behavior on Play Live (LiveChordPanelComponent):
+                        // 1) Tracks / Guided Cues mode: defaults ON, manual scroll pauses autoscroll, re-enabling jumps to live position.
+                        // 2) Click Loop mode: manual scroll keeps autoscroll ON and continues smoothly from new position/timing;
+                        //    only toggling the button stops autoscroll!
+                        {
+                            tracks::LiveChordPanelComponent panel;
+                            panel.setBounds(0, 0, 520, 480);
+                            panel.setChordProText(flowChart, "G", "Verse 1, Chorus");
+                            const std::vector<tracks::SongSection> modeSections = {
+                                { std::nullopt, "Verse 1", 4, 0 },
+                                { std::nullopt, "Chorus",  8, 1 }
+                            };
+                            const auto modeSpans = tracks::buildClickLoopSectionSpans(modeSections);
+                            panel.setTimelineSpans(modeSpans, true);
+                            panel.setClickLoopMode(false);
+                            require(panel.isAutoScrollEnabled(), "Tracks/Guided Cues defaults to Auto-Scroll ON");
+
+                            const float v1Start = panel.getBlockStartBoundaryY(0);
+                            const float v1End   = panel.getBlockEndBoundaryY(0);
+                            const float chStart = panel.getBlockStartBoundaryY(1);
+                            const float chEnd   = panel.getBlockEndBoundaryY(1);
+                            require(chEnd > chStart && chStart > v1Start, "panel blocks have positive scroll geometry");
+
+                            // Tracks/Guided Cues: advance to bar 4.0 (mid Verse 1)
+                            panel.updatePlaybackPosition(4.0, true, -1, false, -1);
+                            const float expectedBar4Y = v1Start + 0.5f * (v1End - v1Start);
+                            require(std::abs(panel.getCurrentFocalY() - expectedBar4Y) < 1.0f,
+                                    "Tracks/Guided Cues tracks bar 4.0 at midpoint of Verse 1");
+
+                            // User scrolls manually -> pauses Auto-Scroll!
+                            panel.scrollByPixels(40.0f);
+                            require(!panel.isAutoScrollEnabled(),
+                                    "Manual scroll pauses Auto-Scroll in Tracks/Guided Cues mode");
+                            const float pausedY = panel.getCurrentFocalY();
+                            panel.updatePlaybackPosition(10.0, true, -1, false, -1); // mid Chorus
+                            require(std::abs(panel.getCurrentFocalY() - pausedY) < 0.01f,
+                                    "Paused Auto-Scroll stays at manual position as tracks advance");
+
+                            // Reactivating Auto-Scroll jumps straight to current live playback position (bar 10.0 = mid Chorus)
+                            panel.setAutoScrollEnabled(true);
+                            const float expectedBar10Y = chStart + 0.5f * (chEnd - chStart);
+                            require(panel.isAutoScrollEnabled() &&
+                                        std::abs(panel.getCurrentFocalY() - expectedBar10Y) < 1.0f,
+                                    "Reactivating Auto-Scroll in Tracks/Guided Cues mode jumps to current live bar");
+
+                            // Click Loop mode WITH bar-based arrangement sections:
+                            panel.setClickLoopMode(true);
+                            require(panel.isAutoScrollEnabled(), "Click Loop keeps Auto-Scroll ON");
+                            panel.updatePlaybackPosition(10.0, true, -1, false, -1); // mid Chorus
+                            require(std::abs(panel.getCurrentFocalY() - expectedBar10Y) < 1.0f,
+                                    "Click Loop tracks bar 10.0 at midpoint of Chorus initially");
+
+                            // User scrolls back up to top of Verse 1 -> Auto-Scroll MUST stay ON and re-anchor!
+                            const float scrollBackDelta = v1Start - panel.getCurrentFocalY();
+                            panel.scrollByPixels(scrollBackDelta);
+                            require(panel.isAutoScrollEnabled(),
+                                    "Manual scroll does NOT deactivate Auto-Scroll in Click Loop mode");
+                            require(std::abs(panel.getCurrentFocalY() - v1Start) < 1.0f,
+                                    "Manual scroll moves viewport immediately to new position in Click Loop mode");
+
+                            // Advance 2 bars (10.0 -> 12.0): must continue from Verse 1 start -> 50% through Verse 1 (2/4 bars)!
+                            panel.updatePlaybackPosition(12.0, true, -1, false, -1);
+                            require(std::abs(panel.getCurrentFocalY() - expectedBar4Y) < 1.5f,
+                                    "Click Loop continues auto-scrolling from new position using section bar timing");
+
+                            // Pressing Auto-Scroll button OFF is the ONLY way to stop Auto-Scroll in Click Loop mode
+                            panel.setAutoScrollEnabled(false);
+                            require(!panel.isAutoScrollEnabled(), "Button stops Auto-Scroll in Click Loop mode");
+                            const float stoppedClickY = panel.getCurrentFocalY();
+                            panel.updatePlaybackPosition(14.0, true, -1, false, -1);
+                            require(std::abs(panel.getCurrentFocalY() - stoppedClickY) < 0.01f,
+                                    "Click Loop holds position while Auto-Scroll is toggled OFF");
+
+                            // Pressing Auto-Scroll button back ON resumes smoothly from current position (no jump!)
+                            panel.setAutoScrollEnabled(true);
+                            require(std::abs(panel.getCurrentFocalY() - stoppedClickY) < 1.0f,
+                                    "Re-enabling Auto-Scroll in Click Loop resumes from current scrolled position");
+                            panel.updatePlaybackPosition(15.0, true, -1, false, -1); // +1 bar = 75% through Verse 1
+                            const float expected75V1 = v1Start + 0.75f * (v1End - v1Start);
+                            require(std::abs(panel.getCurrentFocalY() - expected75V1) < 1.5f,
+                                    "Click Loop continues advancing from resumed position at exact section timing");
+
+                            // Back to Start (bars reset to < 2.0) clears Click Loop scroll offset back to top
+                            panel.updatePlaybackPosition(0.5, true, -1, false, -1);
+                            require(std::abs(panel.getCurrentFocalY() - v1Start) < 1.0f,
+                                    "Back to Start resets Click Loop scroll anchor cleanly to top");
+
+                            // Click Loop mode WITHOUT arrangement sections (linear clickScrollSeconds):
+                            panel.setTimelineSpans({}, false);
+                            panel.setClickScrollDurationSeconds(120);
+                            panel.setPlaybackMeterContext(120, 4, false); // 2s/bar -> 60 bars = 120s
+                            panel.updatePlaybackPosition(32.0, true, -1, false, -1); // 50%
+                            const float linTop = panel.getBlockStartBoundaryY(0);
+                            const float linBot = panel.getBlockEndBoundaryY(panel.getSectionCount() - 1);
+                            const float linSpan = linBot - linTop;
+                            // Scroll back to 25% of chart while playing
+                            panel.scrollByPixels((linTop + 0.25f * linSpan) - panel.getCurrentFocalY());
+                            require(panel.isAutoScrollEnabled(),
+                                    "Unsectioned Click Loop stays Auto-Scroll ON after manual scroll");
+                            // Advance 15 bars (= 30s = +25% of 120s) -> reaches 50%!
+                            panel.updatePlaybackPosition(47.0, true, -1, false, -1);
+                            require(std::abs(panel.getCurrentFocalY() - (linTop + 0.50f * linSpan)) < 2.0f,
+                                    "Unsectioned Click Loop continues linear scroll smoothly from new scrolled position");
+                        }
+                    }
+                }
+
                 tracks::ChordProService::removeSongChordSheet(*song1.id);
                 tracks::ChordProService::removeSongChordSheet(*song2.id);
                 tracks::ChordProService::setChordSheetsRootOverride({});
@@ -3121,6 +3690,188 @@ void testVisualChordEditorAndSourceModeToggle() {
     }
 }
 
+void testKokoroGuideVoicesAndMigration() {
+    std::cout << "[Test] Kokoro Guide Voices: Preloaded Default, On-Demand Catalog & Legacy Migration..." << std::endl;
+    TempDbGuard dbGuard("tracks_test_kokoro_guide.sqlite3");
+    tracks::DatabaseService db(dbGuard.path);
+    db.ensureSchema();
+
+    // Seed legacy playback_female guide pack and an independent Song Announcement voice
+    db.setAppSetting("audio.voice_pack", "playback_female");
+    db.setAppSetting("audio.announce_voice", "am_adam");
+
+    tracks::AudioEngine engine(false);
+    require(engine.getDefaultPreloadedGuideVoice() == "af_heart",
+            "default preloaded guide voice should be af_heart");
+    require(engine.isGuideVoicePreloaded("af_heart"),
+            "af_heart should be detected as preloaded on disk");
+
+    const auto guideVoices = engine.getAvailableGuideVoices();
+    require(!guideVoices.empty(), "getAvailableGuideVoices() should return voices");
+
+    bool foundPreloadedHeart = false;
+    bool foundOnDemandKokoro = false;
+    for (const auto& opt : guideVoices) {
+        if (opt.id == "af_heart") {
+            require(opt.isPreloaded, "af_heart must be flagged isPreloaded");
+            require(!opt.displayName.empty(), "af_heart must have a display name");
+            foundPreloadedHeart = true;
+        }
+        if (opt.id == "bf_emma") {
+            require(!opt.displayName.empty(), "bf_emma must have a display name");
+            foundOnDemandKokoro = true;
+        }
+    }
+    require(foundPreloadedHeart, "af_heart must appear in available guide voices");
+    require(foundOnDemandKokoro, "other Kokoro voices (bf_emma) must appear for on-demand selection");
+
+    // Legacy voice pack names migrate transparently to the preloaded Kokoro voice
+    engine.selectVoicePack("playback_female");
+    require(engine.getActiveVoicePack() == "af_heart",
+            "selectVoicePack('playback_female') must migrate to af_heart");
+    engine.selectVoicePack("female");
+    require(engine.getActiveVoicePack() == "af_heart",
+            "selectVoicePack('female') must migrate to af_heart");
+
+    // SettingsView migrates legacy audio.voice_pack while preserving independent audio.announce_voice
+    tracks::ControlSurfaceService cs(db, false);
+    tracks::SettingsView settingsView(db, engine, cs);
+    settingsView.setBounds(0, 0, 1080, 720);
+    settingsView.refreshSettings();
+    pumpMessageLoop(40);
+
+    require(db.getAppSetting("audio.voice_pack", "") == "af_heart",
+            "SettingsView::refreshSettings() must migrate legacy audio.voice_pack to af_heart");
+    require(db.getAppSetting("audio.announce_voice", "") == "am_adam",
+            "SettingsView::refreshSettings() must keep Song Voice (audio.announce_voice) independent");
+
+    juce::Image img(juce::Image::ARGB, 1080, 720, true);
+    juce::Graphics g(img);
+    settingsView.paintEntireComponent(g, false);
+}
+
+void testConsoleFaderSliderCapHoverAndDrag() {
+    std::cout << "[Test] ConsoleFaderSlider: Desk Look, Cap-Only Hover Highlight & Cap-Only Drag..." << std::endl;
+
+    tracks::AppTheme theme;
+    tracks::ConsoleFaderSlider fader;
+    fader.setLookAndFeel(&theme);
+    fader.setSliderStyle(juce::Slider::LinearVertical);
+    fader.setTextBoxStyle(juce::Slider::TextBoxBelow, true, 50, 18);
+    fader.setRange(-30.0, 6.0, 0.5);
+    fader.setDoubleClickReturnValue(true, 0.0);
+    fader.setValue(0.0, juce::dontSendNotification);
+    fader.setBounds(0, 0, 60, 220);
+    fader.resized();
+
+    auto makeMouseEvent = [&](juce::Point<float> pos, juce::Point<float> downPos, bool leftDown) {
+        juce::MouseInputSource dummySource = juce::Desktop::getInstance().getMainMouseSource();
+        return juce::MouseEvent(dummySource,
+                                pos,
+                                leftDown ? juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier)
+                                         : juce::ModifierKeys(),
+                                1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                &fader, &fader,
+                                juce::Time::getCurrentTime(),
+                                downPos,
+                                juce::Time::getCurrentTime(),
+                                1, false);
+    };
+
+    const auto cap = fader.getFaderCapBounds();
+    const juce::Point<float> capCenter = cap.getCentre();
+    const juce::Point<float> emptyTrackBelow(capCenter.x, cap.getBottom() + 40.0f);
+
+    // 1. Hovering empty track below cap does NOT highlight the cap
+    fader.mouseMove(makeMouseEvent(emptyTrackBelow, emptyTrackBelow, false));
+    require(!fader.isCapHovered(), "hovering empty track slot must not highlight fader cap");
+
+    // 2. Clicking and dragging on empty track below cap does NOT move the fader
+    fader.mouseDown(makeMouseEvent(emptyTrackBelow, emptyTrackBelow, true));
+    require(!fader.isCapDragging(), "mouseDown outside fader cap must not start drag");
+    fader.mouseDrag(makeMouseEvent(juce::Point<float>(capCenter.x, emptyTrackBelow.y + 30.0f), emptyTrackBelow, true));
+    fader.mouseUp(makeMouseEvent(juce::Point<float>(capCenter.x, emptyTrackBelow.y + 30.0f), emptyTrackBelow, false));
+    require(std::abs(fader.getValue() - 0.0) < 1e-6,
+            "clicking and dragging empty fader track must leave level unchanged");
+
+    // 3. Hovering directly over the cap subtly highlights it
+    fader.mouseMove(makeMouseEvent(capCenter, capCenter, false));
+    require(fader.isCapHovered(), "hovering directly over fader cap must highlight it");
+    require(static_cast<bool>(fader.getProperties()["faderCapHovered"]),
+            "faderCapHovered property must be true while hovered");
+
+    // 4. Clicking and dragging directly over the cap moves the fader smoothly
+    fader.mouseDown(makeMouseEvent(capCenter, capCenter, true));
+    require(fader.isCapDragging(), "mouseDown directly on fader cap must begin dragging");
+    require(std::abs(fader.getValue() - 0.0) < 1e-6, "mouseDown on cap must not jump value before moving");
+
+    const juce::Point<float> draggedDown(capCenter.x, capCenter.y + 45.0f);
+    fader.mouseDrag(makeMouseEvent(draggedDown, capCenter, true));
+    require(fader.getValue() < -5.0, "dragging fader cap downward must lower dB level");
+
+    fader.mouseUp(makeMouseEvent(draggedDown, capCenter, false));
+    require(!fader.isCapDragging(), "mouseUp must finish fader drag");
+
+    // 5. Double-clicking empty track must NOT reset value, while double-clicking cap resets to 0 dB
+    const double loweredVal = fader.getValue();
+    const juce::Point<float> emptyTrackAbove(capCenter.x, 12.0f);
+    fader.mouseDoubleClick(makeMouseEvent(emptyTrackAbove, emptyTrackAbove, true));
+    require(std::abs(fader.getValue() - loweredVal) < 1e-6,
+            "double-clicking empty track must not reset fader");
+
+    const auto newCapCenter = fader.getFaderCapBounds().getCentre();
+    fader.mouseDoubleClick(makeMouseEvent(newCapCenter, newCapCenter, true));
+    require(std::abs(fader.getValue() - 0.0) < 1e-6,
+            "double-clicking directly on fader cap must reset to 0 dB");
+
+    // 6. Offscreen paint in normal, hovered, and dragging states
+    {
+        juce::Image img(juce::Image::ARGB, 60, 220, true);
+        juce::Graphics g(img);
+        fader.paintEntireComponent(g, false);
+        fader.mouseMove(makeMouseEvent(fader.getFaderCapBounds().getCentre(), fader.getFaderCapBounds().getCentre(), false));
+        fader.paintEntireComponent(g, false);
+        fader.mouseExit(makeMouseEvent(juce::Point<float>(-10.0f, -10.0f), juce::Point<float>(-10.0f, -10.0f), false));
+        require(!fader.isCapHovered(), "mouseExit must clear cap hover highlight");
+    }
+
+    fader.setLookAndFeel(nullptr);
+}
+
+void testSongAnnouncementKeyFormatting() {
+    std::cout << "[Test] Song Announcement Spoken Key Formatting..." << std::endl;
+
+    require(tracks::AudioEngine::formatKeyForSpeech("Bb") == "B-flat", "Bb formats as B-flat");
+    require(tracks::AudioEngine::formatKeyForSpeech("Eb") == "E-flat", "Eb formats as E-flat");
+    require(tracks::AudioEngine::formatKeyForSpeech("Ab") == "A-flat", "Ab formats as A-flat");
+    require(tracks::AudioEngine::formatKeyForSpeech("Db") == "D-flat", "Db formats as D-flat");
+    require(tracks::AudioEngine::formatKeyForSpeech("Gb") == "G-flat", "Gb formats as G-flat");
+    require(tracks::AudioEngine::formatKeyForSpeech("F#") == "F-sharp", "F# formats as F-sharp");
+    require(tracks::AudioEngine::formatKeyForSpeech("C#") == "C-sharp", "C# formats as C-sharp");
+    require(tracks::AudioEngine::formatKeyForSpeech("G") == "G", "G formats as G");
+    require(tracks::AudioEngine::formatKeyForSpeech("A") == "A", "A formats as A");
+
+    require(tracks::AudioEngine::formatKeyForSpeech("Am") == "A-minor", "Am formats as A-minor to avoid schwa pronunciation");
+    require(tracks::AudioEngine::formatKeyForSpeech("Bbm") == "B-flat minor", "Bbm formats as B-flat minor");
+    require(tracks::AudioEngine::formatKeyForSpeech("F#m") == "F-sharp minor", "F#m formats as F-sharp minor");
+    require(tracks::AudioEngine::formatKeyForSpeech("C#m") == "C-sharp minor", "C#m formats as C-sharp minor");
+    require(tracks::AudioEngine::formatKeyForSpeech("Ebm") == "E-flat minor", "Ebm formats as E-flat minor");
+    require(tracks::AudioEngine::formatKeyForSpeech("Bm") == "B minor", "Bm formats as B minor");
+
+    // Unicode flat (♭) and sharp (♯) signs
+    require(tracks::AudioEngine::formatKeyForSpeech("B\xe2\x99\xad") == "B-flat", "Unicode B-flat formats as B-flat");
+    require(tracks::AudioEngine::formatKeyForSpeech("F\xe2\x99\xaf") == "F-sharp", "Unicode F-sharp formats as F-sharp");
+
+    require(tracks::AudioEngine::formatSongAnnouncement("House of the Lord", "Bb") == "House of the Lord in B-flat",
+            "Full announcement appends 'in B-flat'");
+    require(tracks::AudioEngine::formatSongAnnouncement("Way Maker", "F#") == "Way Maker in F-sharp",
+            "Full announcement appends 'in F-sharp'");
+    require(tracks::AudioEngine::formatSongAnnouncement("Oceans", "Bm") == "Oceans in B minor",
+            "Full announcement handles minor keys");
+    require(tracks::AudioEngine::formatSongAnnouncement("Gratitude", "") == "Gratitude",
+            "Empty key omits 'in' suffix");
+}
+
 } // namespace
 
 int main() {
@@ -3128,12 +3879,15 @@ int main() {
     try {
         testControlSurfaceServicePersistenceAndMidiLearn();
         testSettingsViewRefreshPreservesPlayback();
+        testKokoroGuideVoicesAndMigration();
+        testSongAnnouncementKeyFormatting();
         testOpenSetViewOverridesSaveToLibraryAndAppend();
         testHeadlessAudioEngineBackToStartAndFadeOut();
         testAudioEngineMultiTrackRoutingPitchAndTempoStretch();
         testAudioEngineSectionsAndCrossfadeTrigger();
         testAudioEngineClickLoopEndAndTransitions();
         testTransportAndBeatPlayheadHeadlessUi();
+        testConsoleFaderSliderCapHoverAndDrag();
         testLibraryViewSearchAutoSaveAndPaint();
         testMainComponentTabsShortcutsAndAnnouncements();
         testBeatGridAnchorAudioAlignmentAndWaveformWidget();

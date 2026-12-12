@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(Tracks VERSION 1.0.0 LANGUAGES C CXX OBJCXX)
+project(MDinabox VERSION 1.0.0 LANGUAGES C CXX OBJCXX)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
@@ -23,35 +23,35 @@ endif()
 
 find_package(SQLite3 REQUIRED)
 
-# Embedded audio binary data (clicks and female guide voice)
+# Embedded audio binary data (clicks and preloaded Kokoro guide count-in)
 juce_add_binary_data(AudioBinaryData
     SOURCES
         assets/clicks/tone/quarter.wav
         assets/clicks/tone/accent.wav
         assets/clicks/tone/eighth.wav
         assets/clicks/tone/sixteenth.wav
-        assets/guide/female/count-1.wav
-        assets/guide/female/count-2.wav
-        assets/guide/female/count-3.wav
-        assets/guide/female/count-4.wav
-        assets/guide/female/count-5.wav
-        assets/guide/female/count-6.wav
-        assets/guide/female/count-7.wav
-        assets/guide/female/count-8.wav
-        assets/icon/TracksIcon.png
-        assets/icon/TracksLogo.png
+        assets/guide/af_heart/count-1.wav
+        assets/guide/af_heart/count-2.wav
+        assets/guide/af_heart/count-3.wav
+        assets/guide/af_heart/count-4.wav
+        assets/guide/af_heart/count-5.wav
+        assets/guide/af_heart/count-6.wav
+        assets/guide/af_heart/count-7.wav
+        assets/guide/af_heart/count-8.wav
+        assets/icon/MDinaboxIcon.png
+        assets/icon/MDinaboxWordmark.png
         assets/stage_display/stage.html
         assets/help/user_guide.html
 )
 
-juce_add_gui_app(Tracks
-    PRODUCT_NAME "Tracks"
-    COMPANY_NAME "Tracks"
-    BUNDLE_ID "com.tracks.desktop"
-    ICON_BIG assets/icon/TracksIcon.png
+juce_add_gui_app(MDinabox
+    PRODUCT_NAME "MDinabox"
+    COMPANY_NAME "MDinabox"
+    BUNDLE_ID "com.mdinabox.desktop"
+    ICON_BIG assets/icon/MDinaboxIcon.png
 )
 
-target_sources(Tracks PRIVATE
+target_sources(MDinabox PRIVATE
     Source/Main.cpp
     Source/MainComponent.h
     Source/MainComponent.cpp
@@ -135,7 +135,7 @@ target_sources(Tracks PRIVATE
     Source/UI/Views/SettingsView.cpp
 )
 
-target_include_directories(Tracks PRIVATE
+target_include_directories(MDinabox PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty"
     "${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/signalsmith-stretch"
 )
@@ -149,7 +149,7 @@ if(NOT MSVC)
     )
 endif()
 
-target_link_libraries(Tracks
+target_link_libraries(MDinabox
     PRIVATE
         AudioBinaryData
         SQLite3::SQLite3
@@ -167,10 +167,10 @@ target_link_libraries(Tracks
 )
 
 if(APPLE)
-    target_link_libraries(Tracks PRIVATE "-framework IOKit")
+    target_link_libraries(MDinabox PRIVATE "-framework IOKit")
 endif()
 
-juce_generate_juce_header(Tracks)
+juce_generate_juce_header(MDinabox)
 
 # Unit / Integration Tests
 add_executable(DatabaseTests

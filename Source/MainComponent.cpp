@@ -205,15 +205,70 @@ MainComponent::MainComponent(const std::string& dbPathOverride, bool headless) {
     setWantsKeyboardFocus(true);
     addKeyListener(this);
 
-    // Database path: locate tracks_library.sqlite3 in project root (or override in tests)
-    auto dbPath = dbPathOverride.empty()
-                      ? (AudioAttachmentService::getProjectRoot() / "tracks_library.sqlite3").string()
-                      : dbPathOverride;
+    // Database path: locate song_library.sqlite3 in project root (or override in tests).
+    // Automatically migrate legacy tracks_library.sqlite3 & uploaded_tracks/ on first launch.
+    const auto projectRoot = AudioAttachmentService::getProjectRoot();
+    std::string dbPath = dbPathOverride;
+    if (dbPath.empty()) {
+        const auto newDbPath = projectRoot / "song_library.sqlite3";
+        const auto legacyDbPath = projectRoot / "tracks_library.sqlite3";
+        DatabaseService::migrateLegacyDatabaseFile(legacyDbPath.string(), newDbPath.string());
+
+        std::error_code ec;
+        const auto newAudioDir = projectRoot / "audio_tracks";
+        const auto legacyAudioDir = projectRoot / "uploaded_tracks";
+        if (!std::filesystem::exists(newAudioDir, ec) && std::filesystem::exists(legacyAudioDir, ec)) {
+            std::filesystem::rename(legacyAudioDir, newAudioDir, ec);
+        }
+
+        dbPath = newDbPath.string();
+    }
     db_ = std::make_unique<DatabaseService>(dbPath);
     db_->ensureSchema();
 
+    // Configure chord sheets storage location before any chord sheet migration or view load
+    {
+        const std::string savedChordSheetsRoot = db_->getAppSetting(ChordProService::kChordSheetsStorageRootSettingKey, "");
+        ChordProService::setChordSheetsRootOverride(savedChordSheetsRoot.empty()
+                                                        ? std::filesystem::path()
+                                                        : std::filesystem::path(savedChordSheetsRoot));
+    }
+
+    // One-time safe migration: flatten any legacy subfolder/non-.txt chord sheets into
+    // chord_sheets/<Sanitized_Title>_<Version>.txt directly under chord_sheets/.
+    if (dbPathOverride.empty()) {
+        for (const auto& song : db_->listSongs()) {
+            if (!song.id.has_value()) continue;
+            for (const auto& cs : song.chordSheets) {
+                if (!cs.id.has_value() || cs.filePath.empty()) continue;
+                const std::string generic = std::filesystem::path(cs.filePath).generic_string();
+                const std::string ext = std::filesystem::path(generic).extension().string();
+                const bool needsFlatOrTxt = (generic.find('/') != std::string::npos) ||
+                                            (ext != ".txt" && ext != ".TXT");
+                if (!needsFlatOrTxt) continue;
+                const std::string effTitle = !cs.name.empty() ? cs.name : song.title;
+                const std::string effVer = !cs.version.empty() ? cs.version : "v1";
+                if (auto migrated = ChordProService::renameChordSheetFile(cs.filePath, effTitle, effVer);
+                    migrated.has_value() && *migrated != cs.filePath) {
+                    db_->updateSongChordSheet(*song.id, *cs.id, effTitle, *migrated, effVer);
+                }
+            }
+        }
+    }
+
     // Configure audio storage location before constructing audio engine or views
-    const std::string savedAudioRoot = db_->getAppSetting(AudioAttachmentService::kAudioStorageRootSettingKey, "");
+    std::string savedAudioRoot = db_->getAppSetting(AudioAttachmentService::kAudioStorageRootSettingKey, "");
+    if (!savedAudioRoot.empty() && dbPathOverride.empty()) {
+        std::error_code ec;
+        const auto savedPath = std::filesystem::path(savedAudioRoot).lexically_normal();
+        const auto legacyAudioDir = (projectRoot / "uploaded_tracks").lexically_normal();
+        const auto newAudioDir = (projectRoot / "audio_tracks").lexically_normal();
+        if (savedPath == legacyAudioDir && !std::filesystem::exists(savedPath, ec) &&
+            std::filesystem::exists(newAudioDir, ec)) {
+            savedAudioRoot.clear();
+            db_->setAppSetting(AudioAttachmentService::kAudioStorageRootSettingKey, "");
+        }
+    }
     AudioAttachmentService::setAudioStorageRoot(savedAudioRoot.empty()
                                                     ? std::filesystem::path()
                                                     : std::filesystem::path(savedAudioRoot));
@@ -240,11 +295,8 @@ MainComponent::MainComponent(const std::string& dbPathOverride, bool headless) {
         updateHardwareStatusPills();
     };
 
-    // Brand Logo & Label
-    brandIcon_ = juce::ImageCache::getFromMemory(BinaryData::TracksLogo_png, BinaryData::TracksLogo_pngSize);
-    brandLabel_.setFont(juce::Font(18.0f, juce::Font::bold));
-    brandLabel_.setColour(juce::Label::textColourId, AppTheme::primaryBlue);
-    addAndMakeVisible(brandLabel_);
+    // Brand Wordmark
+    brandWordmark_ = juce::ImageCache::getFromMemory(BinaryData::MDinaboxWordmark_png, BinaryData::MDinaboxWordmark_pngSize);
 
     // Navigation tabs (Blue / Purple / Pink from Tracks logo)
     auto setupNavTab = [this](std::unique_ptr<NavTabButton>& btn,
@@ -276,8 +328,30 @@ MainComponent::MainComponent(const std::string& dbPathOverride, bool headless) {
     stageDisplayServer_ = std::make_unique<StageDisplayServer>();
     stageDisplayServer_->setHtmlDocument(std::string(BinaryData::stage_html, BinaryData::stage_htmlSize));
     stageDisplayServer_->setHelpHtmlDocument(std::string(BinaryData::user_guide_html, BinaryData::user_guide_htmlSize));
-    stageDisplayServer_->setPresets(
-        StageDisplayServer::parsePresetsFromJson(db_->getAppSetting(StageDisplayServer::kPresetsSettingKey, "")));
+    {
+        const std::string savedPresetsJson = db_->getAppSetting(StageDisplayServer::kPresetsSettingKey, "");
+        auto loadedPresets = StageDisplayServer::parsePresetsFromJson(savedPresetsJson);
+        const std::string migratedSheets = db_->getAppSetting("stage_display.migrated_sheets_preset", "0");
+        if (!savedPresetsJson.empty() && migratedSheets != "1") {
+            const bool hasSheetPreset = std::any_of(
+                loadedPresets.begin(), loadedPresets.end(),
+                [](const StageViewPreset& p) { return p.sheetMode || p.id == "sheets"; });
+            if (!hasSheetPreset) {
+                auto insertPos = loadedPresets.end();
+                for (auto it = loadedPresets.begin(); it != loadedPresets.end(); ++it) {
+                    if (it->id == "chords") {
+                        insertPos = std::next(it);
+                        break;
+                    }
+                }
+                loadedPresets.insert(insertPos, makeDefaultChordSheetsPreset());
+                db_->setAppSetting(StageDisplayServer::kPresetsSettingKey,
+                                   serializeStageViewPresetsToJson(loadedPresets));
+            }
+            db_->setAppSetting("stage_display.migrated_sheets_preset", "1");
+        }
+        stageDisplayServer_->setPresets(loadedPresets);
+    }
     if (!headless) {
         const std::string stageEnabled = db_->getAppSetting(StageDisplayServer::kEnabledSettingKey, "0");
         if (stageEnabled == "1" || stageEnabled == "true") {
@@ -324,6 +398,18 @@ MainComponent::MainComponent(const std::string& dbPathOverride, bool headless) {
     openSetView_ = std::make_unique<OpenSetView>(*db_, *audioEngine_);
     openSetView_->onSongSelectedForPlayback = [this](const Song& s) {
         playSong(s);
+    };
+    openSetView_->onChordSheetSelectedForCurrentSong = [this](const Song& song) {
+        if (lastStageSong_.has_value() && lastStageSong_->id == song.id) {
+            lastStageSong_->activeChordSheetId = song.activeChordSheetId;
+            lastStageSong_->chordSheetPath = song.chordSheetPath;
+            lastStageSong_->chordSheets = song.chordSheets;
+        }
+        if (transport_) {
+            transport_->syncChordSheet(song.id, song.chordSheetPath, song.activeChordFlow);
+            transport_->syncChordSheetOptions(song.chordSheets, song.activeChordSheetId);
+        }
+        publishStageSongSnapshot();
     };
     openSetView_->onSongNavigationStateChanged = [this](bool canPrev, bool canNext) {
         if (transport_) {
@@ -377,7 +463,7 @@ MainComponent::MainComponent(const std::string& dbPathOverride, bool headless) {
                 }
                 transport_->syncArrangements(song.arrangements,
                                              song.activeArrangementId,
-                                             song.justClickMode,
+                                             song.getEffectivePlaybackMode(),
                                              clickOnlyTempo,
                                              clickOnlyKey,
                                              clickOnlySig,
@@ -418,6 +504,10 @@ MainComponent::MainComponent(const std::string& dbPathOverride, bool headless) {
         if (libraryView_) libraryView_->reloadAfterImport();
         if (openSetView_) openSetView_->refreshSetlists();
         if (settingsView_) settingsView_->refreshSettings();
+        if (transport_ && lastStageSong_.has_value()) {
+            transport_->syncChordSheet(lastStageSong_->id, lastStageSong_->chordSheetPath, lastStageSong_->activeChordFlow);
+        }
+        publishStageSongSnapshot();
         updateHardwareStatusPills();
     };
     settingsView_->onControlBindingsChanged = [this]() {
@@ -447,7 +537,8 @@ MainComponent::MainComponent(const std::string& dbPathOverride, bool headless) {
             transport_->setSongInfo("", "", 120, "C", "4/4");
             transport_->syncTracksAvailability(std::nullopt, {}, false, {});
             transport_->syncChordSheet(std::nullopt, "");
-            transport_->syncArrangements({}, std::nullopt, true, 120, "C", "4/4", false, false, 1.0f, 1.0f);
+            transport_->syncChordSheetOptions({}, std::nullopt);
+            transport_->syncArrangements({}, std::nullopt, PlaybackMode::ClickLoop, 120, "C", "4/4", false, false, 1.0f, 1.0f);
             transport_->syncClickAndGuideChannels(audioEngine_->getClickChannel(), audioEngine_->getGuideChannel());
             if (openSetView_) {
                 transport_->setSongNavigationState(openSetView_->canSelectPreviousSong(), openSetView_->canSelectNextSong());
@@ -546,6 +637,16 @@ MainComponent::MainComponent(const std::string& dbPathOverride, bool headless) {
             openSetView_->selectArrangementForCurrentSong(arrangementId);
         }
     };
+    transport_->onPlaybackModeChanged = [this](PlaybackMode mode) {
+        if (openSetView_) {
+            openSetView_->setPlaybackModeForCurrentSong(mode);
+        }
+    };
+    transport_->onChordSheetChanged = [this](std::optional<int64_t> chordSheetId) {
+        if (openSetView_) {
+            openSetView_->selectChordSheetForCurrentSong(chordSheetId);
+        }
+    };
     transport_->onSongParamsChanged = [this](std::optional<int64_t>, int tempo, const std::string& key, const std::string& timeSignature) {
         audioEngine_->setTempo(tempo);
         audioEngine_->setTimeSignature(timeSignature);
@@ -615,12 +716,13 @@ void MainComponent::playSong(const Song& song) {
     const std::string songKey = song.id.has_value() ? std::to_string(*song.id) : song.title;
     if (!suppressSongAnnouncement_ && announceSongName_ && !song.title.empty() && songKey != lastAnnouncedSongKey_) {
         ++songAnnouncementCount_;
-        audioEngine_->speakGuideText(song.title);
+        audioEngine_->speakGuideText(AudioEngine::formatSongAnnouncement(song.title, song.key));
     }
     lastAnnouncedSongKey_ = songKey;
     transport_->setSongInfo(song.title, song.artist, song.tempo, song.key, song.timeSignature);
     transport_->syncTracksAvailability(song.id, song.tracks, audioEngine_->hasLoadedTracks(), song.sections);
-    transport_->syncChordSheet(song.id, song.chordSheetPath);
+    transport_->syncChordSheet(song.id, song.chordSheetPath, song.activeChordFlow);
+    transport_->syncChordSheetOptions(song.chordSheets, song.activeChordSheetId);
     transport_->syncClickSubdivisions(song.id, song.clickEighths, song.clickSixteenths, song.clickEighthsGain, song.clickSixteenthsGain, song.clickAccent);
 
     int clickOnlyTempo = song.tempo;
@@ -645,7 +747,7 @@ void MainComponent::playSong(const Song& song) {
     }
     transport_->syncArrangements(song.arrangements,
                                  song.activeArrangementId,
-                                 song.justClickMode,
+                                 song.getEffectivePlaybackMode(),
                                  clickOnlyTempo,
                                  clickOnlyKey,
                                  clickOnlySig,
@@ -688,10 +790,30 @@ void MainComponent::switchView(ActiveView view) {
         openSetView_->refreshSetlists();
         if (auto base = openSetView_->getClickOnlyBaselineForCurrentSong(); base.has_value() && base->id.has_value()) {
             if (auto freshSong = db_->loadSong(*base->id); freshSong.has_value()) {
-                transport_->syncChordSheet(freshSong->id, freshSong->chordSheetPath);
+                const auto selectedSheetId = openSetView_->getSelectedChordSheetIdForCurrentSong();
+                const std::string effSheetPath = freshSong->getEffectiveChordSheetPath(selectedSheetId);
+                std::string activeFlow;
                 if (lastStageSong_.has_value() && lastStageSong_->id == freshSong->id) {
-                    lastStageSong_->chordSheetPath = freshSong->chordSheetPath;
+                    if (lastStageSong_->activeArrangementId.has_value()) {
+                        if (const auto* arr = freshSong->findArrangement(lastStageSong_->activeArrangementId); arr != nullptr) {
+                            activeFlow = arr->getEffectiveChordFlow();
+                        }
+                    } else {
+                        for (const auto& arr : freshSong->arrangements) {
+                            const std::string f = arr.getEffectiveChordFlow();
+                            if (!f.empty()) {
+                                activeFlow = f;
+                                break;
+                            }
+                        }
+                    }
+                    lastStageSong_->chordSheets = freshSong->chordSheets;
+                    lastStageSong_->activeChordSheetId = selectedSheetId;
+                    lastStageSong_->chordSheetPath = effSheetPath;
+                    lastStageSong_->activeChordFlow = activeFlow;
                 }
+                transport_->syncChordSheet(freshSong->id, effSheetPath, activeFlow);
+                transport_->syncChordSheetOptions(freshSong->chordSheets, selectedSheetId);
             }
         }
         publishStageSongSnapshot();
@@ -746,6 +868,7 @@ void MainComponent::publishStageSongSnapshot() {
                 snap.rawChordProText = *textOpt;
             }
         }
+        snap.chordFlow = lastStageSong_->activeChordFlow;
     }
     if (openSetView_) {
         snap.setlistName = openSetView_->getCurrentSetlistName();
@@ -754,7 +877,8 @@ void MainComponent::publishStageSongSnapshot() {
     }
 
     snap.sectionSpans = transport_->getCurrentSectionSpans();
-    snap.hasStructuredTimeline = audioEngine_->isStructuredTimelineMode() && !snap.sectionSpans.empty();
+    snap.hasStructuredTimeline = !snap.sectionSpans.empty();
+    snap.clickLoopMode = audioEngine_->isClickLoopMode();
     snap.totalTimelineBars = static_cast<double>(audioEngine_->getTrackBarCount());
     if (snap.totalTimelineBars <= 0.0 && !snap.sectionSpans.empty()) {
         snap.totalTimelineBars = static_cast<double>(snap.sectionSpans.back().endBar);
@@ -880,17 +1004,22 @@ void MainComponent::updateHardwareStatusPills() {
     if (storageStatusPill_) {
         const bool isCustom = AudioAttachmentService::isUsingCustomAudioStorageRoot();
         const bool avail = AudioAttachmentService::isAudioStorageAvailable();
+        const bool chordAvail = ChordProService::isChordSheetsStorageAvailable();
         const juce::String rootPath(AudioAttachmentService::getAudioStorageRoot().string());
+        const juce::String chordRootPath(ChordProService::getChordSheetsRoot().string());
         const bool prevWarn = storageStatusPill_->isWarning();
         if (!avail) {
             storageStatusPill_->setStatus("Drive Missing", AppTheme::warningAmber,
                                           "Audio storage drive is disconnected: " + rootPath + " - Click to open Settings", true);
+        } else if (!chordAvail) {
+            storageStatusPill_->setStatus("Charts Missing", AppTheme::warningAmber,
+                                          "Chord sheets folder is disconnected: " + chordRootPath + " - Click to open Settings", true);
         } else if (isCustom) {
             storageStatusPill_->setStatus("External Audio", AppTheme::accentGreen,
-                                          "External audio storage ready: " + rootPath + " - Click to open Settings", false);
+                                          "External audio storage ready: " + rootPath + " | Chord sheets: " + chordRootPath + " - Click to open Settings", false);
         } else {
             storageStatusPill_->setStatus("Local Audio", AppTheme::primaryBlue.brighter(0.25f),
-                                          "Default local audio storage: " + rootPath + " - Click to open Settings", false);
+                                          "Audio storage: " + rootPath + " | Chord sheets: " + chordRootPath + " - Click to open Settings", false);
         }
         if (prevWarn != storageStatusPill_->isWarning()) {
             layoutNeeded = true;
@@ -1160,9 +1289,10 @@ void MainComponent::paint(juce::Graphics& g) {
     g.setColour(AppTheme::headerBg);
     g.fillRect(0, 0, getWidth(), 60);
 
-    if (brandIcon_.isValid() && !brandIconBounds_.isEmpty()) {
+    if (brandWordmark_.isValid() && !brandWordmarkBounds_.isEmpty()) {
         g.setImageResamplingQuality(juce::Graphics::highResamplingQuality);
-        g.drawImage(brandIcon_, brandIconBounds_.toFloat(), juce::RectanglePlacement::centred);
+        g.drawImage(brandWordmark_, brandWordmarkBounds_.toFloat(),
+                    juce::RectanglePlacement::xLeft | juce::RectanglePlacement::yMid | juce::RectanglePlacement::onlyReduceInSize);
     }
 
     // Horizontal seam below header bar, broken under the active tab so the tab attaches seamlessly to the page
@@ -1197,10 +1327,9 @@ void MainComponent::resized() {
     helpButton_.setBounds(navHeight(topBar.removeFromRight(34)));
     topBar.removeFromRight(10);
 
-    brandIconBounds_ = topBar.removeFromLeft(52);
-    topBar.removeFromLeft(8);
-    brandLabel_.setBounds(navHeight(topBar.removeFromLeft(90)));
-    topBar.removeFromLeft(16);
+    topBar.removeFromLeft(4);
+    brandWordmarkBounds_ = topBar.removeFromLeft(160).withSizeKeepingCentre(160, 46);
+    topBar.removeFromLeft(18);
 
     // Attached tabs sit flush against the bottom of the 60px header bar
     const int tabH = 42;
@@ -1305,7 +1434,7 @@ void MainComponent::openHelpDialog() {
 
     juce::DialogWindow::LaunchOptions opts;
     opts.content.setOwned(content);
-    opts.dialogTitle = "Tracks User Guide & Shortcuts";
+    opts.dialogTitle = "MDinabox User Guide & Shortcuts";
     opts.dialogBackgroundColour = AppTheme::bgDark;
     opts.escapeKeyTriggersCloseButton = true;
     opts.useNativeTitleBar = true;
@@ -1320,7 +1449,7 @@ void MainComponent::openPrintableGuide() {
         return;
     }
     auto outFile = juce::File::getSpecialLocation(juce::File::tempDirectory)
-                       .getChildFile("tracks_user_guide.html");
+                       .getChildFile("mdinabox_user_guide.html");
     if (outFile.replaceWithData(BinaryData::user_guide_html, BinaryData::user_guide_htmlSize)) {
         juce::URL(outFile).launchInDefaultBrowser();
     }
@@ -1329,13 +1458,21 @@ void MainComponent::openPrintableGuide() {
 void MainComponent::startGuidedTour() {
     if (!tourOverlay_) return;
 
+    auto toLocal = [this](juce::Component* child, juce::Rectangle<int> localRect) -> juce::Rectangle<int> {
+        if (child == nullptr || localRect.isEmpty()) return {};
+        return getLocalArea(child, localRect);
+    };
+
     std::vector<OnboardingTourOverlay::TourStep> steps;
 
+    // 1. The Three Tabs
     steps.push_back({
-        "Welcome to Tracks",
-        "Tracks is organized around three main tabs at the top: Song Library for preparing songs & charts, "
-        "Play Live for running sets on stage, and Settings for audio devices, Stage Display, MIDI, and backups.",
-        "Use Next / Back (or your arrow keys) to walk through each area, or press Esc to skip anytime.",
+        "The Three Tabs",
+        "MDinabox is organized around three main tabs at the top:\n"
+        "- Song Library: manage your songs, arrangements, stems, and ChordPro charts.\n"
+        "- Play Live: build setlists and run backing tracks, click, guide, and live lyrics on stage.\n"
+        "- Settings: configure audio outputs, storage, MIDI/shortcuts, and LAN Stage Display.",
+        "Use Next / Back (or Left / Right arrow keys) to step through the tour, or press Esc anytime.",
         AppTheme::primaryBlue,
         [this]() { switchView(ActiveView::Library); },
         [this]() {
@@ -1346,94 +1483,176 @@ void MainComponent::startGuidedTour() {
         }
     });
 
+    // 2. Songs (Library)
     steps.push_back({
-        "Your Song Library",
-        "Every song you create lives here. Use the search bar to filter by multiple words (title, artist, or key), "
-        "or click + New Song to start a new track. Everything auto-saves automatically - no manual Save button needed.",
-        "You can also click Add to Set directly from a song in your library.",
+        "Songs",
+        "Every song in your library lives here. Click Add new song at the top to enter a song manually or import single/multiple ChordPro files or a whole folder, "
+        "and use the search bar to filter by multiple words (title, artist, key, or notes).",
+        "Click the + button at the right end of any song row to add that song straight into any setlist.",
         AppTheme::tabLibraryAccent,
         [this]() { switchView(ActiveView::Library); },
-        [this]() {
-            auto b = libraryView_ ? libraryView_->getBounds() : getLocalBounds().withTrimmedTop(60).withTrimmedBottom(96);
-            return b.withWidth(std::max(220, static_cast<int>(b.getWidth() * 0.28f)));
+        [this, toLocal]() {
+            return toLocal(libraryView_.get(), libraryView_ ? libraryView_->getSongsCardBounds() : juce::Rectangle<int>{});
         }
     });
 
+    // 3. Song Details (Library)
     steps.push_back({
-        "Arrangements, Sections, Beat Grid & ChordPro",
-        "Configure Tempo, Key, Time Signature, ChordPro charts, and one or more Arrangements here. "
-        "Each arrangement can hold WAV/FLAC/MP3/M4A stems, YouTube/local AI stems, or click-only Track Sections (including auto-looping Pre Song), Tempo Maps, and a visual Beat Grid anchor.",
-        "Click From ChordPro inside the Arrangement editor to suggest Track Sections automatically from your chart.",
+        "Song Details",
+        "Edit the song's Title, Artist, default Tempo (with Tap tempo), Key, Time Signature, and Notes here. "
+        "Every edit auto-saves automatically - there is no manual Save button to forget - and Delete Song sits at the bottom right.",
+        "These values act as defaults when creating a new arrangement or running a song in Click Loop mode.",
         AppTheme::tabLibraryAccent,
         [this]() { switchView(ActiveView::Library); },
-        [this]() {
-            auto b = libraryView_ ? libraryView_->getBounds() : getLocalBounds().withTrimmedTop(60).withTrimmedBottom(96);
-            const int leftW = std::max(220, static_cast<int>(b.getWidth() * 0.28f));
-            return b.withTrimmedLeft(leftW);
+        [this, toLocal]() {
+            return toLocal(libraryView_.get(), libraryView_ ? libraryView_->getSongDetailsCardBounds() : juce::Rectangle<int>{});
         }
     });
 
+    // 4. Arrangements (Library)
     steps.push_back({
-        "Play Live - Your Setlist Sidebar",
-        "Create, duplicate, and schedule sets here. Use the searchable Add song to set... bar at the bottom to add songs "
-        "without interrupting playback, and drag songs up or down to reorder your set.",
-        "Live BPM, Key, or Time Signature overrides show an amber * in the setlist without altering your Library defaults.",
+        "Arrangements",
+        "One song can hold multiple arrangements (e.g. Full Band, Acoustic, or click/guide-only). "
+        "Click Add Arrangement or Edit Arrangement to import a folder of WAV/FLAC/MP3/M4A stems, extract 4 or 6 stems from YouTube, "
+        "build Track Sections (including auto-looping Pre Song + Count), add a Tempo Map, and align Beat 1 in Beat Grid.",
+        "Inside Edit Arrangement, section changes apply live with inline Duplicate/Delete buttons, and you can copy sections from another arrangement or ChordPro.",
+        AppTheme::tabLibraryAccent,
+        [this]() { switchView(ActiveView::Library); },
+        [this, toLocal]() {
+            return toLocal(libraryView_.get(), libraryView_ ? libraryView_->getArrangementsCardBounds() : juce::Rectangle<int>{});
+        }
+    });
+
+    // 5. Chords (Library)
+    steps.push_back({
+        "Chords",
+        "View and manage your song's ChordPro charts live right here. Use the top bar to switch sheets or click + Add, Edit, or Remove. "
+        "Transpose (-5 to +6 relative to the song's key, with Reset), resize text or toggle 2 Columns, set a Capo (0-11), toggle Use Arrangement flow, "
+        "or switch to Printable Version for Fit to 1 Page and Print / PDF.",
+        "Click Edit to open the full ChordPro editor with both visual drag-and-drop chords and raw ChordPro source modes.",
+        AppTheme::tabLibraryAccent,
+        [this]() { switchView(ActiveView::Library); },
+        [this, toLocal]() {
+            return toLocal(libraryView_.get(), libraryView_ ? libraryView_->getChordPreviewCardBounds() : juce::Rectangle<int>{});
+        }
+    });
+
+    // 6. Set / Songs (Play Live)
+    steps.push_back({
+        "Set & Songs",
+        "The Play Live sidebar is split into SET (switch sets, pick a combined date & time via the calendar icon, New Set, Copy Set, Delete Set, or Print Chord Sheets) "
+        "and SONGS (drag rows to reorder, click the x button on the right of a row to remove, or add songs from the searchable bar at the bottom without interrupting playback).",
+        "Songs with set-local Tempo, Key, or Time edits display an amber * here without changing your Library defaults.",
         AppTheme::tabLiveAccent,
         [this]() { switchView(ActiveView::OpenSet); },
-        [this]() {
-            auto b = openSetView_ ? openSetView_->getBounds() : getLocalBounds().withTrimmedTop(60);
-            return b.withWidth(std::max(230, static_cast<int>(b.getWidth() * 0.25f)));
+        [this, toLocal]() {
+            return toLocal(openSetView_.get(), openSetView_ ? openSetView_->getSetAndSongsBounds() : juce::Rectangle<int>{});
         }
     });
 
+    // 7. Play Live Song Settings
     steps.push_back({
-        "Interactive Timeline, Transport & Pre Song",
-        "Click any section on the waveform while stopped to start there with a 1-bar count-in, or click during playback to queue a seamless jump or repeat. "
-        "Songs starting with Pre Song loop automatically until you toggle Repeat/Loop off (R).",
-        "Use At end to set Stay, Cue next, Autoplay, or 1-4 bar Crossfade transitions between songs.",
+        "Play Live Song Settings",
+        "Control everything for the active song in one glance: Tempo (with Tap), Key (live pitch-shifting melodic stems while keeping drums/FX unpitched), "
+        "Time Signature, Arrangement, Using (Click Loop, Guide, or Tracks), Click Sounds (Accent, 8ths, 16ths), Chord Sheet, and Live Edits (Reset or Save to Library).",
+        "Choose Guide under Using to run an arrangement's full sections, tempo map, and spoken cues without loading any audio stems.",
         AppTheme::tabLiveAccent,
         [this]() { switchView(ActiveView::OpenSet); },
-        [this]() {
-            auto b = transport_ ? transport_->getBounds() : getLocalBounds().withTrimmedTop(60);
-            return b.withHeight(std::min(220, std::max(140, static_cast<int>(b.getHeight() * 0.36f))));
+        [this, toLocal]() {
+            return toLocal(transport_.get(), transport_ ? transport_->getLiveSongSettingsBounds() : juce::Rectangle<int>{});
         }
     });
 
+    // 8. Playback Buttons
     steps.push_back({
-        "Live Mixer, Click Accent & Lyrics Panel",
-        "Mix Master, Click (with Accent, 8ths, and 16ths toggles), Guide, and individual stems, and click the channel button under any fader to route outputs. "
-        "Click the vertical LYRICS tab on the right edge to expand or collapse scrolling live lyrics and chords.",
-        "Scroll-wheel is disabled on live faders so you never bump a level by accident on stage.",
+        "Playback Buttons",
+        "Run the show from the two-tier transport deck: Previous/Next Song, Previous/Next Section, Play/Pause, Stop (and Back to Start in Click Loop mode) along the top, "
+        "plus Fade Out (4-second smooth fade), Loop (repeat section or exit Pre Song), and AT END transitions (Stay, Cue next, Autoplay, or 1-4 bar Crossfade) below.",
+        "Click Fade Out a second time while fading to stop immediately. Every button can also be mapped to keyboard shortcuts or MIDI.",
         AppTheme::tabLiveAccent,
         [this]() { switchView(ActiveView::OpenSet); },
-        [this]() {
-            auto b = transport_ ? transport_->getBounds() : getLocalBounds().withTrimmedTop(60);
-            const int topH = std::min(220, std::max(140, static_cast<int>(b.getHeight() * 0.36f)));
-            return b.withTrimmedTop(topH);
+        [this, toLocal]() {
+            return toLocal(transport_.get(), transport_ ? transport_->getTransportDeckBounds() : juce::Rectangle<int>{});
         }
     });
 
+    // 9. Current / Next & Waveform
     steps.push_back({
-        "Audio, Stage Display QR, MIDI & Backups",
-        "Pick your Audio Device, Click & Guide voice packs, offline neural song announcements, external FLAC stem storage, and .zip backups here. "
-        "Turn on Stage Display to show a scannable QR code (/views) so band members can view lyrics & chords on any tablet or phone.",
-        "Use MIDI Learn & Keyboard Shortcuts in Settings for hands-free footswitch or controller operation.",
+        "Current / Next & Waveform",
+        "The Current / Next banner shows where you are and what section is queued next, right above the interactive summed waveform timeline. "
+        "Click any section while stopped to start there with a 1-bar count-in, or click during playback to queue a seamless jump or repeat.",
+        "Songs starting with Pre Song automatically keep backing tracks gated until Count and loop until you toggle Loop off.",
+        AppTheme::tabLiveAccent,
+        [this]() { switchView(ActiveView::OpenSet); },
+        [this, toLocal]() {
+            return toLocal(transport_.get(), transport_ ? transport_->getNowNextAndWaveformBounds() : juce::Rectangle<int>{});
+        }
+    });
+
+    // 10. Faders
+    steps.push_back({
+        "Faders & Meters",
+        "Mix Master, Click (plus 8th/16th subdivision faders when active), Guide, and every backing stem alongside live output peak meters. "
+        "Use M / S buttons to mute or solo, and click the channel dropdown under any fader to route to hardware mono outputs or stereo pairs.",
+        "Faders only move when you click and drag directly on the fader cap (scroll-wheel is disabled) so you never bump a level on stage.",
+        AppTheme::tabLiveAccent,
+        [this]() { switchView(ActiveView::OpenSet); },
+        [this, toLocal]() {
+            return toLocal(transport_.get(), transport_ ? transport_->getFadersAndMetersBounds() : juce::Rectangle<int>{});
+        }
+    });
+
+    // 11. Lyrics Pull-Out
+    steps.push_back({
+        "Lyrics Pull-Out",
+        "Click the vertical LYRICS tab on the right edge to slide out or tuck away your live scrolling teleprompter (up to 40% of Play Live width, while faders resize smoothly to fit). "
+        "Switch between Both, Lyrics Only, and Chords Only - chords transpose live to match the song's key.",
+        "Tuck the panel closed anytime you have lots of stems and want extra room for your mixer faders.",
+        AppTheme::tabLiveAccent,
+        [this]() {
+            switchView(ActiveView::OpenSet);
+            if (transport_ && !transport_->isLyricsPanelExpanded()) {
+                transport_->setLyricsPanelExpanded(true, false);
+            }
+        },
+        [this, toLocal]() {
+            return toLocal(transport_.get(), transport_ ? transport_->getLyricsPulloutBounds() : juce::Rectangle<int>{});
+        }
+    });
+
+    // 12. The Four Settings Sections
+    steps.push_back({
+        "The Four Settings Sections",
+        "Settings is divided into four focused sub-tabs:\n"
+        "- Audio: output device, Click packs, Guide voices (Preload & Test), spoken song & key announcements, and default volumes.\n"
+        "- Storage & Backup: separate folders for Audio Stems (with FLAC compression) & Chord Sheets, plus .zip library backups.\n"
+        "- MIDI & Shortcuts: customize keyboard shortcuts and MIDI Learn for footswitches or controllers.\n"
+        "- Stage Display: wireless LAN screens for your band.",
+        "Switching tabs or checking Settings never interrupts active playback.",
         AppTheme::tabSettingsAccent,
-        [this]() { switchView(ActiveView::Settings); },
         [this]() {
-            return settingsView_ ? settingsView_->getBounds().reduced(12)
-                                 : getLocalBounds().withTrimmedTop(60).withTrimmedBottom(96).reduced(12);
+            switchView(ActiveView::Settings);
+            if (settingsView_) settingsView_->selectTab(SettingsView::SettingsTab::Audio);
+        },
+        [this, toLocal]() {
+            return toLocal(settingsView_.get(), settingsView_ ? settingsView_->getSettingsTabsBounds() : juce::Rectangle<int>{});
         }
     });
 
+    // 13. Stage Display
     steps.push_back({
-        "Help & Shortcuts Anytime",
-        "Click this ? button (or press F1 / Cmd+/) anytime to open the searchable User Guide, view your active Keyboard & MIDI bindings, "
-        "open the printable manual (also hosted at /help on Stage Display), or replay this tour.",
-        "You're all set - enjoy running live with Tracks!",
-        AppTheme::accentGreen,
-        [this]() { switchView(ActiveView::Library); },
-        [this]() { return helpButton_.getBounds().expanded(3); }
+        "Stage Display",
+        "Enable the built-in Stage Server to share live lyrics, transposed chords, section cues, and beat pulse to any phone, tablet, or TV on the same Wi-Fi - no app install or internet required. "
+        "Musicians scan the QR Code to open /views and pick Full Band, Lyrics, Band Chords, MD / Drums, or Chord Sheets, with per-device Theme, Font Size, and Capo.",
+        "Click the ? button at the top-right (or press F1 / Cmd+/) anytime to open the User Guide, view live shortcuts, or replay this tour.",
+        juce::Colour(0xFF0EA5E9),
+        [this]() {
+            switchView(ActiveView::Settings);
+            if (settingsView_) settingsView_->selectTab(SettingsView::SettingsTab::StageDisplay);
+        },
+        [this, toLocal]() {
+            return toLocal(settingsView_.get(), settingsView_ ? settingsView_->getStageDisplayCardBounds() : juce::Rectangle<int>{});
+        }
     });
 
     tourOverlay_->setSteps(std::move(steps));

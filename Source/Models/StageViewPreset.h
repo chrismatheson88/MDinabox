@@ -16,6 +16,7 @@ struct StageViewPreset {
     bool showBeatPulse = true;         // Beat indicator dots / count-in pulse
     bool showWaveformTimeline = false; // Read-only waveform + section blocks + playhead
     bool showLyricsChords = true;      // Scrolling boundary-synced lyrics/chords teleprompter
+    bool sheetMode = false;            // Printable-style one-screen-per-song chord sheet view (manual song scroll, no autoscroll)
     std::string chordMode = "both";    // "both", "lyrics", "chords"
     bool showSetlistSidebar = false;   // Read-only setlist panel
     std::string theme = "dark";        // "dark" or "black"
@@ -78,6 +79,7 @@ struct StageViewPreset {
             << "\"showBeatPulse\":" << (showBeatPulse ? "true" : "false") << ","
             << "\"showWaveformTimeline\":" << (showWaveformTimeline ? "true" : "false") << ","
             << "\"showLyricsChords\":" << (showLyricsChords ? "true" : "false") << ","
+            << "\"sheetMode\":" << (sheetMode ? "true" : "false") << ","
             << "\"chordMode\":\"" << jsonEscape(chordMode) << "\","
             << "\"showSetlistSidebar\":" << (showSetlistSidebar ? "true" : "false") << ","
             << "\"theme\":\"" << jsonEscape(theme) << "\","
@@ -87,6 +89,24 @@ struct StageViewPreset {
         return oss.str();
     }
 };
+
+inline StageViewPreset makeDefaultChordSheetsPreset() {
+    StageViewPreset p;
+    p.id = "sheets";
+    p.name = "Chord Sheets";
+    p.showSongHeader = true;
+    p.showNowNextBanner = false;
+    p.showBeatPulse = false;
+    p.showWaveformTimeline = false;
+    p.showLyricsChords = true;
+    p.sheetMode = true;
+    p.chordMode = "both";
+    p.showSetlistSidebar = false;
+    p.theme = "dark";
+    p.fontSize = "medium";
+    p.lockViewerControls = false;
+    return p;
+}
 
 inline std::vector<StageViewPreset> getDefaultStageViewPresets() {
     std::vector<StageViewPreset> presets;
@@ -123,6 +143,7 @@ inline std::vector<StageViewPreset> getDefaultStageViewPresets() {
         p.lockViewerControls = false;
         presets.push_back(std::move(p));
     }
+    presets.push_back(makeDefaultChordSheetsPreset());
     {
         StageViewPreset p;
         p.id = "cues";

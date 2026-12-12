@@ -1,4 +1,5 @@
 #include "AudioEngine.h"
+#include "../Models/AvailableSections.h"
 #include "../Services/AudioAttachmentService.h"
 #include <BinaryData.h>
 #include <algorithm>
@@ -42,6 +43,7 @@ AudioEngine::AudioEngine(bool openAudioDevice) {
     activePeakChannels_.store(std::min(chCount, kMaxMeterChannels), std::memory_order_relaxed);
     for (auto& p : outputPeaksAtomic_) p.store(0.0f, std::memory_order_relaxed);
     metronome_.prepare(initialSr);
+    metronome_.setGuideGain(kGuideGainBoost);
     renderScratchBuffer_.setSize(chCount, 2048);
     crossfadeScratchBuffer_.setSize(chCount, 2048);
     pitchInScratch_.setSize(2, 8192);
@@ -73,6 +75,9 @@ AudioEngine::~AudioEngine() {
         std::lock_guard<std::mutex> tLock(ttsMutex_);
         ttsShuttingDown_ = true;
         pendingTtsJob_.reset();
+        guideCueQueue_.clear();
+        queuedGuideCuePaths_.clear();
+        activePreloadJob_.reset();
     }
     ttsCv_.notify_all();
     if (loaderThread_.joinable()) {
@@ -305,24 +310,183 @@ std::vector<std::string> AudioEngine::getAvailableClickPacks() const {
     return result;
 }
 
-std::vector<std::string> AudioEngine::getAvailableVoicePacks() const {
-    std::set<std::string> packs;
-    auto guideDir = AudioAttachmentService::getProjectRoot() / "assets" / "guide";
+namespace {
+
+constexpr const char* kGuideCountWords[12] = {
+    "one", "two", "three", "four", "five", "six",
+    "seven", "eight", "nine", "ten", "eleven", "twelve"
+};
+
+const std::vector<std::pair<std::string, std::string>>& getEnglishKokoroVoices() {
+    static const std::vector<std::pair<std::string, std::string>> kVoices = {
+        // US Female (11)
+        { "af_heart",    "Heart (US Female)" },
+        { "af_bella",    "Bella (US Female)" },
+        { "af_nova",     "Nova (US Female)" },
+        { "af_sky",      "Sky (US Female)" },
+        { "af_alloy",    "Alloy (US Female)" },
+        { "af_aoede",    "Aoede (US Female)" },
+        { "af_jessica",  "Jessica (US Female)" },
+        { "af_kore",     "Kore (US Female)" },
+        { "af_nicole",   "Nicole (US Female)" },
+        { "af_river",    "River (US Female)" },
+        { "af_sarah",    "Sarah (US Female)" },
+        // UK Female (4)
+        { "bf_emma",     "Emma (UK Female)" },
+        { "bf_isabella", "Isabella (UK Female)" },
+        { "bf_alice",    "Alice (UK Female)" },
+        { "bf_lily",     "Lily (UK Female)" },
+        // US Male (9)
+        { "am_michael",  "Michael (US Male)" },
+        { "am_adam",     "Adam (US Male)" },
+        { "am_echo",     "Echo (US Male)" },
+        { "am_eric",     "Eric (US Male)" },
+        { "am_fenrir",   "Fenrir (US Male)" },
+        { "am_liam",     "Liam (US Male)" },
+        { "am_onyx",     "Onyx (US Male)" },
+        { "am_puck",     "Puck (US Male)" },
+        { "am_santa",    "Santa (US Male)" },
+        // UK Male (4)
+        { "bm_george",   "George (UK Male)" },
+        { "bm_daniel",   "Daniel (UK Male)" },
+        { "bm_fable",    "Fable (UK Male)" },
+        { "bm_lewis",    "Lewis (UK Male)" }
+    };
+    return kVoices;
+}
+
+bool isKnownKokoroVoiceId(const std::string& id) {
+    static const std::set<std::string> kIds = []() {
+        std::set<std::string> s;
+        for (const auto& [voiceId, _] : getEnglishKokoroVoices()) {
+            s.insert(voiceId);
+        }
+        return s;
+    }();
+    return kIds.count(id) > 0;
+}
+
+std::string sectionKeyToFilenameSlug(const std::string& normalizedKey) {
+    std::string slug;
+    slug.reserve(normalizedKey.size());
+    bool prevUnderscore = true;
+    for (unsigned char ch : normalizedKey) {
+        if (std::isalnum(ch)) {
+            slug.push_back(static_cast<char>(std::tolower(ch)));
+            prevUnderscore = false;
+        } else if (!prevUnderscore) {
+            slug.push_back('_');
+            prevUnderscore = true;
+        }
+    }
+    while (!slug.empty() && slug.back() == '_') slug.pop_back();
+    return slug;
+}
+
+std::string spokenTextForSectionCue(const std::string& sectionName) {
+    std::string out = sectionName;
+    const std::string needle = "1sus";
+    size_t pos = out.find(needle);
+    while (pos != std::string::npos) {
+        out.replace(pos, needle.size(), "one sus");
+        pos = out.find(needle, pos + 7);
+    }
+    return out;
+}
+
+} // namespace
+
+bool AudioEngine::isGuideVoicePreloaded(const std::string& voiceId) const {
+    if (voiceId.empty()) return false;
+    const auto packDir = AudioAttachmentService::getProjectRoot() / "assets" / "guide" / voiceId;
+    std::error_code ec;
+    if (!fs::exists(packDir, ec) || !fs::is_directory(packDir, ec)) {
+        return false;
+    }
+    int countFiles = 0;
+    int sectionFiles = 0;
+    for (const auto& entry : fs::directory_iterator(packDir, ec)) {
+        if (!entry.is_regular_file(ec) ||
+            !AudioAttachmentService::isSupportedAudioExtension(entry.path().extension().string())) {
+            continue;
+        }
+        const std::string stem = entry.path().stem().string();
+        if (!matchCountInWordFromFilename(stem).empty()) {
+            ++countFiles;
+        } else if (!extractSectionKeyFromFilename(stem).empty()) {
+            ++sectionFiles;
+        }
+    }
+    return countFiles >= 8 && sectionFiles >= 60;
+}
+
+std::string AudioEngine::getDefaultPreloadedGuideVoice() const {
+    const auto voices = getAvailableGuideVoices();
+    for (const auto& v : voices) {
+        if (v.isPreloaded) {
+            return v.id;
+        }
+    }
+    return "af_heart";
+}
+
+std::vector<AudioEngine::GuideVoiceOption> AudioEngine::getAvailableGuideVoices() const {
+    const auto& kNeuralVoices = getEnglishKokoroVoices();
+
+    const auto root = AudioAttachmentService::getProjectRoot();
+    const auto guideDir = root / "assets" / "guide";
+    const auto cacheGuideDir = root / "tts_cache" / "guide";
     std::error_code ec;
 
+    auto hasCachedCues = [&](const std::string& id) -> bool {
+        const auto d = cacheGuideDir / id;
+        if (!fs::exists(d, ec) || !fs::is_directory(d, ec)) return false;
+        for (const auto& entry : fs::directory_iterator(d, ec)) {
+            if (entry.is_regular_file(ec) &&
+                AudioAttachmentService::isSupportedAudioExtension(entry.path().extension().string())) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    std::vector<GuideVoiceOption> options;
+    std::set<std::string> seenIds;
+    for (const auto& [id, label] : kNeuralVoices) {
+        GuideVoiceOption opt;
+        opt.id = id;
+        opt.displayName = label;
+        opt.isPreloaded = isGuideVoicePreloaded(id);
+        opt.isCached = !opt.isPreloaded && hasCachedCues(id);
+        options.push_back(std::move(opt));
+        seenIds.insert(id);
+    }
+
+    // Also include any extra custom directory placed manually under assets/guide/
     if (fs::exists(guideDir, ec) && fs::is_directory(guideDir, ec)) {
         for (const auto& entry : fs::directory_iterator(guideDir, ec)) {
-            if (!entry.is_directory()) continue;
-            std::string dirName = entry.path().filename().string();
-            if (!dirName.empty() && dirName[0] != '.') {
-                packs.insert(dirName);
-            }
+            if (!entry.is_directory(ec)) continue;
+            const std::string dirName = entry.path().filename().string();
+            if (dirName.empty() || dirName[0] == '.' || seenIds.count(dirName)) continue;
+            GuideVoiceOption opt;
+            opt.id = dirName;
+            opt.displayName = dirName;
+            opt.isPreloaded = true;
+            opt.isCached = false;
+            options.push_back(std::move(opt));
+            seenIds.insert(dirName);
         }
     }
 
-    std::vector<std::string> result(packs.begin(), packs.end());
-    if (result.empty()) {
-        result.push_back("female");
+    return options;
+}
+
+std::vector<std::string> AudioEngine::getAvailableVoicePacks() const {
+    const auto opts = getAvailableGuideVoices();
+    std::vector<std::string> result;
+    result.reserve(opts.size());
+    for (const auto& opt : opts) {
+        result.push_back(opt.id);
     }
     return result;
 }
@@ -403,36 +567,57 @@ bool AudioEngine::selectClickPack(const std::string& packName) {
 }
 
 bool AudioEngine::selectVoicePack(const std::string& packName) {
-    auto packDir = AudioAttachmentService::getProjectRoot() / "assets" / "guide" / packName;
+    const auto root = AudioAttachmentService::getProjectRoot();
+    std::string resolvedVoice = packName;
+    if (resolvedVoice.empty() || resolvedVoice == "playback_female" || resolvedVoice == "female") {
+        resolvedVoice = getDefaultPreloadedGuideVoice();
+    } else if (!isKnownKokoroVoiceId(resolvedVoice)) {
+        std::error_code checkEc;
+        if (!fs::exists(root / "assets" / "guide" / resolvedVoice, checkEc)) {
+            resolvedVoice = getDefaultPreloadedGuideVoice();
+        }
+    }
+
+    const fs::path preloadedDir = root / "assets" / "guide" / resolvedVoice;
+    const fs::path cachedDir = root / "tts_cache" / "guide" / resolvedVoice;
     std::map<std::string, juce::AudioBuffer<float>> loadedWords;
     std::map<std::string, std::string> indexedSectionFiles;
+    const double targetSr = currentSampleRate_.load(std::memory_order_relaxed);
     std::error_code ec;
 
-    if (fs::exists(packDir, ec) && fs::is_directory(packDir, ec)) {
-        for (const auto& entry : fs::directory_iterator(packDir, ec)) {
-            if (!entry.is_regular_file() || !AudioAttachmentService::isSupportedAudioExtension(entry.path().extension().string()))
+    auto scanDir = [&](const fs::path& dir, bool overwriteExisting) {
+        if (!fs::exists(dir, ec) || !fs::is_directory(dir, ec)) return;
+        for (const auto& entry : fs::directory_iterator(dir, ec)) {
+            if (!entry.is_regular_file(ec) ||
+                !AudioAttachmentService::isSupportedAudioExtension(entry.path().extension().string())) {
                 continue;
-
-            std::string stem = entry.path().stem().string();
-            std::string word = matchCountInWordFromFilename(stem);
+            }
+            const std::string stem = entry.path().stem().string();
+            const std::string word = matchCountInWordFromFilename(stem);
             if (!word.empty()) {
-                auto buf = loadMonoAssetFile(entry.path().string(), currentSampleRate_.load(std::memory_order_relaxed));
-                if (buf.getNumSamples() > 0) {
-                    loadedWords[word] = std::move(buf);
+                if (overwriteExisting || !loadedWords.count(word)) {
+                    auto buf = loadMonoAssetFile(entry.path().string(), targetSr);
+                    if (buf.getNumSamples() > 0) {
+                        loadedWords[word] = std::move(buf);
+                    }
                 }
             } else {
-                std::string secKey = extractSectionKeyFromFilename(stem);
-                if (!secKey.empty()) {
+                const std::string secKey = extractSectionKeyFromFilename(stem);
+                if (!secKey.empty() && (overwriteExisting || !indexedSectionFiles.count(secKey))) {
                     indexedSectionFiles[secKey] = entry.path().string();
                 }
             }
         }
-    }
+    };
+
+    // Load cached on-demand cues first, then overlay permanent preloaded cues (preloaded takes precedence)
+    scanDir(cachedDir, true);
+    scanDir(preloadedDir, true);
 
     std::vector<SongSection> currentSectionsCopy;
     {
         std::lock_guard<std::mutex> gLock(guideAssetsMutex_);
-        activeVoicePack_ = packName;
+        activeVoicePack_ = resolvedVoice;
         sectionCueFilePaths_ = std::move(indexedSectionFiles);
         sectionCueCache_.clear();
         currentSectionsCopy = activeSections_;
@@ -440,7 +625,7 @@ bool AudioEngine::selectVoicePack(const std::string& packName) {
 
     {
         std::lock_guard<std::mutex> lock(audioMutex_);
-        // Load embedded defaults first so any missing number (e.g. "eight") gracefully falls back
+        // Load embedded count-in defaults first so any not-yet-cached number falls back seamlessly
         loadEmbeddedVoicesLocked();
         metronome_.clearSectionCues();
         for (const auto& [word, buf] : loadedWords) {
@@ -448,21 +633,41 @@ bool AudioEngine::selectVoicePack(const std::string& packName) {
         }
     }
 
+    // If a non-preloaded Kokoro voice was selected, lazily synthesize & cache any missing count-in numbers on demand
+    if (isKnownKokoroVoiceId(resolvedVoice) && isNeuralTtsAvailable()) {
+        for (int i = 0; i < 12; ++i) {
+            const std::string word = kGuideCountWords[i];
+            if (!loadedWords.count(word)) {
+                GuideCueSynthJob job;
+                job.voiceId = resolvedVoice;
+                job.outWavPath = (cachedDir / ("count-" + std::to_string(i + 1) + ".wav")).string();
+                job.spokenText = word;
+                job.mode = "count";
+                job.targetKey = word;
+                job.isCount = true;
+                enqueueGuideCueSynth(job);
+            }
+        }
+    }
+
     if (!currentSectionsCopy.empty()) {
         syncSectionCuesForSections(currentSectionsCopy);
     }
 
-    return !loadedWords.empty();
+    return !loadedWords.empty() || isKnownKokoroVoiceId(resolvedVoice);
 }
 
 void AudioEngine::syncSectionCuesForSections(const std::vector<SongSection>& sections) {
     std::vector<std::string> keysToDecode;
     std::map<std::string, std::string> pathsToDecode;
     std::map<std::string, juce::AudioBuffer<float>> readyBuffers;
+    std::vector<GuideCueSynthJob> missingJobs;
+    std::string activeVoice;
 
     {
         std::lock_guard<std::mutex> gLock(guideAssetsMutex_);
         activeSections_ = sections;
+        activeVoice = activeVoicePack_;
 
         auto findKeyInMap = [&](const std::string& rawKey) -> std::string {
             if (sectionCueFilePaths_.count(rawKey)) return rawKey;
@@ -479,17 +684,36 @@ void AudioEngine::syncSectionCuesForSections(const std::vector<SongSection>& sec
             return "";
         };
 
-        for (const auto& sec : sections) {
-            if (sec.isCountSection()) continue;
-            std::string matchedKey = findKeyInMap(sec.normalizedKey());
-            if (matchedKey.empty()) continue;
+        const fs::path cacheDir = AudioAttachmentService::getProjectRoot() / "tts_cache" / "guide" / activeVoice;
+        std::set<std::string> scheduledMissingKeys;
 
-            auto cacheIt = sectionCueCache_.find(matchedKey);
-            if (cacheIt != sectionCueCache_.end()) {
-                readyBuffers[matchedKey] = cacheIt->second;
-            } else if (!pathsToDecode.count(matchedKey)) {
-                pathsToDecode[matchedKey] = sectionCueFilePaths_[matchedKey];
-                keysToDecode.push_back(matchedKey);
+        for (const auto& sec : sections) {
+            if (sec.isCountSection() || sec.isPreSongSection()) continue;
+            const std::string normKey = sec.normalizedKey();
+            if (normKey.empty()) continue;
+
+            const std::string matchedKey = findKeyInMap(normKey);
+            if (!matchedKey.empty()) {
+                auto cacheIt = sectionCueCache_.find(matchedKey);
+                if (cacheIt != sectionCueCache_.end()) {
+                    readyBuffers[matchedKey] = cacheIt->second;
+                } else if (!pathsToDecode.count(matchedKey)) {
+                    pathsToDecode[matchedKey] = sectionCueFilePaths_[matchedKey];
+                    keysToDecode.push_back(matchedKey);
+                }
+            } else if (isKnownKokoroVoiceId(activeVoice) && !scheduledMissingKeys.count(normKey)) {
+                const std::string slug = sectionKeyToFilenameSlug(normKey);
+                if (!slug.empty()) {
+                    scheduledMissingKeys.insert(normKey);
+                    GuideCueSynthJob job;
+                    job.voiceId = activeVoice;
+                    job.outWavPath = (cacheDir / ("section-" + slug + ".wav")).string();
+                    job.spokenText = spokenTextForSectionCue(sec.name);
+                    job.mode = "cue";
+                    job.targetKey = normKey;
+                    job.isCount = false;
+                    missingJobs.push_back(std::move(job));
+                }
             }
         }
     }
@@ -512,10 +736,149 @@ void AudioEngine::syncSectionCuesForSections(const std::vector<SongSection>& sec
         }
     }
 
-    std::lock_guard<std::mutex> lock(audioMutex_);
-    for (const auto& [key, buf] : readyBuffers) {
-        metronome_.loadSectionCue(key, buf);
+    if (!readyBuffers.empty()) {
+        std::lock_guard<std::mutex> lock(audioMutex_);
+        for (const auto& [key, buf] : readyBuffers) {
+            metronome_.loadSectionCue(key, buf);
+        }
     }
+
+    // Queue on-demand Kokoro synthesis for any section cue not yet cached for this voice
+    if (!missingJobs.empty() && isNeuralTtsAvailable()) {
+        for (const auto& job : missingJobs) {
+            enqueueGuideCueSynth(job);
+        }
+    }
+}
+
+void AudioEngine::enqueueGuideCueSynth(const GuideCueSynthJob& job) {
+    if (job.outWavPath.empty() || job.spokenText.empty()) return;
+    {
+        std::lock_guard<std::mutex> lock(ttsMutex_);
+        if (ttsShuttingDown_) return;
+        if (!queuedGuideCuePaths_.insert(job.outWavPath).second) {
+            return;
+        }
+        guideCueQueue_.push_back(job);
+    }
+    ttsCv_.notify_one();
+}
+
+void AudioEngine::onGuideCueSynthesized(const GuideCueSynthJob& job) {
+    const double targetSr = currentSampleRate_.load(std::memory_order_relaxed);
+    auto buf = loadMonoAssetFile(job.outWavPath, targetSr);
+    if (buf.getNumSamples() <= 0) return;
+
+    bool stillActiveVoice = false;
+    {
+        std::lock_guard<std::mutex> gLock(guideAssetsMutex_);
+        stillActiveVoice = (activeVoicePack_ == job.voiceId);
+        if (stillActiveVoice && !job.isCount) {
+            sectionCueFilePaths_[job.targetKey] = job.outWavPath;
+            sectionCueCache_[job.targetKey] = buf;
+        }
+    }
+
+    if (stillActiveVoice) {
+        std::lock_guard<std::mutex> lock(audioMutex_);
+        if (job.isCount) {
+            metronome_.loadVoiceWord(job.targetKey, buf);
+        } else {
+            metronome_.loadSectionCue(job.targetKey, buf);
+        }
+    }
+}
+
+void AudioEngine::preloadGuideVoice(const std::string& voiceId,
+                                    std::function<void(int, int, const std::string&)> onProgress,
+                                    std::function<void(bool, const std::string&)> onFinished) {
+    if (!isKnownKokoroVoiceId(voiceId)) {
+        if (onFinished) onFinished(false, "Selected voice is not a Kokoro neural voice.");
+        return;
+    }
+    if (!isNeuralTtsAvailable()) {
+        if (onFinished) onFinished(false, "Local Kokoro TTS model files are not installed in assets/tts/.");
+        return;
+    }
+    if (guideVoicePreloading_.exchange(true, std::memory_order_acq_rel)) {
+        if (onFinished) onFinished(false, "Another voice preload is already in progress.");
+        return;
+    }
+
+    const fs::path outDir = AudioAttachmentService::getProjectRoot() / "assets" / "guide" / voiceId;
+    GuideVoicePreloadJob preload;
+    preload.voiceId = voiceId;
+    preload.onProgress = std::move(onProgress);
+    preload.onFinished = std::move(onFinished);
+
+    for (int i = 0; i < 12; ++i) {
+        GuideCueSynthJob item;
+        item.voiceId = voiceId;
+        item.outWavPath = (outDir / ("count-" + std::to_string(i + 1) + ".wav")).string();
+        item.spokenText = kGuideCountWords[i];
+        item.mode = "count";
+        item.targetKey = kGuideCountWords[i];
+        item.isCount = true;
+        preload.items.push_back(std::move(item));
+    }
+
+    for (const auto& secName : getAvailableSections()) {
+        const std::string norm = SongSection::normalizeSectionName(secName);
+        if (norm.empty() || norm == "count" || norm == "pre song" || norm == "presong") continue;
+        const std::string slug = sectionKeyToFilenameSlug(norm);
+        if (slug.empty()) continue;
+        GuideCueSynthJob item;
+        item.voiceId = voiceId;
+        item.outWavPath = (outDir / ("section-" + slug + ".wav")).string();
+        item.spokenText = spokenTextForSectionCue(secName);
+        item.mode = "cue";
+        item.targetKey = norm;
+        item.isCount = false;
+        preload.items.push_back(std::move(item));
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(ttsMutex_);
+        if (ttsShuttingDown_) {
+            guideVoicePreloading_.store(false, std::memory_order_relaxed);
+            return;
+        }
+        activePreloadJob_ = std::move(preload);
+    }
+    ttsCv_.notify_one();
+}
+
+void AudioEngine::testGuideVoice(const std::string& voiceId) {
+    const std::string voice = voiceId.empty() ? getDefaultPreloadedGuideVoice() : voiceId;
+    const double curSr = currentSampleRate_.load(std::memory_order_relaxed);
+    const int sr = std::clamp(static_cast<int>(std::llround(curSr > 0.0 ? curSr : 44100.0)),
+                              16000, 192000);
+    const std::string sampleText = "Chorus, 1, 2, 3, 4";
+    const uint64_t gen = guideAnnouncementGen_.fetch_add(1, std::memory_order_acq_rel) + 1;
+
+    std::shared_ptr<const juce::AudioBuffer<float>> cachedBuf;
+    {
+        std::lock_guard<std::mutex> tLock(ttsMutex_);
+        const std::string cacheKey = voice + ":" + sampleText + "@" + std::to_string(sr);
+        auto it = ttsCache_.find(cacheKey);
+        if (it != ttsCache_.end() && it->second && it->second->getNumSamples() > 0) {
+            cachedBuf = it->second;
+            pendingTtsJob_.reset();
+        } else {
+            pendingTtsJob_ = PendingTtsJob{ gen, voice, sampleText, sr };
+        }
+    }
+
+    if (cachedBuf) {
+        std::lock_guard<std::mutex> gLock(guideAnnouncementMutex_);
+        guideAnnouncementBuffer_ = std::move(cachedBuf);
+        guideAnnouncementPos_ = 0;
+        guideAnnouncementActive_.store(true, std::memory_order_release);
+        return;
+    }
+
+    guideAnnouncementActive_.store(false, std::memory_order_release);
+    ttsCv_.notify_one();
 }
 
 juce::AudioBuffer<float> AudioEngine::loadWavFromMemory(const void* data, size_t size) {
@@ -751,10 +1114,11 @@ void AudioEngine::applyCachedAudio(const std::shared_ptr<CachedSongAudio>& cache
                                                                 : overrideSettings->audioAnchorSeconds);
             activeAudioAnchorBar_ = std::max(1, activeArr ? activeArr->audioAnchorBar
                                                           : overrideSettings->audioAnchorBar);
+            const bool clickLoop = clickLoopMode_.load(std::memory_order_relaxed);
             const bool hasTracksNow = !loadedTracks_.empty();
             const bool hasSections = !overrideSettings->sections.empty();
-            const bool applySections = hasTracksNow ? useTracks_.load(std::memory_order_relaxed) : hasSections;
-            const bool applyTempoMap = hasTracksNow ? useTracks_.load(std::memory_order_relaxed) : true;
+            const bool applySections = !clickLoop && (hasTracksNow ? useTracks_.load(std::memory_order_relaxed) : hasSections);
+            const bool applyTempoMap = !clickLoop && (hasTracksNow ? useTracks_.load(std::memory_order_relaxed) : true);
             metronome_.setTempo(overrideSettings->tempo);
             metronome_.setTimeSignature(overrideSettings->timeSignature);
             metronome_.setSections(overrideSettings->sections);
@@ -1170,6 +1534,7 @@ void AudioEngine::clearAllCachedAudio() {
 }
 
 void AudioEngine::loadSong(const Song& song) {
+    clickLoopMode_.store(song.justClickMode, std::memory_order_relaxed);
     const bool keepCrossfade = preserveCrossfadeOnNextLoad_.exchange(false, std::memory_order_acq_rel);
     fadeOutActive_.store(false, std::memory_order_relaxed);
     {
@@ -1208,10 +1573,11 @@ void AudioEngine::loadSong(const Song& song) {
                                                                 : song.audioAnchorSeconds);
             activeAudioAnchorBar_ = std::max(1, activeArr ? activeArr->audioAnchorBar
                                                           : song.audioAnchorBar);
+            const bool clickLoop = clickLoopMode_.load(std::memory_order_relaxed);
             const bool hasTracksNow = hasTracks_.load(std::memory_order_relaxed);
             const bool hasSections = !song.sections.empty();
-            const bool applySections = hasTracksNow ? useTracks_.load(std::memory_order_relaxed) : hasSections;
-            const bool applyTempoMap = hasTracksNow ? useTracks_.load(std::memory_order_relaxed) : true;
+            const bool applySections = !clickLoop && (hasTracksNow ? useTracks_.load(std::memory_order_relaxed) : hasSections);
+            const bool applyTempoMap = !clickLoop && (hasTracksNow ? useTracks_.load(std::memory_order_relaxed) : true);
             metronome_.setTempo(song.tempo);
             metronome_.setTimeSignature(song.timeSignature);
             metronome_.setSections(song.sections);
@@ -1288,7 +1654,8 @@ void AudioEngine::loadSong(const Song& song) {
                                                             : song.audioAnchorSeconds);
         activeAudioAnchorBar_ = std::max(1, activeArr ? activeArr->audioAnchorBar
                                                       : song.audioAnchorBar);
-        const bool applyTrackMap = useTracks_.load(std::memory_order_relaxed);
+        const bool clickLoop = clickLoopMode_.load(std::memory_order_relaxed);
+        const bool applyTrackMap = !clickLoop && useTracks_.load(std::memory_order_relaxed);
         metronome_.setTempo(song.tempo);
         metronome_.setTimeSignature(song.timeSignature);
         metronome_.setSections(song.sections);
@@ -1331,6 +1698,28 @@ void AudioEngine::rebuildWaveformPeaksLocked() {
 
 void AudioEngine::setUseTracks(bool enabled) {
     useTracks_.store(enabled, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(audioMutex_);
+    const bool applySections = isStructuredTimelineMode();
+    const bool applyTempoMap = shouldApplyTempoMap();
+    metronome_.setUseSectionCountIn(applySections);
+    metronome_.setTempoMap(originalTrackTempo_.load(std::memory_order_relaxed),
+                           applyTempoMap ? activeTempoPoints_ : std::vector<TempoPoint>{});
+    updateTimelineMetricsLocked();
+    waveformVersion_.fetch_add(1, std::memory_order_relaxed);
+    if (!applySections) {
+        clearQueuedSectionLocked();
+        clearSelectedStartSectionLocked();
+        clickLoop_.reset();
+        clickLoopEnabled_.store(true, std::memory_order_relaxed);
+        clickRestartQueued_.store(false, std::memory_order_relaxed);
+        sectionStartFadeStartFrame_ = 0;
+        sectionStartFadeEndFrame_ = 0;
+        isSectionStartCountInAtomic_.store(false, std::memory_order_relaxed);
+    }
+}
+
+void AudioEngine::setClickLoopMode(bool enabled) {
+    clickLoopMode_.store(enabled, std::memory_order_relaxed);
     std::lock_guard<std::mutex> lock(audioMutex_);
     const bool applySections = isStructuredTimelineMode();
     const bool applyTempoMap = shouldApplyTempoMap();
@@ -2170,22 +2559,20 @@ void AudioEngine::setClickSubdivisions(bool enableEighths, bool enableSixteenths
 }
 
 void AudioEngine::setGuideGain(float gain) {
-    guideGainAtomic_.store(std::clamp(gain, 0.0f, 4.0f), std::memory_order_relaxed);
-    metronome_.setGuideGain(gain);
+    const float boosted = std::clamp(gain * kGuideGainBoost, 0.0f, 8.0f);
+    guideGainAtomic_.store(boosted, std::memory_order_relaxed);
+    metronome_.setGuideGain(boosted);
 }
 
 std::vector<AudioEngine::AnnouncementVoiceOption> AudioEngine::getAvailableAnnouncementVoices() {
-    return {
-        { "af_heart",    "Heart (US Female - Neural)" },
-        { "af_bella",    "Bella (US Female - Neural)" },
-        { "af_nova",     "Nova (US Female - Neural)" },
-        { "af_sky",      "Sky (US Female - Neural)" },
-        { "bf_emma",     "Emma (UK Female - Neural)" },
-        { "bf_isabella", "Isabella (UK Female - Neural)" },
-        { "am_michael",  "Michael (US Male - Neural)" },
-        { "bm_george",   "George (UK Male - Neural)" },
-        { "system",      "System Voice (macOS)" }
-    };
+    std::vector<AnnouncementVoiceOption> options;
+    const auto& neuralVoices = getEnglishKokoroVoices();
+    options.reserve(neuralVoices.size() + 1);
+    for (const auto& [id, label] : neuralVoices) {
+        options.push_back({ id, label + " - Neural" });
+    }
+    options.push_back({ "system", "System Voice (macOS)" });
+    return options;
 }
 
 bool AudioEngine::isNeuralTtsAvailable() {
@@ -2218,6 +2605,93 @@ void AudioEngine::stopGuideAnnouncement() {
         std::lock_guard<std::mutex> tLock(ttsMutex_);
         pendingTtsJob_.reset();
     }
+}
+
+std::string AudioEngine::formatKeyForSpeech(const std::string& key) {
+    auto first = key.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return {};
+    auto last = key.find_last_not_of(" \t\r\n");
+    std::string trimmed = key.substr(first, last - first + 1);
+    if (trimmed.empty()) return {};
+
+    const char rawLetter = static_cast<char>(std::toupper(static_cast<unsigned char>(trimmed[0])));
+    if (rawLetter < 'A' || rawLetter > 'G') {
+        return {};
+    }
+
+    size_t pos = 1;
+    std::string accidental;
+    if (pos < trimmed.size()) {
+        if (trimmed[pos] == '#') {
+            accidental = "-sharp";
+            pos += 1;
+        } else if (trimmed[pos] == 'b') {
+            accidental = "-flat";
+            pos += 1;
+        } else if (pos + 2 < trimmed.size() &&
+                   static_cast<unsigned char>(trimmed[pos]) == 0xE2 &&
+                   static_cast<unsigned char>(trimmed[pos + 1]) == 0x99 &&
+                   static_cast<unsigned char>(trimmed[pos + 2]) == 0xAF) {
+            // UTF-8 musical sharp sign (♯)
+            accidental = "-sharp";
+            pos += 3;
+        } else if (pos + 2 < trimmed.size() &&
+                   static_cast<unsigned char>(trimmed[pos]) == 0xE2 &&
+                   static_cast<unsigned char>(trimmed[pos + 1]) == 0x99 &&
+                   static_cast<unsigned char>(trimmed[pos + 2]) == 0xAD) {
+            // UTF-8 musical flat sign (♭)
+            accidental = "-flat";
+            pos += 3;
+        }
+    }
+
+    // Parse optional quality suffix (minor / major)
+    std::string suffix = trimmed.substr(pos);
+    auto sufFirst = suffix.find_first_not_of(" \t-");
+    if (sufFirst != std::string::npos) {
+        suffix = suffix.substr(sufFirst);
+    } else {
+        suffix.clear();
+    }
+    std::string lowerSuffix;
+    lowerSuffix.reserve(suffix.size());
+    for (unsigned char c : suffix) {
+        lowerSuffix.push_back(static_cast<char>(std::tolower(c)));
+    }
+
+    bool isMinor = false;
+    if (lowerSuffix == "m" || lowerSuffix == "min" || lowerSuffix == "minor") {
+        isMinor = true;
+    } else if (!lowerSuffix.empty() && lowerSuffix != "maj" && lowerSuffix != "major") {
+        // Unrecognized trailing text — do not mangle
+        return {};
+    }
+
+    std::string spoken(1, rawLetter);
+    spoken += accidental;
+    if (isMinor) {
+        // Hyphenate bare "A-minor" so TTS phonemizers pronounce "Ay" (/eɪ/) rather than schwa "uh" (/ə/)
+        if (rawLetter == 'A' && accidental.empty()) {
+            spoken += "-minor";
+        } else {
+            spoken += " minor";
+        }
+    }
+    return spoken;
+}
+
+std::string AudioEngine::formatSongAnnouncement(const std::string& songTitle, const std::string& key) {
+    auto first = songTitle.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return {};
+    auto last = songTitle.find_last_not_of(" \t\r\n");
+    std::string cleanTitle = songTitle.substr(first, last - first + 1);
+    if (cleanTitle.empty()) return {};
+
+    std::string spokenKey = formatKeyForSpeech(key);
+    if (spokenKey.empty()) {
+        return cleanTitle;
+    }
+    return cleanTitle + " in " + spokenKey;
 }
 
 void AudioEngine::speakGuideText(const std::string& text) {
@@ -2532,13 +3006,20 @@ struct PersistentKokoroWorker {
         return true;
     }
 
-    bool synthesizeToWav(const std::string& voice, const std::string& outWavPath, const std::string& text) {
+    bool synthesizeToWav(const std::string& voice,
+                         const std::string& outWavPath,
+                         const std::string& text,
+                         const std::string& mode = "") {
         if (pid <= 0 || writeFd < 0 || readFd < 0) return false;
         std::string safeText = text;
         for (char& ch : safeText) {
             if (ch == '\t' || ch == '\r' || ch == '\n') ch = ' ';
         }
-        std::string req = voice + "\t" + outWavPath + "\t" + safeText + "\n";
+        std::string req = voice + "\t" + outWavPath + "\t" + safeText;
+        if (!mode.empty()) {
+            req += "\t" + mode;
+        }
+        req += "\n";
         const char* p = req.data();
         size_t rem = req.size();
         while (rem > 0) {
@@ -2576,14 +3057,140 @@ void AudioEngine::ttsWorkerLoop() {
     const fs::path diskCacheDir = projectRoot / "tts_cache";
 
     while (true) {
-        PendingTtsJob job;
+        std::optional<PendingTtsJob> songJob;
+        std::optional<GuideCueSynthJob> cueJob;
+        std::optional<GuideCueSynthJob> preloadItem;
+        std::string preloadVoiceId;
+        int preloadDoneBefore = 0;
+        int preloadTotal = 0;
+        std::function<void(int, int, const std::string&)> preloadProgressCb;
+
         {
             std::unique_lock<std::mutex> lock(ttsMutex_);
-            ttsCv_.wait(lock, [this]() { return ttsShuttingDown_ || pendingTtsJob_.has_value(); });
+            ttsCv_.wait(lock, [this]() {
+                return ttsShuttingDown_ || pendingTtsJob_.has_value() ||
+                       !guideCueQueue_.empty() || activePreloadJob_.has_value();
+            });
             if (ttsShuttingDown_) break;
-            job = std::move(*pendingTtsJob_);
-            pendingTtsJob_.reset();
+
+            // Priority 1: Live song title / test announcement (lowest latency)
+            if (pendingTtsJob_.has_value()) {
+                songJob = std::move(*pendingTtsJob_);
+                pendingTtsJob_.reset();
+            } else if (!guideCueQueue_.empty()) {
+                // Priority 2: On-demand cached count-in or section cue for active voice
+                cueJob = std::move(guideCueQueue_.front());
+                guideCueQueue_.pop_front();
+                queuedGuideCuePaths_.erase(cueJob->outWavPath);
+            } else if (activePreloadJob_.has_value()) {
+                // Priority 3: One item of full voice preload per iteration so live announcements stay instant
+                auto& pj = *activePreloadJob_;
+                preloadVoiceId = pj.voiceId;
+                preloadTotal = static_cast<int>(pj.items.size());
+                preloadDoneBefore = static_cast<int>(pj.nextIndex);
+                preloadProgressCb = pj.onProgress;
+                if (pj.nextIndex < pj.items.size()) {
+                    preloadItem = pj.items[pj.nextIndex];
+                    ++pj.nextIndex;
+                }
+            }
         }
+
+        // --- Handle Priority 2: On-demand Guide Cue synthesis ---
+        if (cueJob.has_value()) {
+            std::error_code ec;
+            bool readyOnDisk = fs::exists(cueJob->outWavPath, ec) && fs::file_size(cueJob->outWavPath, ec) > 44;
+#if JUCE_MAC || JUCE_LINUX
+            if (!readyOnDisk && fs::exists(pythonPath, ec) && fs::exists(scriptPath, ec) &&
+                fs::exists(modelPath, ec) && fs::exists(voicesPath, ec)) {
+                fs::create_directories(fs::path(cueJob->outWavPath).parent_path(), ec);
+                if (kokoroWorker.ensureRunning(pythonPath, scriptPath, modelPath, voicesPath) &&
+                    kokoroWorker.synthesizeToWav(cueJob->voiceId, cueJob->outWavPath, cueJob->spokenText, cueJob->mode)) {
+                    readyOnDisk = fs::exists(cueJob->outWavPath, ec) && fs::file_size(cueJob->outWavPath, ec) > 44;
+                }
+            }
+#endif
+            if (readyOnDisk) {
+                onGuideCueSynthesized(*cueJob);
+            }
+            continue;
+        }
+
+        // --- Handle Priority 3: Full Guide Voice Preload ---
+        if (preloadItem.has_value()) {
+            std::error_code ec;
+            bool ok = fs::exists(preloadItem->outWavPath, ec) && fs::file_size(preloadItem->outWavPath, ec) > 44;
+            if (!ok) {
+                // Reuse already-cached file from tts_cache/guide/<voice>/ if available
+                const fs::path cacheHit = diskCacheDir / "guide" / preloadItem->voiceId /
+                                          fs::path(preloadItem->outWavPath).filename();
+                if (fs::exists(cacheHit, ec) && fs::file_size(cacheHit, ec) > 44) {
+                    fs::create_directories(fs::path(preloadItem->outWavPath).parent_path(), ec);
+                    fs::copy_file(cacheHit, preloadItem->outWavPath, fs::copy_options::overwrite_existing, ec);
+                    ok = !ec && fs::exists(preloadItem->outWavPath, ec);
+                }
+            }
+#if JUCE_MAC || JUCE_LINUX
+            if (!ok && fs::exists(pythonPath, ec) && fs::exists(scriptPath, ec) &&
+                fs::exists(modelPath, ec) && fs::exists(voicesPath, ec)) {
+                fs::create_directories(fs::path(preloadItem->outWavPath).parent_path(), ec);
+                if (kokoroWorker.ensureRunning(pythonPath, scriptPath, modelPath, voicesPath) &&
+                    kokoroWorker.synthesizeToWav(preloadItem->voiceId, preloadItem->outWavPath,
+                                                 preloadItem->spokenText, preloadItem->mode)) {
+                    ok = fs::exists(preloadItem->outWavPath, ec) && fs::file_size(preloadItem->outWavPath, ec) > 44;
+                }
+            }
+#endif
+            if (ok) {
+                onGuideCueSynthesized(*preloadItem);
+            }
+
+            const int doneNow = preloadDoneBefore + 1;
+            if (preloadProgressCb) {
+                preloadProgressCb(doneNow, preloadTotal,
+                                  "Preloading " + preloadVoiceId + " (" + std::to_string(doneNow) + "/" +
+                                      std::to_string(preloadTotal) + "): " + preloadItem->spokenText);
+            }
+
+            std::function<void(bool, const std::string&)> finishCb;
+            bool finishedNow = false;
+            int totalSucceeded = 0;
+            int totalFailed = 0;
+            {
+                std::lock_guard<std::mutex> lock(ttsMutex_);
+                if (activePreloadJob_.has_value()) {
+                    if (ok) activePreloadJob_->succeeded++;
+                    else activePreloadJob_->failed++;
+                    if (activePreloadJob_->nextIndex >= activePreloadJob_->items.size()) {
+                        finishedNow = true;
+                        totalSucceeded = activePreloadJob_->succeeded;
+                        totalFailed = activePreloadJob_->failed;
+                        finishCb = std::move(activePreloadJob_->onFinished);
+                        activePreloadJob_.reset();
+                        guideVoicePreloading_.store(false, std::memory_order_relaxed);
+                    }
+                }
+            }
+            if (finishedNow) {
+                if (getActiveVoicePack() == preloadVoiceId) {
+                    selectVoicePack(preloadVoiceId);
+                }
+                if (finishCb) {
+                    const bool allOk = (totalFailed == 0 && totalSucceeded > 0);
+                    const std::string msg = allOk
+                        ? ("Preloaded " + std::to_string(totalSucceeded) + " guide cues for " + preloadVoiceId + ".")
+                        : ("Preloaded " + std::to_string(totalSucceeded) + " cues (" +
+                           std::to_string(totalFailed) + " failed).");
+                    finishCb(allOk, msg);
+                }
+            }
+            continue;
+        }
+
+        if (!songJob.has_value()) {
+            continue;
+        }
+        const PendingTtsJob& job = *songJob;
 
         // Skip stale jobs superseded before synthesis even started
         if (job.generation != guideAnnouncementGen_.load(std::memory_order_acquire)) {
@@ -3583,7 +4190,9 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const*,
     renderScratchBuffer_.clear();
 
     // 2. Render backing tracks & metronome (splitting cleanly at section jumps, click stops, or song transitions)
-    const bool playTracks = useTracks_.load(std::memory_order_relaxed) && hasTracks_.load(std::memory_order_relaxed);
+    const bool playTracks = !clickLoopMode_.load(std::memory_order_relaxed) &&
+                            useTracks_.load(std::memory_order_relaxed) &&
+                            hasTracks_.load(std::memory_order_relaxed);
     const bool structuredTimeline = isStructuredTimelineMode();
     const SongTransitionMode transitionMode = clampTransitionMode(transitionModeAtomic_.load(std::memory_order_relaxed));
     const int transitionCrossfadeBars = clampCrossfadeBars(transitionCrossfadeBarsAtomic_.load(std::memory_order_relaxed));

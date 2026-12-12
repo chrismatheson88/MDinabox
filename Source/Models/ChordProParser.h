@@ -289,6 +289,113 @@ public:
         return transposeChord(trimmed, capoTotalShift, capoPreferFlats);
     }
 
+    // Updates an existing {tempo: ...} / {bpm: ...} directive in place, or inserts {tempo: <bpm>}
+    // right after the leading header metadata block when absent. Preserves CRLF/LF line endings
+    // and trailing newline state.
+    static std::string upsertTempoDirective(const std::string& rawContent, int tempoBpm) {
+        const int clampedBpm = std::clamp(tempoBpm, 20, 300);
+        const std::string newDirective = "{tempo: " + std::to_string(clampedBpm) + "}";
+
+        std::string bom;
+        std::string body = rawContent;
+        if (body.size() >= 3 &&
+            static_cast<unsigned char>(body[0]) == 0xEF &&
+            static_cast<unsigned char>(body[1]) == 0xBB &&
+            static_cast<unsigned char>(body[2]) == 0xBF) {
+            bom = body.substr(0, 3);
+            body.erase(0, 3);
+        }
+
+        const bool useCrlf = (body.find("\r\n") != std::string::npos);
+        const std::string eol = useCrlf ? "\r\n" : "\n";
+        const bool hadTrailingNewline = (!body.empty() && body.back() == '\n');
+
+        std::vector<std::string> lines;
+        {
+            std::istringstream iss(body);
+            std::string line;
+            while (std::getline(iss, line)) {
+                if (!line.empty() && line.back() == '\r') {
+                    line.pop_back();
+                }
+                lines.push_back(std::move(line));
+            }
+        }
+
+        auto extractDirectiveName = [](const std::string& line) -> std::string {
+            const std::string t = trim(line);
+            if (t.size() < 2 || t.front() != '{' || t.back() != '}') return {};
+            const std::string inner = trim(t.substr(1, t.size() - 2));
+            const size_t colonPos = inner.find(':');
+            if (colonPos != std::string::npos) {
+                return toLower(trim(inner.substr(0, colonPos)));
+            }
+            const size_t spacePos = inner.find(' ');
+            if (spacePos != std::string::npos) {
+                return toLower(trim(inner.substr(0, spacePos)));
+            }
+            return toLower(inner);
+        };
+
+        bool inTab = false;
+        int existingTempoIdx = -1;
+        int lastHeaderMetaIdx = -1;
+        bool seenBodyContent = false;
+
+        for (size_t i = 0; i < lines.size(); ++i) {
+            const std::string t = trim(lines[i]);
+            if (t.empty() || t[0] == '#') continue;
+
+            const std::string dName = extractDirectiveName(t);
+            if (dName == "start_of_tab" || dName == "sot") {
+                inTab = true;
+                seenBodyContent = true;
+                continue;
+            }
+            if (dName == "end_of_tab" || dName == "eot") {
+                inTab = false;
+                continue;
+            }
+            if (inTab) continue;
+
+            if (dName == "tempo" || dName == "bpm") {
+                existingTempoIdx = static_cast<int>(i);
+                break;
+            }
+
+            if (!seenBodyContent) {
+                if (dName == "title" || dName == "t" ||
+                    dName == "subtitle" || dName == "st" ||
+                    dName == "artist" || dName == "a" ||
+                    dName == "key" || dName == "k" ||
+                    dName == "time" || dName == "capo" ||
+                    dName == "flow") {
+                    lastHeaderMetaIdx = static_cast<int>(i);
+                } else {
+                    seenBodyContent = true;
+                }
+            }
+        }
+
+        if (existingTempoIdx >= 0) {
+            lines[static_cast<size_t>(existingTempoIdx)] = newDirective;
+        } else {
+            const size_t insertPos = (lastHeaderMetaIdx >= 0)
+                ? static_cast<size_t>(lastHeaderMetaIdx + 1)
+                : 0;
+            lines.insert(lines.begin() + static_cast<std::ptrdiff_t>(insertPos), newDirective);
+        }
+
+        std::string out = bom;
+        for (size_t i = 0; i < lines.size(); ++i) {
+            out += lines[i];
+            if (i + 1 < lines.size() || hadTrailingNewline || lines.size() == 1) {
+                out += eol;
+            }
+        }
+        return out;
+    }
+
     static ChordProDocument parse(const std::string& rawContent) {
         ChordProDocument doc;
         // Strip UTF-8 BOM if present
@@ -1006,6 +1113,251 @@ public:
             return 4;
         }
         return 8;
+    }
+
+    // Tokenizes an app-stored or ChordPro {flow: ...} string into ordered section labels.
+    // Supports comma/semicolon/pipe/newline-separated names (e.g. "Intro, Verse 1, Chorus, Verse 2, Chorus")
+    // as well as compact whitespace-separated shorthand (e.g. "I V1 C V2 C B C O").
+    static std::vector<std::string> parseFlowTokens(const std::string& flowStr) {
+        std::vector<std::string> out;
+        std::string trimmed = trim(flowStr);
+        if (trimmed.empty()) return out;
+
+        // Normalize arrow delimiters ("->" and Unicode "→") into commas
+        auto replaceAll = [](std::string& s, const std::string& from, const std::string& to) {
+            size_t pos = 0;
+            while ((pos = s.find(from, pos)) != std::string::npos) {
+                s.replace(pos, from.size(), to);
+                pos += to.size();
+            }
+        };
+        replaceAll(trimmed, "->", ",");
+        replaceAll(trimmed, "\xE2\x86\x92", ",");
+
+        const bool hasExplicitDelims =
+            trimmed.find(',') != std::string::npos ||
+            trimmed.find(';') != std::string::npos ||
+            trimmed.find('|') != std::string::npos ||
+            trimmed.find('\n') != std::string::npos;
+
+        if (hasExplicitDelims) {
+            std::string cur;
+            for (char c : trimmed) {
+                if (c == ',' || c == ';' || c == '|' || c == '\n' || c == '\r') {
+                    std::string item = trim(cur);
+                    if (!item.empty()) out.push_back(std::move(item));
+                    cur.clear();
+                } else {
+                    cur.push_back(c);
+                }
+            }
+            std::string item = trim(cur);
+            if (!item.empty()) out.push_back(std::move(item));
+            return out;
+        }
+
+        // Whitespace-separated shorthand (e.g. "Intro V1 Pre Chorus C V2 C")
+        std::vector<std::string> raw;
+        {
+            std::istringstream iss(trimmed);
+            std::string tok;
+            while (iss >> tok) raw.push_back(std::move(tok));
+        }
+
+        auto isDigits = [](const std::string& s) {
+            if (s.empty()) return false;
+            for (unsigned char c : s) {
+                if (!std::isdigit(c)) return false;
+            }
+            return true;
+        };
+
+        for (size_t i = 0; i < raw.size(); ++i) {
+            std::string tok = raw[i];
+            const std::string low = toLower(tok);
+            if ((low == "pre" || low == "post") && i + 1 < raw.size()) {
+                const std::string nextLow = toLower(raw[i + 1]);
+                if (nextLow.rfind("chorus", 0) == 0 || nextLow.rfind("ch", 0) == 0) {
+                    tok += " " + raw[i + 1];
+                    ++i;
+                }
+            }
+            if (i + 1 < raw.size() && isDigits(raw[i + 1])) {
+                tok += " " + raw[i + 1];
+                ++i;
+            }
+            out.push_back(std::move(tok));
+        }
+        return out;
+    }
+
+    static std::string joinFlowTokens(const std::vector<std::string>& items) {
+        std::string out;
+        for (const auto& raw : items) {
+            const std::string t = trim(raw);
+            if (t.empty()) continue;
+            if (!out.empty()) out += ", ";
+            out += t;
+        }
+        return out;
+    }
+
+    // Returns unique section names defined in a ChordPro document in first-appearance order.
+    static std::vector<std::string> listUniqueSectionNames(const ChordProDocument& doc) {
+        std::vector<std::string> names;
+        std::vector<std::string> seenNorms;
+        const auto sections = extractSections(doc);
+        for (const auto& sec : sections) {
+            const std::string h = trim(sec.header);
+            if (h.empty()) continue;
+            const std::string norm = normalizeSectionKey(h);
+            if (norm.empty() || norm == "song") continue;
+            if (std::find(seenNorms.begin(), seenNorms.end(), norm) == seenNorms.end()) {
+                seenNorms.push_back(norm);
+                names.push_back(h);
+            }
+        }
+        return names;
+    }
+
+    // Extracts the default app-controlled flow for a newly imported ChordPro document:
+    // uses {flow: ...} if present in the file, otherwise the ordered section headers written in the file.
+    static std::string extractDefaultFlowFromDocument(const ChordProDocument& doc) {
+        const auto sections = extractSections(doc);
+        std::vector<std::string> resolved;
+
+        if (!doc.flow.empty()) {
+            for (const auto& tok : parseFlowTokens(doc.flow)) {
+                const int matchIdx = matchSectionIndex(sections, tok);
+                if (matchIdx >= 0 && matchIdx < static_cast<int>(sections.size()) &&
+                    !sections[static_cast<size_t>(matchIdx)].header.empty()) {
+                    resolved.push_back(sections[static_cast<size_t>(matchIdx)].header);
+                } else {
+                    const std::string canonical = mapTitleToCanonicalSection(tok);
+                    resolved.push_back(canonical.empty() ? tok : canonical);
+                }
+            }
+        }
+
+        if (resolved.empty()) {
+            for (const auto& sec : sections) {
+                const std::string h = trim(sec.header);
+                if (h.empty()) continue;
+                const std::string norm = normalizeSectionKey(h);
+                if (norm.empty() || norm == "song") continue;
+                resolved.push_back(h);
+            }
+        }
+
+        return joinFlowTokens(resolved);
+    }
+
+    // Produces a reordered ChordProDocument matching `chordFlow`.
+    // - expandRepeats = true  (Stage Display / Live Lyrics): emits EVERY occurrence in flow order.
+    // - expandRepeats = false (Printed Sheets): emits each unique matched section ONCE in
+    //   first-appearance flow order (omitting sections excluded from the flow), while recording
+    //   the full ordered sequence in `result.flow` for the printed Flow roadmap header.
+    static ChordProDocument applyFlow(const ChordProDocument& doc,
+                                      const std::string& chordFlow,
+                                      bool expandRepeats) {
+        const auto tokens = parseFlowTokens(chordFlow);
+        if (tokens.empty()) return doc;
+
+        const auto sections = extractSections(doc);
+        if (sections.empty()) return doc;
+
+        std::vector<int> matchedIndices;
+        std::vector<std::string> resolvedFlowNames;
+        matchedIndices.reserve(tokens.size());
+        resolvedFlowNames.reserve(tokens.size());
+
+        for (const auto& tok : tokens) {
+            const int idx = matchSectionIndex(sections, tok);
+            if (idx >= 0 && idx < static_cast<int>(sections.size())) {
+                matchedIndices.push_back(idx);
+                const std::string& hdr = sections[static_cast<size_t>(idx)].header;
+                resolvedFlowNames.push_back(!hdr.empty() ? hdr : tok);
+            } else {
+                resolvedFlowNames.push_back(tok);
+            }
+        }
+
+        if (matchedIndices.empty()) {
+            return doc;
+        }
+
+        ChordProDocument result;
+        result.title = doc.title;
+        result.artist = doc.artist;
+        result.key = doc.key;
+        result.tempo = doc.tempo;
+        result.timeSignature = doc.timeSignature;
+        result.capo = doc.capo;
+        result.flow = joinFlowTokens(resolvedFlowNames);
+
+        std::vector<bool> emitted(sections.size(), false);
+        for (size_t i = 0; i < matchedIndices.size(); ++i) {
+            const int idx = matchedIndices[i];
+            if (!expandRepeats && emitted[static_cast<size_t>(idx)]) {
+                continue;
+            }
+            emitted[static_cast<size_t>(idx)] = true;
+
+            const auto& sec = sections[static_cast<size_t>(idx)];
+            if (!result.lines.empty()) {
+                ChordProLine blank;
+                blank.kind = ChordProLineKind::Blank;
+                result.lines.push_back(std::move(blank));
+            }
+            if (!sec.header.empty()) {
+                ChordProLine hdr;
+                hdr.kind = ChordProLineKind::SectionHeader;
+                hdr.blockType = sec.blockType;
+                hdr.text = sec.header;
+                result.lines.push_back(std::move(hdr));
+            }
+            for (const auto& ln : sec.lines) {
+                result.lines.push_back(ln);
+            }
+        }
+
+        return result;
+    }
+
+    // Converts a Just Click arrangement's chordFlow into Guided Cues SongSections,
+    // mapping each section name to its canonical guided cue name when recognized
+    // and assigning an assumed bar length (default: 8 bars per section).
+    static std::vector<SongSection> buildGuidedSectionsFromFlow(const std::string& chordFlow,
+                                                                int assumedBars = 8) {
+        std::vector<SongSection> result;
+        const int safeBars = std::max(1, assumedBars);
+        for (const auto& rawTok : parseFlowTokens(chordFlow)) {
+            const std::string trimmed = trim(rawTok);
+            if (trimmed.empty()) continue;
+            const std::string canonical = mapTitleToCanonicalSection(trimmed);
+            SongSection sec;
+            sec.name = !canonical.empty() ? canonical : trimmed;
+            sec.lengthBars = safeBars;
+            sec.orderIndex = static_cast<int>(result.size());
+            result.push_back(std::move(sec));
+        }
+        return result;
+    }
+
+    // Extracts ordered section names (without bar numbers) from a Guided Cues
+    // arrangement's Track Sections for copying into a Just Click arrangement
+    // (automatically excluding Pre Song and Count).
+    static std::vector<std::string> extractFlowNamesFromGuidedSections(const std::vector<SongSection>& sections) {
+        std::vector<std::string> out;
+        out.reserve(sections.size());
+        for (const auto& sec : sections) {
+            if (sec.isPreSongSection() || sec.isCountSection()) continue;
+            const std::string trimmed = trim(sec.name);
+            if (!trimmed.empty()) {
+                out.push_back(trimmed);
+            }
+        }
+        return out;
     }
 
     // Suggests an ordered list of canonical Track Sections from a ChordPro document.

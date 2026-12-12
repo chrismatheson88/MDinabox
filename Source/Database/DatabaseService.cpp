@@ -1,4 +1,5 @@
 #include "DatabaseService.h"
+#include "../Models/ChordProParser.h"
 #include <sqlite3.h>
 #include <filesystem>
 #include <set>
@@ -44,6 +45,45 @@ void DatabaseService::close() {
         sqlite3_close(db_);
         db_ = nullptr;
     }
+}
+
+bool DatabaseService::migrateLegacyDatabaseFile(const std::string& legacyPath, const std::string& newPath) {
+    namespace fs = std::filesystem;
+    if (legacyPath.empty() || newPath.empty() || legacyPath == newPath) return false;
+    std::error_code ec;
+    if (fs::exists(newPath, ec) || !fs::exists(legacyPath, ec)) {
+        return false;
+    }
+
+    // Flush any pending WAL frames into the main database file before renaming so zero data is lost
+    sqlite3* conn = nullptr;
+    if (sqlite3_open_v2(legacyPath.c_str(), &conn, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK && conn != nullptr) {
+        sqlite3_exec(conn, "PRAGMA wal_checkpoint(TRUNCATE);", nullptr, nullptr, nullptr);
+        sqlite3_close(conn);
+        conn = nullptr;
+    } else if (conn != nullptr) {
+        sqlite3_close(conn);
+        conn = nullptr;
+    }
+
+    fs::rename(legacyPath, newPath, ec);
+    if (ec) {
+        return false;
+    }
+
+    // Move or clean up any lingering WAL/SHM sidecar files alongside the legacy path
+    for (const char* suffix : { "-wal", "-shm" }) {
+        fs::path oldSidecar(legacyPath + suffix);
+        if (fs::exists(oldSidecar, ec)) {
+            const auto sz = fs::file_size(oldSidecar, ec);
+            if (!ec && sz > 0) {
+                fs::rename(oldSidecar, fs::path(newPath + suffix), ec);
+            } else {
+                fs::remove(oldSidecar, ec);
+            }
+        }
+    }
+    return true;
 }
 
 void DatabaseService::exportSnapshotToFile(const std::string& destPath) {
@@ -167,12 +207,12 @@ void DatabaseService::replaceDatabaseFromFile(const std::string& srcPath) {
     ensureSchema();
 }
 
-void DatabaseService::remapTrackPathsToStorageRoot(const std::string& uploadedTracksRoot) {
+void DatabaseService::remapTrackPathsToStorageRoot(const std::string& audioTracksRoot) {
     namespace fs = std::filesystem;
     std::lock_guard<std::mutex> lock(dbMutex_);
-    if (!db_ || uploadedTracksRoot.empty()) return;
+    if (!db_ || audioTracksRoot.empty()) return;
 
-    fs::path rootPath = fs::absolute(fs::path(uploadedTracksRoot));
+    fs::path rootPath = fs::absolute(fs::path(audioTracksRoot));
 
     std::vector<std::pair<int64_t, std::string>> updates;
     sqlite3_stmt* selStmt = nullptr;
@@ -184,21 +224,24 @@ void DatabaseService::remapTrackPathsToStorageRoot(const std::string& uploadedTr
             std::string oldPath(reinterpret_cast<const char*>(txt));
             if (oldPath.empty()) continue;
 
-            // Normalize slashes to find "uploaded_tracks/" marker for cross-machine portability
+            // Normalize slashes to find "audio_tracks/" or legacy "uploaded_tracks/" marker for portability
             std::string normalized = oldPath;
             for (char& ch : normalized) {
                 if (ch == '\\') ch = '/';
             }
-            const std::string marker = "uploaded_tracks/";
-            size_t pos = normalized.rfind(marker);
-            if (pos != std::string::npos) {
-                std::string rel = normalized.substr(pos + marker.size());
-                if (!rel.empty()) {
-                    fs::path mapped = rootPath / fs::path(rel);
-                    std::string mappedStr = mapped.string();
-                    if (mappedStr != oldPath) {
-                        updates.emplace_back(id, std::move(mappedStr));
-                    }
+            std::string rel;
+            for (const std::string marker : { std::string("audio_tracks/"), std::string("uploaded_tracks/") }) {
+                size_t pos = normalized.rfind(marker);
+                if (pos != std::string::npos) {
+                    rel = normalized.substr(pos + marker.size());
+                    break;
+                }
+            }
+            if (!rel.empty()) {
+                fs::path mapped = rootPath / fs::path(rel);
+                std::string mappedStr = mapped.string();
+                if (mappedStr != oldPath) {
+                    updates.emplace_back(id, std::move(mappedStr));
                 }
             } else if (fs::path(normalized).is_relative()) {
                 fs::path mapped = rootPath / fs::path(normalized);
@@ -321,12 +364,14 @@ int DatabaseService::normalizeTrackPathsToRelative(const std::vector<std::string
                     break;
                 }
             }
-            // 2. Fallback: look for standard "uploaded_tracks/" marker
+            // 2. Fallback: look for standard "audio_tracks/" or legacy "uploaded_tracks/" marker
             if (rel.empty()) {
-                const std::string marker = "uploaded_tracks/";
-                size_t pos = normalized.rfind(marker);
-                if (pos != std::string::npos) {
-                    rel = normalized.substr(pos + marker.size());
+                for (const std::string marker : { std::string("audio_tracks/"), std::string("uploaded_tracks/") }) {
+                    size_t pos = normalized.rfind(marker);
+                    if (pos != std::string::npos) {
+                        rel = normalized.substr(pos + marker.size());
+                        break;
+                    }
                 }
             }
 
@@ -470,6 +515,12 @@ void DatabaseService::ensureSchema() {
     if (!columnExists("arrangements", "click_accent")) {
         executeSimple("ALTER TABLE arrangements ADD COLUMN click_accent INTEGER NOT NULL DEFAULT 1;");
     }
+    if (!columnExists("arrangements", "chord_flow")) {
+        executeSimple("ALTER TABLE arrangements ADD COLUMN chord_flow TEXT NOT NULL DEFAULT '';");
+    }
+    if (!columnExists("arrangements", "click_only")) {
+        executeSimple("ALTER TABLE arrangements ADD COLUMN click_only INTEGER NOT NULL DEFAULT 0;");
+    }
 
     executeSimple(
         "CREATE TABLE IF NOT EXISTS tracks ("
@@ -519,6 +570,53 @@ void DatabaseService::ensureSchema() {
         executeSimple("ALTER TABLE song_sections ADD COLUMN arrangement_id INTEGER REFERENCES arrangements(id) ON DELETE CASCADE;");
     }
 
+    // Unified arrangements migration: convert any legacy Just Click arrangements (click_only=1 or
+    // chord_flow-only without song_sections) into standard bar-based song_sections (8 bars each).
+    {
+        struct LegacyFlowArr { int64_t arrId; int64_t songId; std::string flow; };
+        std::vector<LegacyFlowArr> legacyFlowArrs;
+        const char* findFlowSql =
+            "SELECT a.id, a.song_id, a.chord_flow FROM arrangements a "
+            "WHERE (a.click_only != 0 OR a.chord_flow != '') "
+            "AND NOT EXISTS (SELECT 1 FROM song_sections s WHERE s.arrangement_id = a.id);";
+        sqlite3_stmt* fStmt = nullptr;
+        if (sqlite3_prepare_v2(db_, findFlowSql, -1, &fStmt, nullptr) == SQLITE_OK) {
+            while (sqlite3_step(fStmt) == SQLITE_ROW) {
+                const unsigned char* fl = sqlite3_column_text(fStmt, 2);
+                std::string flowStr = fl ? reinterpret_cast<const char*>(fl) : "";
+                if (!flowStr.empty()) {
+                    legacyFlowArrs.push_back({
+                        sqlite3_column_int64(fStmt, 0),
+                        sqlite3_column_int64(fStmt, 1),
+                        std::move(flowStr)
+                    });
+                }
+            }
+            sqlite3_finalize(fStmt);
+        }
+        if (!legacyFlowArrs.empty()) {
+            sqlite3_stmt* insSec = nullptr;
+            const char* insSecSql =
+                "INSERT INTO song_sections (song_id, arrangement_id, name, length_bars, order_index) VALUES (?, ?, ?, ?, ?);";
+            if (sqlite3_prepare_v2(db_, insSecSql, -1, &insSec, nullptr) == SQLITE_OK) {
+                for (const auto& item : legacyFlowArrs) {
+                    const auto secs = ChordProParser::buildGuidedSectionsFromFlow(item.flow, 8);
+                    for (size_t i = 0; i < secs.size(); ++i) {
+                        sqlite3_reset(insSec);
+                        sqlite3_bind_int64(insSec, 1, item.songId);
+                        sqlite3_bind_int64(insSec, 2, item.arrId);
+                        sqlite3_bind_text(insSec, 3, secs[i].name.c_str(), -1, SQLITE_TRANSIENT);
+                        sqlite3_bind_int(insSec, 4, std::max(1, secs[i].lengthBars));
+                        sqlite3_bind_int(insSec, 5, static_cast<int>(i));
+                        sqlite3_step(insSec);
+                    }
+                }
+                sqlite3_finalize(insSec);
+            }
+        }
+        executeSimple("UPDATE arrangements SET click_only = 0 WHERE click_only != 0;");
+    }
+
     executeSimple(
         "CREATE TABLE IF NOT EXISTS arrangement_tempo_points ("
         "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
@@ -552,6 +650,24 @@ void DatabaseService::ensureSchema() {
     }
 
     executeSimple(
+        "CREATE TABLE IF NOT EXISTS song_chord_sheets ("
+        "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        "  song_id INTEGER NOT NULL,"
+        "  name TEXT NOT NULL DEFAULT '',"
+        "  version TEXT NOT NULL DEFAULT 'v1',"
+        "  file_path TEXT NOT NULL DEFAULT '',"
+        "  order_index INTEGER NOT NULL DEFAULT 0,"
+        "  FOREIGN KEY(song_id) REFERENCES songs(id) ON DELETE CASCADE"
+        ");"
+    );
+
+    bool addedChordSheetVersionCol = false;
+    if (!columnExists("song_chord_sheets", "version")) {
+        executeSimple("ALTER TABLE song_chord_sheets ADD COLUMN version TEXT NOT NULL DEFAULT '';");
+        addedChordSheetVersionCol = true;
+    }
+
+    executeSimple(
         "CREATE TABLE IF NOT EXISTS setlist_items ("
         "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
         "  setlist_id INTEGER NOT NULL,"
@@ -561,12 +677,15 @@ void DatabaseService::ensureSchema() {
         "  override_key TEXT,"
         "  override_time_signature TEXT,"
         "  arrangement_id INTEGER,"
+        "  chord_sheet_id INTEGER,"
         "  just_click INTEGER NOT NULL DEFAULT 0,"
+        "  playback_mode INTEGER,"
         "  transition_mode INTEGER NOT NULL DEFAULT 0,"
         "  transition_crossfade_bars INTEGER NOT NULL DEFAULT 1,"
         "  FOREIGN KEY(setlist_id) REFERENCES setlists(id) ON DELETE CASCADE,"
         "  FOREIGN KEY(song_id) REFERENCES songs(id) ON DELETE CASCADE,"
-        "  FOREIGN KEY(arrangement_id) REFERENCES arrangements(id) ON DELETE SET NULL"
+        "  FOREIGN KEY(arrangement_id) REFERENCES arrangements(id) ON DELETE SET NULL,"
+        "  FOREIGN KEY(chord_sheet_id) REFERENCES song_chord_sheets(id) ON DELETE SET NULL"
         ");"
     );
 
@@ -582,8 +701,14 @@ void DatabaseService::ensureSchema() {
     if (!columnExists("setlist_items", "arrangement_id")) {
         executeSimple("ALTER TABLE setlist_items ADD COLUMN arrangement_id INTEGER REFERENCES arrangements(id) ON DELETE SET NULL;");
     }
+    if (!columnExists("setlist_items", "chord_sheet_id")) {
+        executeSimple("ALTER TABLE setlist_items ADD COLUMN chord_sheet_id INTEGER REFERENCES song_chord_sheets(id) ON DELETE SET NULL;");
+    }
     if (!columnExists("setlist_items", "just_click")) {
         executeSimple("ALTER TABLE setlist_items ADD COLUMN just_click INTEGER NOT NULL DEFAULT 0;");
+    }
+    if (!columnExists("setlist_items", "playback_mode")) {
+        executeSimple("ALTER TABLE setlist_items ADD COLUMN playback_mode INTEGER;");
     }
     if (!columnExists("setlist_items", "transition_mode")) {
         executeSimple("ALTER TABLE setlist_items ADD COLUMN transition_mode INTEGER NOT NULL DEFAULT 0;");
@@ -619,7 +744,98 @@ void DatabaseService::ensureSchema() {
     executeSimple("CREATE INDEX IF NOT EXISTS idx_tracks_song_id ON tracks(song_id);");
     executeSimple("CREATE INDEX IF NOT EXISTS idx_song_sections_song_id ON song_sections(song_id);");
     executeSimple("CREATE INDEX IF NOT EXISTS idx_tempo_points_song_id ON arrangement_tempo_points(song_id);");
+    executeSimple("CREATE INDEX IF NOT EXISTS idx_song_chord_sheets_song_id ON song_chord_sheets(song_id);");
     executeSimple("CREATE INDEX IF NOT EXISTS idx_setlist_items_setlist_id ON setlist_items(setlist_id);");
+
+    // One-time backfill: copy any existing songs.chord_sheet_path into song_chord_sheets
+    {
+        struct LegacySheetRow { int64_t songId; std::string title; std::string relPath; };
+        std::vector<LegacySheetRow> legacySheets;
+        const char* findSql =
+            "SELECT s.id, s.title, s.chord_sheet_path FROM songs s "
+            "WHERE s.chord_sheet_path != '' "
+            "AND NOT EXISTS (SELECT 1 FROM song_chord_sheets cs WHERE cs.song_id = s.id);";
+        sqlite3_stmt* fStmt = nullptr;
+        if (sqlite3_prepare_v2(db_, findSql, -1, &fStmt, nullptr) == SQLITE_OK) {
+            while (sqlite3_step(fStmt) == SQLITE_ROW) {
+                int64_t sid = sqlite3_column_int64(fStmt, 0);
+                const unsigned char* ttl = sqlite3_column_text(fStmt, 1);
+                const unsigned char* fp = sqlite3_column_text(fStmt, 2);
+                if (fp && *fp != '\0') {
+                    legacySheets.push_back({ sid, ttl ? reinterpret_cast<const char*>(ttl) : "", reinterpret_cast<const char*>(fp) });
+                }
+            }
+            sqlite3_finalize(fStmt);
+        }
+        if (!legacySheets.empty()) {
+            sqlite3_stmt* insCs = nullptr;
+            const char* insSql = "INSERT INTO song_chord_sheets (song_id, name, version, file_path, order_index) VALUES (?, ?, 'v1', ?, 0);";
+            if (sqlite3_prepare_v2(db_, insSql, -1, &insCs, nullptr) == SQLITE_OK) {
+                for (const auto& row : legacySheets) {
+                    std::string chartTitle = row.title;
+                    if (chartTitle.empty()) {
+                        chartTitle = std::filesystem::path(row.relPath).stem().string();
+                        for (char& ch : chartTitle) {
+                            if (ch == '_') ch = ' ';
+                        }
+                        if (chartTitle.empty()) chartTitle = "Main Chart";
+                    }
+                    sqlite3_reset(insCs);
+                    sqlite3_bind_int64(insCs, 1, row.songId);
+                    sqlite3_bind_text(insCs, 2, chartTitle.c_str(), -1, SQLITE_TRANSIENT);
+                    sqlite3_bind_text(insCs, 3, row.relPath.c_str(), -1, SQLITE_TRANSIENT);
+                    sqlite3_step(insCs);
+                }
+                sqlite3_finalize(insCs);
+            }
+        }
+    }
+
+    // One-time backfill for pre-existing song_chord_sheets rows created before the version column existed
+    if (addedChordSheetVersionCol) {
+        struct ExistingCsRow { int64_t id; int64_t songId; std::string name; std::string songTitle; std::string filePath; };
+        std::vector<ExistingCsRow> rows;
+        const char* selSql =
+            "SELECT cs.id, cs.song_id, cs.name, s.title, cs.file_path "
+            "FROM song_chord_sheets cs LEFT JOIN songs s ON s.id = cs.song_id "
+            "ORDER BY cs.song_id ASC, cs.order_index ASC, cs.id ASC;";
+        sqlite3_stmt* sStmt = nullptr;
+        if (sqlite3_prepare_v2(db_, selSql, -1, &sStmt, nullptr) == SQLITE_OK) {
+            while (sqlite3_step(sStmt) == SQLITE_ROW) {
+                ExistingCsRow r;
+                r.id = sqlite3_column_int64(sStmt, 0);
+                r.songId = sqlite3_column_int64(sStmt, 1);
+                const unsigned char* nm = sqlite3_column_text(sStmt, 2);
+                const unsigned char* st = sqlite3_column_text(sStmt, 3);
+                const unsigned char* fp = sqlite3_column_text(sStmt, 4);
+                r.name = nm ? reinterpret_cast<const char*>(nm) : "";
+                r.songTitle = st ? reinterpret_cast<const char*>(st) : "";
+                r.filePath = fp ? reinterpret_cast<const char*>(fp) : "";
+                rows.push_back(std::move(r));
+            }
+            sqlite3_finalize(sStmt);
+        }
+        std::unordered_map<int64_t, int> countBySong;
+        sqlite3_stmt* updStmt = nullptr;
+        if (sqlite3_prepare_v2(db_, "UPDATE song_chord_sheets SET name = ?, version = ? WHERE id = ?;", -1, &updStmt, nullptr) == SQLITE_OK) {
+            for (const auto& r : rows) {
+                const int idx = ++countBySong[r.songId];
+                const std::string ver = "v" + std::to_string(idx);
+                std::string stem = std::filesystem::path(r.filePath).stem().string();
+                for (char& ch : stem) { if (ch == '_') ch = ' '; }
+                std::string newName = r.name;
+                if ((newName.empty() || newName == stem) && !r.songTitle.empty()) {
+                    newName = r.songTitle;
+                }
+                sqlite3_reset(updStmt);
+                sqlite3_bind_text(updStmt, 1, newName.c_str(), -1, SQLITE_TRANSIENT);
+                sqlite3_bind_text(updStmt, 2, ver.c_str(), -1, SQLITE_TRANSIENT);
+                sqlite3_bind_int64(updStmt, 3, r.id);
+                sqlite3_step(updStmt);
+            }
+            sqlite3_finalize(updStmt);
+        }
+    }
 
     // One-time automatic migration: attach any legacy song tracks/sections with arrangement_id IS NULL
     // to a default "Main" arrangement inheriting that song's tempo, key, time signature, and click subdivisions.
@@ -729,6 +945,25 @@ Song DatabaseService::saveSong(Song song) {
     std::lock_guard<std::mutex> lock(dbMutex_);
     executeSimple("BEGIN TRANSACTION;");
 
+    auto deriveSheetName = [](const std::string& path) -> std::string {
+        std::string stem = std::filesystem::path(path).stem().string();
+        for (char& ch : stem) {
+            if (ch == '_') ch = ' ';
+        }
+        return stem.empty() ? "Main Chart" : stem;
+    };
+
+    if (song.chordSheets.empty() && !song.chordSheetPath.empty()) {
+        SongChordSheet cs;
+        cs.name = !song.title.empty() ? song.title : deriveSheetName(song.chordSheetPath);
+        cs.version = "v1";
+        cs.filePath = song.chordSheetPath;
+        cs.orderIndex = 0;
+        song.chordSheets.push_back(std::move(cs));
+    } else if (!song.chordSheets.empty()) {
+        song.chordSheetPath = song.chordSheets.front().filePath;
+    }
+
     try {
         if (!song.id.has_value()) {
             sqlite3_stmt* stmt = nullptr;
@@ -836,12 +1071,12 @@ Song DatabaseService::saveSong(Song song) {
         // Upsert arrangements while preserving existing IDs so setlist_items.arrangement_id stays intact
         std::set<int64_t> keptArrangementIds;
         sqlite3_stmt* insArrStmt = nullptr;
-        const char* insArrSql = "INSERT INTO arrangements (song_id, name, tempo, key, time_signature, click_eighths, click_sixteenths, click_eighths_gain, click_sixteenths_gain, audio_anchor_seconds, audio_anchor_bar, order_index, click_accent) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);";
+        const char* insArrSql = "INSERT INTO arrangements (song_id, name, tempo, key, time_signature, click_eighths, click_sixteenths, click_eighths_gain, click_sixteenths_gain, audio_anchor_seconds, audio_anchor_bar, order_index, click_accent, chord_flow, click_only) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);";
         if (sqlite3_prepare_v2(db_, insArrSql, -1, &insArrStmt, nullptr) != SQLITE_OK)
             throw std::runtime_error("Prepare failed for INSERT INTO arrangements");
 
         sqlite3_stmt* updArrStmt = nullptr;
-        const char* updArrSql = "UPDATE arrangements SET name = ?, tempo = ?, key = ?, time_signature = ?, click_eighths = ?, click_sixteenths = ?, click_eighths_gain = ?, click_sixteenths_gain = ?, audio_anchor_seconds = ?, audio_anchor_bar = ?, order_index = ?, click_accent = ? WHERE id = ? AND song_id = ?;";
+        const char* updArrSql = "UPDATE arrangements SET name = ?, tempo = ?, key = ?, time_signature = ?, click_eighths = ?, click_sixteenths = ?, click_eighths_gain = ?, click_sixteenths_gain = ?, audio_anchor_seconds = ?, audio_anchor_bar = ?, order_index = ?, click_accent = ?, chord_flow = ?, click_only = ? WHERE id = ? AND song_id = ?;";
         if (sqlite3_prepare_v2(db_, updArrSql, -1, &updArrStmt, nullptr) != SQLITE_OK) {
             sqlite3_finalize(insArrStmt);
             throw std::runtime_error("Prepare failed for UPDATE arrangements");
@@ -871,8 +1106,10 @@ Song DatabaseService::saveSong(Song song) {
                 sqlite3_bind_int(updArrStmt, 10, arr.audioAnchorBar);
                 sqlite3_bind_int(updArrStmt, 11, static_cast<int>(i));
                 sqlite3_bind_int(updArrStmt, 12, arr.clickAccent ? 1 : 0);
-                sqlite3_bind_int64(updArrStmt, 13, *arr.id);
-                sqlite3_bind_int64(updArrStmt, 14, *song.id);
+                sqlite3_bind_text(updArrStmt, 13, arr.chordFlow.c_str(), -1, SQLITE_TRANSIENT);
+                sqlite3_bind_int(updArrStmt, 14, arr.clickOnly ? 1 : 0);
+                sqlite3_bind_int64(updArrStmt, 15, *arr.id);
+                sqlite3_bind_int64(updArrStmt, 16, *song.id);
                 if (sqlite3_step(updArrStmt) == SQLITE_DONE && sqlite3_changes(db_) > 0) {
                     updatedExisting = true;
                     keptArrangementIds.insert(*arr.id);
@@ -894,6 +1131,8 @@ Song DatabaseService::saveSong(Song song) {
                 sqlite3_bind_int(insArrStmt, 11, arr.audioAnchorBar);
                 sqlite3_bind_int(insArrStmt, 12, static_cast<int>(i));
                 sqlite3_bind_int(insArrStmt, 13, arr.clickAccent ? 1 : 0);
+                sqlite3_bind_text(insArrStmt, 14, arr.chordFlow.c_str(), -1, SQLITE_TRANSIENT);
+                sqlite3_bind_int(insArrStmt, 15, arr.clickOnly ? 1 : 0);
                 if (sqlite3_step(insArrStmt) == SQLITE_DONE) {
                     arr.id = sqlite3_last_insert_rowid(db_);
                     keptArrangementIds.insert(*arr.id);
@@ -1006,6 +1245,86 @@ Song DatabaseService::saveSong(Song song) {
         sqlite3_finalize(secStmt);
         sqlite3_finalize(tempoStmt);
 
+        // Upsert song_chord_sheets while preserving existing IDs so setlist_items.chord_sheet_id stays intact
+        {
+            std::set<int64_t> keptSheetIds;
+            sqlite3_stmt* insCsStmt = nullptr;
+            const char* insCsSql = "INSERT INTO song_chord_sheets (song_id, name, version, file_path, order_index) VALUES (?, ?, ?, ?, ?);";
+            if (sqlite3_prepare_v2(db_, insCsSql, -1, &insCsStmt, nullptr) != SQLITE_OK)
+                throw std::runtime_error("Prepare failed for INSERT INTO song_chord_sheets");
+
+            sqlite3_stmt* updCsStmt = nullptr;
+            const char* updCsSql = "UPDATE song_chord_sheets SET name = ?, version = ?, file_path = ?, order_index = ? WHERE id = ? AND song_id = ?;";
+            if (sqlite3_prepare_v2(db_, updCsSql, -1, &updCsStmt, nullptr) != SQLITE_OK) {
+                sqlite3_finalize(insCsStmt);
+                throw std::runtime_error("Prepare failed for UPDATE song_chord_sheets");
+            }
+
+            for (size_t i = 0; i < song.chordSheets.size(); ++i) {
+                auto& cs = song.chordSheets[i];
+                cs.orderIndex = static_cast<int>(i);
+                std::string csName = cs.name.empty()
+                    ? (!song.title.empty() ? song.title : deriveSheetName(cs.filePath))
+                    : cs.name;
+                cs.name = csName;
+                if (cs.version.empty()) {
+                    cs.version = "v" + std::to_string(i + 1);
+                }
+
+                bool updatedExisting = false;
+                if (cs.id.has_value()) {
+                    sqlite3_reset(updCsStmt);
+                    sqlite3_bind_text(updCsStmt, 1, csName.c_str(), -1, SQLITE_TRANSIENT);
+                    sqlite3_bind_text(updCsStmt, 2, cs.version.c_str(), -1, SQLITE_TRANSIENT);
+                    sqlite3_bind_text(updCsStmt, 3, cs.filePath.c_str(), -1, SQLITE_TRANSIENT);
+                    sqlite3_bind_int(updCsStmt, 4, cs.orderIndex);
+                    sqlite3_bind_int64(updCsStmt, 5, *cs.id);
+                    sqlite3_bind_int64(updCsStmt, 6, *song.id);
+                    if (sqlite3_step(updCsStmt) == SQLITE_DONE && sqlite3_changes(db_) > 0) {
+                        updatedExisting = true;
+                        keptSheetIds.insert(*cs.id);
+                    }
+                }
+                if (!updatedExisting) {
+                    sqlite3_reset(insCsStmt);
+                    sqlite3_bind_int64(insCsStmt, 1, *song.id);
+                    sqlite3_bind_text(insCsStmt, 2, csName.c_str(), -1, SQLITE_TRANSIENT);
+                    sqlite3_bind_text(insCsStmt, 3, cs.version.c_str(), -1, SQLITE_TRANSIENT);
+                    sqlite3_bind_text(insCsStmt, 4, cs.filePath.c_str(), -1, SQLITE_TRANSIENT);
+                    sqlite3_bind_int(insCsStmt, 5, cs.orderIndex);
+                    if (sqlite3_step(insCsStmt) == SQLITE_DONE) {
+                        cs.id = sqlite3_last_insert_rowid(db_);
+                        keptSheetIds.insert(*cs.id);
+                    }
+                }
+            }
+            sqlite3_finalize(insCsStmt);
+            sqlite3_finalize(updCsStmt);
+
+            // Delete chord sheet rows removed from this song
+            std::vector<int64_t> existingSheetIds;
+            sqlite3_stmt* selCsStmt = nullptr;
+            if (sqlite3_prepare_v2(db_, "SELECT id FROM song_chord_sheets WHERE song_id = ?;", -1, &selCsStmt, nullptr) == SQLITE_OK) {
+                sqlite3_bind_int64(selCsStmt, 1, *song.id);
+                while (sqlite3_step(selCsStmt) == SQLITE_ROW) {
+                    existingSheetIds.push_back(sqlite3_column_int64(selCsStmt, 0));
+                }
+                sqlite3_finalize(selCsStmt);
+            }
+            sqlite3_stmt* delCsStmt = nullptr;
+            if (sqlite3_prepare_v2(db_, "DELETE FROM song_chord_sheets WHERE id = ? AND song_id = ?;", -1, &delCsStmt, nullptr) == SQLITE_OK) {
+                for (int64_t exId : existingSheetIds) {
+                    if (keptSheetIds.find(exId) == keptSheetIds.end()) {
+                        sqlite3_reset(delCsStmt);
+                        sqlite3_bind_int64(delCsStmt, 1, exId);
+                        sqlite3_bind_int64(delCsStmt, 2, *song.id);
+                        sqlite3_step(delCsStmt);
+                    }
+                }
+                sqlite3_finalize(delCsStmt);
+            }
+        }
+
         // Keep legacy top-level mirrors in sync with first arrangement
         if (!song.arrangements.empty()) {
             song.tracks = song.arrangements.front().tracks;
@@ -1105,13 +1424,346 @@ void DatabaseService::updateSongBaseParams(int64_t songId,
 
 void DatabaseService::updateSongChordSheetPath(int64_t songId, const std::string& chordSheetPath) {
     std::lock_guard<std::mutex> lock(dbMutex_);
-    const char* sql = "UPDATE songs SET chord_sheet_path = ? WHERE id = ?;";
+    executeSimple("BEGIN TRANSACTION;");
+    try {
+        {
+            const char* sql = "UPDATE songs SET chord_sheet_path = ? WHERE id = ?;";
+            sqlite3_stmt* stmt = nullptr;
+            if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
+                sqlite3_bind_text(stmt, 1, chordSheetPath.c_str(), -1, SQLITE_TRANSIENT);
+                sqlite3_bind_int64(stmt, 2, songId);
+                sqlite3_step(stmt);
+                sqlite3_finalize(stmt);
+            }
+        }
+        if (chordSheetPath.empty()) {
+            sqlite3_stmt* delStmt = nullptr;
+            if (sqlite3_prepare_v2(db_, "DELETE FROM song_chord_sheets WHERE song_id = ?;", -1, &delStmt, nullptr) == SQLITE_OK) {
+                sqlite3_bind_int64(delStmt, 1, songId);
+                sqlite3_step(delStmt);
+                sqlite3_finalize(delStmt);
+            }
+        } else {
+            int64_t firstId = 0;
+            sqlite3_stmt* selStmt = nullptr;
+            if (sqlite3_prepare_v2(db_, "SELECT id FROM song_chord_sheets WHERE song_id = ? ORDER BY order_index ASC, id ASC LIMIT 1;", -1, &selStmt, nullptr) == SQLITE_OK) {
+                sqlite3_bind_int64(selStmt, 1, songId);
+                if (sqlite3_step(selStmt) == SQLITE_ROW) {
+                    firstId = sqlite3_column_int64(selStmt, 0);
+                }
+                sqlite3_finalize(selStmt);
+            }
+            std::string songTitle;
+            {
+                sqlite3_stmt* titleStmt = nullptr;
+                if (sqlite3_prepare_v2(db_, "SELECT title FROM songs WHERE id = ?;", -1, &titleStmt, nullptr) == SQLITE_OK) {
+                    sqlite3_bind_int64(titleStmt, 1, songId);
+                    if (sqlite3_step(titleStmt) == SQLITE_ROW) {
+                        const unsigned char* tt = sqlite3_column_text(titleStmt, 0);
+                        if (tt) songTitle = reinterpret_cast<const char*>(tt);
+                    }
+                    sqlite3_finalize(titleStmt);
+                }
+            }
+            std::string derived = songTitle;
+            if (derived.empty()) {
+                derived = std::filesystem::path(chordSheetPath).stem().string();
+                for (char& ch : derived) {
+                    if (ch == '_') ch = ' ';
+                }
+                if (derived.empty()) derived = "Main Chart";
+            }
+
+            if (firstId > 0) {
+                sqlite3_stmt* updStmt = nullptr;
+                if (sqlite3_prepare_v2(db_, "UPDATE song_chord_sheets SET file_path = ? WHERE id = ?;", -1, &updStmt, nullptr) == SQLITE_OK) {
+                    sqlite3_bind_text(updStmt, 1, chordSheetPath.c_str(), -1, SQLITE_TRANSIENT);
+                    sqlite3_bind_int64(updStmt, 2, firstId);
+                    sqlite3_step(updStmt);
+                    sqlite3_finalize(updStmt);
+                }
+            } else {
+                sqlite3_stmt* insStmt = nullptr;
+                if (sqlite3_prepare_v2(db_, "INSERT INTO song_chord_sheets (song_id, name, version, file_path, order_index) VALUES (?, ?, 'v1', ?, 0);", -1, &insStmt, nullptr) == SQLITE_OK) {
+                    sqlite3_bind_int64(insStmt, 1, songId);
+                    sqlite3_bind_text(insStmt, 2, derived.c_str(), -1, SQLITE_TRANSIENT);
+                    sqlite3_bind_text(insStmt, 3, chordSheetPath.c_str(), -1, SQLITE_TRANSIENT);
+                    sqlite3_step(insStmt);
+                    sqlite3_finalize(insStmt);
+                }
+            }
+        }
+        executeSimple("COMMIT;");
+    } catch (...) {
+        executeSimple("ROLLBACK;");
+        throw;
+    }
+}
+
+namespace {
+
+std::string normalizeVersionKey(const std::string& raw) {
+    size_t start = 0;
+    while (start < raw.size() && std::isspace(static_cast<unsigned char>(raw[start]))) ++start;
+    size_t end = raw.size();
+    while (end > start && std::isspace(static_cast<unsigned char>(raw[end - 1]))) --end;
+    std::string out = raw.substr(start, end - start);
+    for (char& ch : out) {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    return out;
+}
+
+} // namespace
+
+bool DatabaseService::hasDuplicateChordSheetVersion(int64_t songId,
+                                                   const std::string& version,
+                                                   std::optional<int64_t> excludeChordSheetId) {
+    std::lock_guard<std::mutex> lock(dbMutex_);
+    const std::string targetKey = normalizeVersionKey(version);
     sqlite3_stmt* stmt = nullptr;
-    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
-        sqlite3_bind_text(stmt, 1, chordSheetPath.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_int64(stmt, 2, songId);
-        sqlite3_step(stmt);
+    bool duplicate = false;
+    if (sqlite3_prepare_v2(db_, "SELECT id, version FROM song_chord_sheets WHERE song_id = ?;", -1, &stmt, nullptr) == SQLITE_OK) {
+        sqlite3_bind_int64(stmt, 1, songId);
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            const int64_t rowId = sqlite3_column_int64(stmt, 0);
+            if (excludeChordSheetId.has_value() && rowId == *excludeChordSheetId) {
+                continue;
+            }
+            const unsigned char* vTxt = sqlite3_column_text(stmt, 1);
+            const std::string rowKey = normalizeVersionKey(vTxt ? reinterpret_cast<const char*>(vTxt) : "");
+            if (rowKey == targetKey) {
+                duplicate = true;
+                break;
+            }
+        }
         sqlite3_finalize(stmt);
+    }
+    return duplicate;
+}
+
+SongChordSheet DatabaseService::addSongChordSheet(int64_t songId,
+                                                  const std::string& name,
+                                                  const std::string& filePath,
+                                                  const std::string& version) {
+    std::lock_guard<std::mutex> lock(dbMutex_);
+    SongChordSheet out;
+    out.name = name;
+    out.version = version;
+    out.filePath = filePath;
+
+    executeSimple("BEGIN TRANSACTION;");
+    try {
+        if (out.name.empty()) {
+            sqlite3_stmt* titleStmt = nullptr;
+            if (sqlite3_prepare_v2(db_, "SELECT title FROM songs WHERE id = ?;", -1, &titleStmt, nullptr) == SQLITE_OK) {
+                sqlite3_bind_int64(titleStmt, 1, songId);
+                if (sqlite3_step(titleStmt) == SQLITE_ROW) {
+                    const unsigned char* tt = sqlite3_column_text(titleStmt, 0);
+                    if (tt) out.name = reinterpret_cast<const char*>(tt);
+                }
+                sqlite3_finalize(titleStmt);
+            }
+            if (out.name.empty()) {
+                std::string derived = std::filesystem::path(filePath).stem().string();
+                for (char& ch : derived) {
+                    if (ch == '_') ch = ' ';
+                }
+                out.name = derived.empty() ? "Main Chart" : derived;
+            }
+        }
+
+        int nextOrder = 0;
+        int existingCount = 0;
+        int maxV = 0;
+        std::set<std::string> existingVersionKeys;
+        {
+            sqlite3_stmt* exStmt = nullptr;
+            if (sqlite3_prepare_v2(db_, "SELECT order_index, version FROM song_chord_sheets WHERE song_id = ?;", -1, &exStmt, nullptr) == SQLITE_OK) {
+                sqlite3_bind_int64(exStmt, 1, songId);
+                while (sqlite3_step(exStmt) == SQLITE_ROW) {
+                    ++existingCount;
+                    nextOrder = std::max(nextOrder, sqlite3_column_int(exStmt, 0) + 1);
+                    const unsigned char* vTxt = sqlite3_column_text(exStmt, 1);
+                    std::string vStr = vTxt ? reinterpret_cast<const char*>(vTxt) : "";
+                    existingVersionKeys.insert(normalizeVersionKey(vStr));
+                    if (vStr.size() >= 2 && (vStr[0] == 'v' || vStr[0] == 'V')) {
+                        bool digits = true;
+                        for (size_t i = 1; i < vStr.size(); ++i) {
+                            if (vStr[i] < '0' || vStr[i] > '9') { digits = false; break; }
+                        }
+                        if (digits) {
+                            try { maxV = std::max(maxV, std::stoi(vStr.substr(1))); } catch (...) {}
+                        }
+                    }
+                }
+                sqlite3_finalize(exStmt);
+            }
+        }
+        out.orderIndex = nextOrder;
+        const std::string requestedKey = normalizeVersionKey(out.version);
+        if (requestedKey.empty() || existingVersionKeys.count(requestedKey) > 0) {
+            int candidateNum = std::max(maxV + 1, existingCount + 1);
+            while (existingVersionKeys.count("v" + std::to_string(candidateNum)) > 0) {
+                ++candidateNum;
+            }
+            out.version = "v" + std::to_string(candidateNum);
+        }
+
+        {
+            sqlite3_stmt* insStmt = nullptr;
+            if (sqlite3_prepare_v2(db_, "INSERT INTO song_chord_sheets (song_id, name, version, file_path, order_index) VALUES (?, ?, ?, ?, ?);", -1, &insStmt, nullptr) == SQLITE_OK) {
+                sqlite3_bind_int64(insStmt, 1, songId);
+                sqlite3_bind_text(insStmt, 2, out.name.c_str(), -1, SQLITE_TRANSIENT);
+                sqlite3_bind_text(insStmt, 3, out.version.c_str(), -1, SQLITE_TRANSIENT);
+                sqlite3_bind_text(insStmt, 4, out.filePath.c_str(), -1, SQLITE_TRANSIENT);
+                sqlite3_bind_int(insStmt, 5, out.orderIndex);
+                if (sqlite3_step(insStmt) == SQLITE_DONE) {
+                    out.id = sqlite3_last_insert_rowid(db_);
+                }
+                sqlite3_finalize(insStmt);
+            }
+        }
+
+        // Sync songs.chord_sheet_path with the primary (first) sheet
+        std::string primaryPath = out.filePath;
+        {
+            sqlite3_stmt* firstStmt = nullptr;
+            if (sqlite3_prepare_v2(db_, "SELECT file_path FROM song_chord_sheets WHERE song_id = ? ORDER BY order_index ASC, id ASC LIMIT 1;", -1, &firstStmt, nullptr) == SQLITE_OK) {
+                sqlite3_bind_int64(firstStmt, 1, songId);
+                if (sqlite3_step(firstStmt) == SQLITE_ROW) {
+                    const unsigned char* fp = sqlite3_column_text(firstStmt, 0);
+                    if (fp) primaryPath = reinterpret_cast<const char*>(fp);
+                }
+                sqlite3_finalize(firstStmt);
+            }
+        }
+        {
+            sqlite3_stmt* updSong = nullptr;
+            if (sqlite3_prepare_v2(db_, "UPDATE songs SET chord_sheet_path = ? WHERE id = ?;", -1, &updSong, nullptr) == SQLITE_OK) {
+                sqlite3_bind_text(updSong, 1, primaryPath.c_str(), -1, SQLITE_TRANSIENT);
+                sqlite3_bind_int64(updSong, 2, songId);
+                sqlite3_step(updSong);
+                sqlite3_finalize(updSong);
+            }
+        }
+        executeSimple("COMMIT;");
+    } catch (...) {
+        executeSimple("ROLLBACK;");
+        throw;
+    }
+    return out;
+}
+
+bool DatabaseService::updateSongChordSheet(int64_t songId,
+                                           int64_t chordSheetId,
+                                           const std::string& name,
+                                           const std::string& filePath,
+                                           const std::string& version) {
+    std::lock_guard<std::mutex> lock(dbMutex_);
+    // Reject duplicate version name on the same song (case-insensitive)
+    const std::string targetKey = normalizeVersionKey(version);
+    {
+        sqlite3_stmt* dupStmt = nullptr;
+        if (sqlite3_prepare_v2(db_, "SELECT id, version FROM song_chord_sheets WHERE song_id = ?;", -1, &dupStmt, nullptr) == SQLITE_OK) {
+            sqlite3_bind_int64(dupStmt, 1, songId);
+            bool dup = false;
+            while (sqlite3_step(dupStmt) == SQLITE_ROW) {
+                if (sqlite3_column_int64(dupStmt, 0) == chordSheetId) continue;
+                const unsigned char* vTxt = sqlite3_column_text(dupStmt, 1);
+                if (normalizeVersionKey(vTxt ? reinterpret_cast<const char*>(vTxt) : "") == targetKey) {
+                    dup = true;
+                    break;
+                }
+            }
+            sqlite3_finalize(dupStmt);
+            if (dup) {
+                return false;
+            }
+        }
+    }
+
+    executeSimple("BEGIN TRANSACTION;");
+    try {
+        {
+            sqlite3_stmt* updStmt = nullptr;
+            if (sqlite3_prepare_v2(db_, "UPDATE song_chord_sheets SET name = ?, version = ?, file_path = ? WHERE id = ? AND song_id = ?;", -1, &updStmt, nullptr) == SQLITE_OK) {
+                sqlite3_bind_text(updStmt, 1, name.c_str(), -1, SQLITE_TRANSIENT);
+                sqlite3_bind_text(updStmt, 2, version.c_str(), -1, SQLITE_TRANSIENT);
+                sqlite3_bind_text(updStmt, 3, filePath.c_str(), -1, SQLITE_TRANSIENT);
+                sqlite3_bind_int64(updStmt, 4, chordSheetId);
+                sqlite3_bind_int64(updStmt, 5, songId);
+                sqlite3_step(updStmt);
+                sqlite3_finalize(updStmt);
+            }
+        }
+        std::string primaryPath;
+        {
+            sqlite3_stmt* firstStmt = nullptr;
+            if (sqlite3_prepare_v2(db_, "SELECT file_path FROM song_chord_sheets WHERE song_id = ? ORDER BY order_index ASC, id ASC LIMIT 1;", -1, &firstStmt, nullptr) == SQLITE_OK) {
+                sqlite3_bind_int64(firstStmt, 1, songId);
+                if (sqlite3_step(firstStmt) == SQLITE_ROW) {
+                    const unsigned char* fp = sqlite3_column_text(firstStmt, 0);
+                    if (fp) primaryPath = reinterpret_cast<const char*>(fp);
+                }
+                sqlite3_finalize(firstStmt);
+            }
+        }
+        {
+            sqlite3_stmt* updSong = nullptr;
+            if (sqlite3_prepare_v2(db_, "UPDATE songs SET chord_sheet_path = ? WHERE id = ?;", -1, &updSong, nullptr) == SQLITE_OK) {
+                sqlite3_bind_text(updSong, 1, primaryPath.c_str(), -1, SQLITE_TRANSIENT);
+                sqlite3_bind_int64(updSong, 2, songId);
+                sqlite3_step(updSong);
+                sqlite3_finalize(updSong);
+            }
+        }
+        executeSimple("COMMIT;");
+    } catch (...) {
+        executeSimple("ROLLBACK;");
+        throw;
+    }
+    return true;
+}
+
+void DatabaseService::deleteSongChordSheet(int64_t songId, int64_t chordSheetId) {
+    std::lock_guard<std::mutex> lock(dbMutex_);
+    executeSimple("BEGIN TRANSACTION;");
+    try {
+        {
+            sqlite3_stmt* delStmt = nullptr;
+            if (sqlite3_prepare_v2(db_, "DELETE FROM song_chord_sheets WHERE id = ? AND song_id = ?;", -1, &delStmt, nullptr) == SQLITE_OK) {
+                sqlite3_bind_int64(delStmt, 1, chordSheetId);
+                sqlite3_bind_int64(delStmt, 2, songId);
+                sqlite3_step(delStmt);
+                sqlite3_finalize(delStmt);
+            }
+        }
+        std::string primaryPath;
+        {
+            sqlite3_stmt* firstStmt = nullptr;
+            if (sqlite3_prepare_v2(db_, "SELECT file_path FROM song_chord_sheets WHERE song_id = ? ORDER BY order_index ASC, id ASC LIMIT 1;", -1, &firstStmt, nullptr) == SQLITE_OK) {
+                sqlite3_bind_int64(firstStmt, 1, songId);
+                if (sqlite3_step(firstStmt) == SQLITE_ROW) {
+                    const unsigned char* fp = sqlite3_column_text(firstStmt, 0);
+                    if (fp) primaryPath = reinterpret_cast<const char*>(fp);
+                }
+                sqlite3_finalize(firstStmt);
+            }
+        }
+        {
+            sqlite3_stmt* updSong = nullptr;
+            if (sqlite3_prepare_v2(db_, "UPDATE songs SET chord_sheet_path = ? WHERE id = ?;", -1, &updSong, nullptr) == SQLITE_OK) {
+                sqlite3_bind_text(updSong, 1, primaryPath.c_str(), -1, SQLITE_TRANSIENT);
+                sqlite3_bind_int64(updSong, 2, songId);
+                sqlite3_step(updSong);
+                sqlite3_finalize(updSong);
+            }
+        }
+        executeSimple("COMMIT;");
+    } catch (...) {
+        executeSimple("ROLLBACK;");
+        throw;
     }
 }
 
@@ -1340,7 +1992,7 @@ std::vector<Song> DatabaseService::listSongs() {
 
     std::unordered_map<int64_t, std::pair<size_t, size_t>> arrLocById;
     {
-        const char* arrSql = "SELECT id, song_id, name, tempo, key, time_signature, click_eighths, click_sixteenths, click_eighths_gain, click_sixteenths_gain, audio_anchor_seconds, audio_anchor_bar, click_accent FROM arrangements ORDER BY song_id ASC, order_index ASC, id ASC;";
+        const char* arrSql = "SELECT id, song_id, name, tempo, key, time_signature, click_eighths, click_sixteenths, click_eighths_gain, click_sixteenths_gain, audio_anchor_seconds, audio_anchor_bar, click_accent, chord_flow, click_only FROM arrangements ORDER BY song_id ASC, order_index ASC, id ASC;";
         sqlite3_stmt* aStmt = nullptr;
         if (sqlite3_prepare_v2(db_, arrSql, -1, &aStmt, nullptr) == SQLITE_OK) {
             while (sqlite3_step(aStmt) == SQLITE_ROW) {
@@ -1364,6 +2016,9 @@ std::vector<Song> DatabaseService::listSongs() {
                 arr.audioAnchorSeconds = std::max(0.0, sqlite3_column_double(aStmt, 10));
                 arr.audioAnchorBar = std::max(1, sqlite3_column_int(aStmt, 11));
                 arr.clickAccent = sqlite3_column_int(aStmt, 12) != 0;
+                const unsigned char* cf = sqlite3_column_text(aStmt, 13);
+                arr.chordFlow = cf ? reinterpret_cast<const char*>(cf) : "";
+                arr.clickOnly = sqlite3_column_int(aStmt, 14) != 0;
 
                 auto& song = songs[sIt->second];
                 size_t arrIdx = song.arrangements.size();
@@ -1477,7 +2132,33 @@ std::vector<Song> DatabaseService::listSongs() {
         }
     }
 
+    {
+        const char* csSql = "SELECT id, song_id, name, version, file_path, order_index FROM song_chord_sheets ORDER BY song_id ASC, order_index ASC, id ASC;";
+        sqlite3_stmt* csStmt = nullptr;
+        if (sqlite3_prepare_v2(db_, csSql, -1, &csStmt, nullptr) == SQLITE_OK) {
+            while (sqlite3_step(csStmt) == SQLITE_ROW) {
+                int64_t sid = sqlite3_column_int64(csStmt, 1);
+                auto sIt = songIndexById.find(sid);
+                if (sIt == songIndexById.end()) continue;
+                SongChordSheet cs;
+                cs.id = sqlite3_column_int64(csStmt, 0);
+                const unsigned char* nm = sqlite3_column_text(csStmt, 2);
+                cs.name = nm ? reinterpret_cast<const char*>(nm) : "";
+                const unsigned char* ver = sqlite3_column_text(csStmt, 3);
+                cs.version = ver ? reinterpret_cast<const char*>(ver) : "";
+                const unsigned char* fp = sqlite3_column_text(csStmt, 4);
+                cs.filePath = fp ? reinterpret_cast<const char*>(fp) : "";
+                cs.orderIndex = sqlite3_column_int(csStmt, 5);
+                songs[sIt->second].chordSheets.push_back(std::move(cs));
+            }
+            sqlite3_finalize(csStmt);
+        }
+    }
+
     for (auto& s : songs) {
+        if (!s.chordSheets.empty()) {
+            s.chordSheetPath = s.chordSheets.front().filePath;
+        }
         if (!s.arrangements.empty()) {
             s.tracks = s.arrangements.front().tracks;
             s.sections = s.arrangements.front().sections;
@@ -1533,7 +2214,7 @@ std::optional<Song> DatabaseService::loadSong(int64_t songId) {
     sqlite3_finalize(stmt);
 
     // Fetch arrangements
-    const char* arrSql = "SELECT id, name, tempo, key, time_signature, click_eighths, click_sixteenths, click_eighths_gain, click_sixteenths_gain, audio_anchor_seconds, audio_anchor_bar, click_accent FROM arrangements WHERE song_id = ? ORDER BY order_index ASC, id ASC;";
+    const char* arrSql = "SELECT id, name, tempo, key, time_signature, click_eighths, click_sixteenths, click_eighths_gain, click_sixteenths_gain, audio_anchor_seconds, audio_anchor_bar, click_accent, chord_flow, click_only FROM arrangements WHERE song_id = ? ORDER BY order_index ASC, id ASC;";
     sqlite3_stmt* aStmt = nullptr;
     if (sqlite3_prepare_v2(db_, arrSql, -1, &aStmt, nullptr) == SQLITE_OK) {
         sqlite3_bind_int64(aStmt, 1, songId);
@@ -1554,6 +2235,9 @@ std::optional<Song> DatabaseService::loadSong(int64_t songId) {
             arr.audioAnchorSeconds = std::max(0.0, sqlite3_column_double(aStmt, 9));
             arr.audioAnchorBar = std::max(1, sqlite3_column_int(aStmt, 10));
             arr.clickAccent = sqlite3_column_int(aStmt, 11) != 0;
+            const unsigned char* cf = sqlite3_column_text(aStmt, 12);
+            arr.chordFlow = cf ? reinterpret_cast<const char*>(cf) : "";
+            arr.clickOnly = sqlite3_column_int(aStmt, 13) != 0;
             s.arrangements.push_back(std::move(arr));
         }
         sqlite3_finalize(aStmt);
@@ -1652,6 +2336,31 @@ std::optional<Song> DatabaseService::loadSong(int64_t songId) {
         sqlite3_finalize(tpStmt);
     }
 
+    // Fetch chord sheets
+    {
+        const char* csSql = "SELECT id, name, version, file_path, order_index FROM song_chord_sheets WHERE song_id = ? ORDER BY order_index ASC, id ASC;";
+        sqlite3_stmt* csStmt = nullptr;
+        if (sqlite3_prepare_v2(db_, csSql, -1, &csStmt, nullptr) == SQLITE_OK) {
+            sqlite3_bind_int64(csStmt, 1, songId);
+            while (sqlite3_step(csStmt) == SQLITE_ROW) {
+                SongChordSheet cs;
+                cs.id = sqlite3_column_int64(csStmt, 0);
+                const unsigned char* nm = sqlite3_column_text(csStmt, 1);
+                cs.name = nm ? reinterpret_cast<const char*>(nm) : "";
+                const unsigned char* ver = sqlite3_column_text(csStmt, 2);
+                cs.version = ver ? reinterpret_cast<const char*>(ver) : "";
+                const unsigned char* fp = sqlite3_column_text(csStmt, 3);
+                cs.filePath = fp ? reinterpret_cast<const char*>(fp) : "";
+                cs.orderIndex = sqlite3_column_int(csStmt, 4);
+                s.chordSheets.push_back(std::move(cs));
+            }
+            sqlite3_finalize(csStmt);
+        }
+        if (!s.chordSheets.empty()) {
+            s.chordSheetPath = s.chordSheets.front().filePath;
+        }
+    }
+
     if (!s.arrangements.empty()) {
         s.tracks = s.arrangements.front().tracks;
         s.sections = s.arrangements.front().sections;
@@ -1725,7 +2434,7 @@ Setlist DatabaseService::saveSetlist(Setlist setlist) {
 
         // Insert items
         sqlite3_stmt* itemStmt = nullptr;
-        const char* insertItemSql = "INSERT INTO setlist_items (setlist_id, song_id, order_index, override_tempo, override_key, override_time_signature, arrangement_id, just_click, transition_mode, transition_crossfade_bars, print_columns_override, print_font_size_override, print_capo_override, print_key_override, print_included) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);";
+        const char* insertItemSql = "INSERT INTO setlist_items (setlist_id, song_id, order_index, override_tempo, override_key, override_time_signature, arrangement_id, just_click, transition_mode, transition_crossfade_bars, print_columns_override, print_font_size_override, print_capo_override, print_key_override, print_included, chord_sheet_id, playback_mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);";
         if (sqlite3_prepare_v2(db_, insertItemSql, -1, &itemStmt, nullptr) != SQLITE_OK)
             throw std::runtime_error("Prepare failed for INSERT INTO setlist_items");
 
@@ -1755,7 +2464,8 @@ Setlist DatabaseService::saveSetlist(Setlist setlist) {
             else
                 sqlite3_bind_null(itemStmt, 7);
 
-            sqlite3_bind_int(itemStmt, 8, entry.justClick ? 1 : 0);
+            const PlaybackMode savedMode = entry.getRequestedPlaybackMode();
+            sqlite3_bind_int(itemStmt, 8, savedMode == PlaybackMode::ClickLoop ? 1 : 0);
             sqlite3_bind_int(itemStmt, 9, static_cast<int>(entry.transitionMode));
             sqlite3_bind_int(itemStmt, 10, clampCrossfadeBars(entry.transitionCrossfadeBars));
 
@@ -1781,6 +2491,13 @@ Setlist DatabaseService::saveSetlist(Setlist setlist) {
 
             sqlite3_bind_int(itemStmt, 15, entry.printIncluded ? 1 : 0);
 
+            if (entry.chordSheetId.has_value())
+                sqlite3_bind_int64(itemStmt, 16, *entry.chordSheetId);
+            else
+                sqlite3_bind_null(itemStmt, 16);
+
+            sqlite3_bind_int(itemStmt, 17, static_cast<int>(savedMode));
+
             if (sqlite3_step(itemStmt) == SQLITE_DONE) {
                 entry.id = sqlite3_last_insert_rowid(db_);
                 entry.setlistId = *setlist.id;
@@ -1803,7 +2520,7 @@ std::vector<SetlistEntry> DatabaseService::listSetlistEntries(int64_t setlistId)
     std::vector<SetlistEntry> entries;
     {
         std::lock_guard<std::mutex> lock(dbMutex_);
-        const char* sql = "SELECT id, setlist_id, song_id, order_index, override_tempo, override_key, override_time_signature, arrangement_id, just_click, transition_mode, transition_crossfade_bars, print_columns_override, print_font_size_override, print_capo_override, print_key_override, print_included FROM setlist_items WHERE setlist_id = ? ORDER BY order_index ASC, id ASC;";
+        const char* sql = "SELECT id, setlist_id, song_id, order_index, override_tempo, override_key, override_time_signature, arrangement_id, just_click, transition_mode, transition_crossfade_bars, print_columns_override, print_font_size_override, print_capo_override, print_key_override, print_included, chord_sheet_id, playback_mode FROM setlist_items WHERE setlist_id = ? ORDER BY order_index ASC, id ASC;";
         sqlite3_stmt* stmt = nullptr;
         if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
             sqlite3_bind_int64(stmt, 1, setlistId);
@@ -1850,6 +2567,13 @@ std::vector<SetlistEntry> DatabaseService::listSetlistEntries(int64_t setlistId)
                     if (!pkStr.empty()) e.printKeyOverride = std::move(pkStr);
                 }
                 e.printIncluded = (sqlite3_column_type(stmt, 15) == SQLITE_NULL) || (sqlite3_column_int(stmt, 15) != 0);
+                if (sqlite3_column_type(stmt, 16) != SQLITE_NULL)
+                    e.chordSheetId = sqlite3_column_int64(stmt, 16);
+                if (sqlite3_column_type(stmt, 17) != SQLITE_NULL) {
+                    e.setPlaybackMode(clampPlaybackMode(sqlite3_column_int(stmt, 17)));
+                } else {
+                    e.setPlaybackMode(e.justClick ? PlaybackMode::ClickLoop : PlaybackMode::Tracks);
+                }
                 entries.push_back(e);
             }
             sqlite3_finalize(stmt);

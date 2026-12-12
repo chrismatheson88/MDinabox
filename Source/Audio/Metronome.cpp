@@ -381,7 +381,7 @@ void Metronome::setClickSubdivisions(bool enableEighths, bool enableSixteenths) 
 }
 
 void Metronome::setGuideGain(float gain) {
-    guideGain_ = std::max(0.0f, std::min(4.0f, gain));
+    guideGain_ = std::max(0.0f, std::min(8.0f, gain));
 }
 
 void Metronome::setClickChannel(int channel) {

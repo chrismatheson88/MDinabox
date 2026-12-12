@@ -1,6 +1,6 @@
-# Tracks User Guide
+# MDinabox User Guide
 
-Welcome to **Tracks** — your all-in-one desktop music library, setlist manager, multi-channel backing track player, metronome/guide engine, ChordPro chart viewer, and local Stage Display server.
+Welcome to **MDinabox** — your all-in-one desktop music library, setlist manager, multi-channel backing track player, metronome/guide engine, ChordPro chart viewer, and local Stage Display server.
 
 ---
 
@@ -28,10 +28,10 @@ All changes in **Song Library** auto-save automatically (watch the `"Saving..."`
 
 ### Arrangements (Tracks vs. Trackless)
 A single song can have multiple named arrangements (for example, *Full Band*, *Acoustic*, or *Short Ending*):
-- **Audio Stems**: Select a folder containing WAV, FLAC, MP3, or M4A stems. Files are copied into Tracks' managed storage only when you confirm the arrangement.
+- **Audio Stems**: Select a folder containing WAV, FLAC, MP3, or M4A stems. Files are copied into MDinabox's managed storage (`audio_tracks/`) only when you confirm the arrangement.
 - **AI Stem Separation (YouTube / Local Audio)**: Inside **Add / Edit Arrangement**, paste a YouTube URL or pick a local audio file to automatically split it into **4 stems** (Drums, Bass, Other, Vocals) or **6 stems** (Drums, Bass, Guitar, Piano, Other, Vocals) in lossless FLAC format.
 - **Trackless (Click/Guide-Only) Arrangements**: Leave the audio folder empty to build an arrangement with just click, spoken section cues, and tempo automation.
-- **Duration Warnings**: If stem files in a folder have mismatched lengths, Tracks lists every mismatch so you can verify before saving.
+- **Duration Warnings**: If stem files in a folder have mismatched lengths, MDinabox lists every mismatch so you can verify before saving.
 
 ### Track Sections & Pre Song
 In the **Track Sections** tab of the Arrangement editor, define your song's structure (e.g. `Intro`, `Verse 1`, `Chorus 1`, `Bridge`, `Ending`) and bar lengths:
@@ -99,7 +99,7 @@ Broadcast live lyrics, transposed chords, NOW/NEXT cues, beat pulse, waveform, a
 
 ## 5. ChordPro Quick Reference
 
-Tracks supports standard ChordPro syntax as well as simple plain-text headers:
+MDinabox supports standard ChordPro syntax as well as simple plain-text headers:
 
 ```text
 {title: Amazing Grace}
@@ -130,7 +130,7 @@ Chorus:
 
 ## 6. Settings, Shortcuts & Backups
 
-- **Audio Device & Sample-Rate Sync**: Tracks automatically resamples 44.1 kHz stems on 48 kHz devices (like AirPods, MacBook speakers, or 48 kHz interfaces) so tracks stay locked to the click.
+- **Audio Device & Sample-Rate Sync**: MDinabox automatically resamples 44.1 kHz stems on 48 kHz devices (like AirPods, MacBook speakers, or 48 kHz interfaces) so tracks stay locked to the click.
 - **Song Announcements (Offline Neural TTS)**: Enable **Announce song names on Guide** to hear the next song's title spoken in your in-ears before you press Play. Choose from 8 offline neural voices or the macOS system voice.
 - **External Audio Storage & FLAC Compression**: Store stems in a custom folder or external drive, and convert WAV stems to lossless FLAC to save ~40–60% disk space with zero quality loss.
 - **Keyboard Shortcuts & MIDI Learn**: Click any action box in **Settings** to assign a custom keyboard shortcut or press a button/pad/pedal on a MIDI controller (Note On, CC, or Program Change).
@@ -151,5 +151,5 @@ Chorus:
 
 - **No sound on click or tracks?** Check **Audio Device** in Settings and verify the channel numbers below each fader on the **Live** screen match your interface outputs.
 - **Backing track out of sync with the click?** Open the arrangement's **Beat Grid** tab, place the anchor cleanly on Beat 1 of a musical bar (after any count-in), and press **Preview** to confirm alignment.
-- **Stage Display won't load on a tablet?** Confirm both devices are on the same Wi-Fi network, Stage Display is enabled in Settings, and macOS Firewall allows incoming connections for Tracks.
+- **Stage Display won't load on a tablet?** Confirm both devices are on the same Wi-Fi network, Stage Display is enabled in Settings, and macOS Firewall allows incoming connections for MDinabox.
 - **Need a refresher during rehearsal?** Click the **`?`** button in the top-right header anytime to search this guide, check your active MIDI/keyboard bindings, or replay the **Guided Tour**.

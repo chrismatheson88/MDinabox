@@ -162,6 +162,7 @@ std::vector<StageViewPreset> StageDisplayServer::parsePresetsFromJson(const std:
         p.showBeatPulse = obj->hasProperty("showBeatPulse") ? static_cast<bool>(obj->getProperty("showBeatPulse")) : true;
         p.showWaveformTimeline = obj->hasProperty("showWaveformTimeline") ? static_cast<bool>(obj->getProperty("showWaveformTimeline")) : false;
         p.showLyricsChords = obj->hasProperty("showLyricsChords") ? static_cast<bool>(obj->getProperty("showLyricsChords")) : true;
+        p.sheetMode = obj->hasProperty("sheetMode") ? static_cast<bool>(obj->getProperty("sheetMode")) : false;
         std::string cm = obj->getProperty("chordMode").toString().toStdString();
         p.chordMode = (cm == "lyrics" || cm == "chords" || cm == "both") ? cm : "both";
         p.showSetlistSidebar = obj->hasProperty("showSetlistSidebar") ? static_cast<bool>(obj->getProperty("showSetlistSidebar")) : false;
@@ -313,64 +314,13 @@ std::string StageDisplayServer::buildSongJsonLocked() const {
         << "\"setlistName\":\"" << StageViewPreset::jsonEscape(currentSong_.setlistName) << "\","
         << "\"activeSetlistIndex\":" << currentSong_.activeSetlistIndex << ","
         << "\"hasStructuredTimeline\":" << (currentSong_.hasStructuredTimeline ? "true" : "false") << ","
+        << "\"clickLoopMode\":" << (currentSong_.clickLoopMode ? "true" : "false") << ","
         << "\"totalTimelineBars\":" << currentSong_.totalTimelineBars << ","
         << "\"waveformStartFraction\":" << currentSong_.waveformStartFraction << ","
         << "\"waveformDurationFraction\":" << currentSong_.waveformDurationFraction << ",";
 
     // Presets
     oss << "\"presets\":" << serializeStageViewPresetsToJson(presets_) << ",";
-
-    // Setlist entries
-    oss << "\"setlist\":[";
-    for (size_t i = 0; i < currentSong_.setlist.size(); ++i) {
-        if (i > 0) oss << ",";
-        const auto& it = currentSong_.setlist[i];
-        oss << "{\"title\":\"" << StageViewPreset::jsonEscape(it.title) << "\","
-            << "\"artist\":\"" << StageViewPreset::jsonEscape(it.artist) << "\","
-            << "\"tempo\":" << it.tempo << ","
-            << "\"key\":\"" << StageViewPreset::jsonEscape(it.key) << "\","
-            << "\"timeSignature\":\"" << StageViewPreset::jsonEscape(it.timeSignature) << "\"}";
-    }
-    oss << "],";
-
-    // Section spans
-    oss << "\"sectionSpans\":[";
-    for (size_t i = 0; i < currentSong_.sectionSpans.size(); ++i) {
-        if (i > 0) oss << ",";
-        const auto& sp = currentSong_.sectionSpans[i];
-        oss << "{\"name\":\"" << StageViewPreset::jsonEscape(sp.name) << "\","
-            << "\"isCount\":" << (sp.isCount ? "true" : "false") << ","
-            << "\"isPreSong\":" << (sp.isPreSong ? "true" : "false") << ","
-            << "\"startBar\":" << sp.startBar << ","
-            << "\"endBar\":" << sp.endBar << "}";
-    }
-    oss << "],";
-
-    // Downsampled waveform peaks (<= 300 points so payload stays tiny)
-    oss << "\"waveformPeaks\":[";
-    const size_t peakCount = currentSong_.waveformPeaks.size();
-    const size_t maxOutPeaks = 300;
-    if (peakCount > 0) {
-        const size_t outN = std::min(peakCount, maxOutPeaks);
-        for (size_t i = 0; i < outN; ++i) {
-            if (i > 0) oss << ",";
-            const size_t idx0 = (i * peakCount) / outN;
-            const size_t idx1 = std::max(idx0 + 1, ((i + 1) * peakCount) / outN);
-            float peak = 0.0f;
-            for (size_t j = idx0; j < idx1 && j < peakCount; ++j) {
-                peak = std::max(peak, currentSong_.waveformPeaks[j]);
-            }
-            oss << std::setprecision(3) << std::clamp(peak, 0.0f, 1.0f);
-        }
-    }
-    oss << std::setprecision(4) << "],";
-
-    // Pre-parsed & timeline-matched ChordPro blocks for the teleprompter
-    const ChordProDocument doc = ChordProParser::parse(currentSong_.rawChordProText);
-    const auto sections = ChordProParser::extractSections(doc);
-    const std::string chordBaseKey = !doc.key.empty() ? doc.key : currentSong_.key;
-    oss << "\"chordBaseKey\":\"" << StageViewPreset::jsonEscape(chordBaseKey) << "\","
-        << "\"clickScrollSeconds\":" << std::clamp(currentSong_.clickScrollSeconds, 15, 1800) << ",";
 
     auto writeSectionLines = [&](const ChordProSection& sec) {
         oss << "[";
@@ -436,6 +386,101 @@ std::string StageDisplayServer::buildSongJsonLocked() const {
         oss << "]";
     };
 
+    auto writePrintableSheetFields = [&](const std::string& rawText,
+                                         const std::string& fallbackKey,
+                                         const std::string& flowStr) {
+        const ChordProDocument rawDoc = ChordProParser::parse(rawText);
+        const std::string baseKey = !rawDoc.key.empty() ? rawDoc.key : fallbackKey;
+        const ChordProDocument sheetDoc = flowStr.empty()
+            ? rawDoc
+            : ChordProParser::applyFlow(rawDoc, flowStr, false);
+        const auto sheetSecs = ChordProParser::extractSections(sheetDoc);
+        const auto flowSteps = flowStr.empty()
+            ? std::vector<std::string>{}
+            : ChordProParser::parseFlowTokens(sheetDoc.flow.empty() ? flowStr : sheetDoc.flow);
+
+        oss << "\"chordBaseKey\":\"" << StageViewPreset::jsonEscape(baseKey) << "\","
+            << "\"flowSteps\":[";
+        for (size_t fi = 0; fi < flowSteps.size(); ++fi) {
+            if (fi > 0) oss << ",";
+            oss << "\"" << StageViewPreset::jsonEscape(flowSteps[fi]) << "\"";
+        }
+        oss << "],\"sheetSections\":[";
+        for (size_t si = 0; si < sheetSecs.size(); ++si) {
+            if (si > 0) oss << ",";
+            const auto& sec = sheetSecs[si];
+            oss << "{\"header\":\"" << StageViewPreset::jsonEscape(sec.header) << "\","
+                << "\"blockType\":\"" << blockTypeToString(sec.blockType) << "\","
+                << "\"lines\":";
+            writeSectionLines(sec);
+            oss << "}";
+        }
+        oss << "]";
+    };
+
+    // Setlist entries (including unique-section chord sheets for one-screen Chord Sheets view)
+    oss << "\"setlist\":[";
+    for (size_t i = 0; i < currentSong_.setlist.size(); ++i) {
+        if (i > 0) oss << ",";
+        const auto& it = currentSong_.setlist[i];
+        oss << "{\"title\":\"" << StageViewPreset::jsonEscape(it.title) << "\","
+            << "\"artist\":\"" << StageViewPreset::jsonEscape(it.artist) << "\","
+            << "\"tempo\":" << it.tempo << ","
+            << "\"key\":\"" << StageViewPreset::jsonEscape(it.key) << "\","
+            << "\"timeSignature\":\"" << StageViewPreset::jsonEscape(it.timeSignature) << "\","
+            << "\"printColumns\":" << it.printColumns << ","
+            << "\"printCapoFret\":" << it.printCapoFret << ",";
+        writePrintableSheetFields(it.rawChordProText, it.key, it.chordFlow);
+        oss << "}";
+    }
+    oss << "],";
+
+    // Section spans
+    oss << "\"sectionSpans\":[";
+    for (size_t i = 0; i < currentSong_.sectionSpans.size(); ++i) {
+        if (i > 0) oss << ",";
+        const auto& sp = currentSong_.sectionSpans[i];
+        oss << "{\"name\":\"" << StageViewPreset::jsonEscape(sp.name) << "\","
+            << "\"isCount\":" << (sp.isCount ? "true" : "false") << ","
+            << "\"isPreSong\":" << (sp.isPreSong ? "true" : "false") << ","
+            << "\"startBar\":" << sp.startBar << ","
+            << "\"endBar\":" << sp.endBar << "}";
+    }
+    oss << "],";
+
+    // Downsampled waveform peaks (<= 300 points so payload stays tiny)
+    oss << "\"waveformPeaks\":[";
+    const size_t peakCount = currentSong_.waveformPeaks.size();
+    const size_t maxOutPeaks = 300;
+    if (peakCount > 0) {
+        const size_t outN = std::min(peakCount, maxOutPeaks);
+        for (size_t i = 0; i < outN; ++i) {
+            if (i > 0) oss << ",";
+            const size_t idx0 = (i * peakCount) / outN;
+            const size_t idx1 = std::max(idx0 + 1, ((i + 1) * peakCount) / outN);
+            float peak = 0.0f;
+            for (size_t j = idx0; j < idx1 && j < peakCount; ++j) {
+                peak = std::max(peak, currentSong_.waveformPeaks[j]);
+            }
+            oss << std::setprecision(3) << std::clamp(peak, 0.0f, 1.0f);
+        }
+    }
+    oss << std::setprecision(4) << "],";
+
+    // Pre-parsed & timeline-matched ChordPro blocks for the teleprompter + standalone sheet fallback
+    const ChordProDocument doc = ChordProParser::parse(currentSong_.rawChordProText);
+    const auto sections = ChordProParser::extractSections(doc);
+    std::string effectiveSheetFlow = currentSong_.chordFlow;
+    if (effectiveSheetFlow.empty() && currentSong_.hasStructuredTimeline && !currentSong_.sectionSpans.empty()) {
+        for (const auto& sp : currentSong_.sectionSpans) {
+            if (sp.isPreSong || sp.isCount || sp.name.empty()) continue;
+            if (!effectiveSheetFlow.empty()) effectiveSheetFlow += ", ";
+            effectiveSheetFlow += sp.name;
+        }
+    }
+    writePrintableSheetFields(currentSong_.rawChordProText, currentSong_.key, effectiveSheetFlow);
+    oss << ",\"clickScrollSeconds\":" << std::clamp(currentSong_.clickScrollSeconds, 15, 1800) << ",";
+
     oss << "\"chordBlocks\":[";
     if (!sections.empty()) {
         if (currentSong_.hasStructuredTimeline && !currentSong_.sectionSpans.empty()) {
@@ -460,9 +505,27 @@ std::string StageDisplayServer::buildSongJsonLocked() const {
                 oss << "}";
             }
         } else {
-            for (size_t i = 0; i < sections.size(); ++i) {
+            // Click-loop / unsectioned mode: if arrangement defines a Chord Flow, expand EVERY repeat in full!
+            std::vector<int> expandedIndices;
+            const auto flowTokens = ChordProParser::parseFlowTokens(currentSong_.chordFlow);
+            if (!flowTokens.empty()) {
+                expandedIndices.reserve(flowTokens.size());
+                for (const auto& tok : flowTokens) {
+                    const int matchIdx = ChordProParser::matchSectionIndex(sections, tok);
+                    if (matchIdx >= 0 && matchIdx < static_cast<int>(sections.size())) {
+                        expandedIndices.push_back(matchIdx);
+                    }
+                }
+            }
+            if (expandedIndices.empty()) {
+                expandedIndices.reserve(sections.size());
+                for (size_t i = 0; i < sections.size(); ++i) {
+                    expandedIndices.push_back(static_cast<int>(i));
+                }
+            }
+            for (size_t i = 0; i < expandedIndices.size(); ++i) {
                 if (i > 0) oss << ",";
-                const auto& sec = sections[i];
+                const auto& sec = sections[static_cast<size_t>(expandedIndices[i])];
                 oss << "{\"header\":\"" << StageViewPreset::jsonEscape(sec.header) << "\","
                     << "\"startBar\":" << i << ","
                     << "\"endBar\":" << (i + 1) << ","
@@ -621,7 +684,7 @@ void StageDisplayServer::handleConnection(std::unique_ptr<juce::StreamingSocket>
         {
             std::lock_guard<std::mutex> lock(stateMutex_);
             body = helpHtmlDocument_.empty()
-                ? std::string("<!doctype html><html><body><h1>Tracks User Guide</h1></body></html>")
+                ? std::string("<!doctype html><html><body><h1>MDinabox User Guide</h1></body></html>")
                 : helpHtmlDocument_;
         }
         std::ostringstream resp;
@@ -639,6 +702,7 @@ void StageDisplayServer::handleConnection(std::unique_ptr<juce::StreamingSocket>
     const bool isViewRoute = (path == "/" || path == "/index.html" ||
                               path == "/views" || path == "/views/" ||
                               path == "/lyrics" || path == "/chords" ||
+                              path == "/sheets" ||
                               path == "/cues" || path == "/live" ||
                               path.rfind("/view/", 0) == 0);
     if (isViewRoute) {
@@ -646,7 +710,7 @@ void StageDisplayServer::handleConnection(std::unique_ptr<juce::StreamingSocket>
         {
             std::lock_guard<std::mutex> lock(stateMutex_);
             body = htmlDocument_.empty()
-                ? std::string("<!doctype html><html><body><h1>Tracks Stage Display</h1></body></html>")
+                ? std::string("<!doctype html><html><body><h1>MDinabox Stage Display</h1></body></html>")
                 : htmlDocument_;
         }
         std::ostringstream resp;

@@ -1,10 +1,10 @@
-# Tracks App Agent Guide
+# MDinabox App Agent Guide
 
 ## Project Overview
 
-Tracks is a high-performance, real-time desktop music library, set list manager, multi-channel backing track player, metronome/guide engine, ChordPro chart viewer, and LAN stage display server with chunked disk streaming, automatic sample-rate resampling, lossless FLAC stem storage, YouTube/local AI stem separation, multi-output routing, live key/tempo shifting, Beat Grid alignment, tempo automation, section cues (including looping `Pre Song`), MIDI/keyboard control surface support, offline neural TTS song announcements, and seamless song-to-song transitions.
+MDinabox is a high-performance, real-time desktop music library, set list manager, multi-channel backing track player, metronome/guide engine, ChordPro chart viewer, and LAN stage display server with chunked disk streaming, automatic sample-rate resampling, lossless FLAC stem storage, YouTube/local AI stem separation, multi-output routing, live key/tempo shifting, Beat Grid alignment, tempo automation, section cues (including looping `Pre Song`), MIDI/keyboard control surface support, offline neural TTS song announcements, and seamless song-to-song transitions.
 
-It is implemented as a native C++17 desktop application (`Tracks.app`) built with CMake, JUCE 8, SQLite3 (WAL mode), and Signalsmith Stretch.
+It is implemented as a native C++17 desktop application (`MDinabox.app`) built with CMake, JUCE 8, SQLite3 (WAL mode), and Signalsmith Stretch.
 
 Primary entry points:
 
@@ -105,11 +105,11 @@ Tracks/
 │   └── signalsmith-stretch/           # Header-only polyphonic pitch/time-stretch library
 │
 ├── build/                             # CMake build directory (ignored by git)
-├── uploaded_tracks/                   # Attached user stems (ignored by git; configurable external path in Settings)
+├── audio_tracks/                      # Attached user stems (ignored by git; configurable external path in Settings)
 ├── chord_sheets/                      # Managed ChordPro charts per song (ignored by git)
 ├── tts_cache/                         # Cached synthesized TTS WAV files (ignored by git)
 ├── Backup/                            # Local backup archives (ignored by git)
-└── tracks_library.sqlite3             # Local SQLite database + -wal/-shm sidecars (ignored by git)
+└── song_library.sqlite3               # Local SQLite database + -wal/-shm sidecars (ignored by git)
 ```
 
 ## Building and Testing
@@ -126,8 +126,8 @@ Tracks/
 # Configure with CMake (defaults to Release; AudioEngine/Metronome compile with -O3)
 .venv/bin/cmake -B build -S .
 
-# Build Tracks application and all automated test suites
-make -C build Tracks DatabaseTests AudioEngineTests AppIntegrationTests -j 8
+# Build MDinabox application and all automated test suites
+make -C build MDinabox DatabaseTests AudioEngineTests AppIntegrationTests -j 8
 
 # Run all C++ unit & integration tests
 ./build/DatabaseTests
@@ -135,16 +135,16 @@ make -C build Tracks DatabaseTests AudioEngineTests AppIntegrationTests -j 8
 ./build/AppIntegrationTests
 
 # Sync Release bundle to the canonical launch/relaunch path
-rm -rf build/Tracks_artefacts/Tracks.app && cp -R build/Tracks_artefacts/Release/Tracks.app build/Tracks_artefacts/Tracks.app && touch build/Tracks_artefacts/Tracks.app
+rm -rf build/MDinabox_artefacts/MDinabox.app && cp -R build/MDinabox_artefacts/Release/MDinabox.app build/MDinabox_artefacts/MDinabox.app && touch build/MDinabox_artefacts/MDinabox.app
 
 # Launch the compiled macOS app
-open build/Tracks_artefacts/Tracks.app
+open build/MDinabox_artefacts/MDinabox.app
 ```
 
 > **Notes:**
-> - Because CMake defaults to `CMAKE_BUILD_TYPE=Release`, `Tracks.app` is built at `build/Tracks_artefacts/Release/Tracks.app`. Always copy it to `build/Tracks_artefacts/Tracks.app` after rebuilding so both `open build/Tracks_artefacts/Tracks.app` and the in-app **Relaunch** button pick up the new binary.
+> - Because CMake defaults to `CMAKE_BUILD_TYPE=Release`, `MDinabox.app` is built at `build/MDinabox_artefacts/Release/MDinabox.app`. Always copy it to `build/MDinabox_artefacts/MDinabox.app` after rebuilding so both `open build/MDinabox_artefacts/MDinabox.app` and the in-app **Relaunch** button pick up the new binary.
 > - Release builds define `-DNDEBUG`, which strips `assert(...)` macros. Never place side-effecting code inside `assert()`, and prefer explicit runtime checks (e.g., `require(cond, msg)` throwing `std::runtime_error`) in tests.
-> - Modifying `assets/stage_display/stage.html` triggers `AudioBinaryData` regeneration automatically on the next `make -C build Tracks ...`.
+> - Modifying `assets/stage_display/stage.html` triggers `AudioBinaryData` regeneration automatically on the next `make -C build MDinabox ...`.
 
 ## Audio Assets
 
@@ -166,7 +166,7 @@ Each song can have zero, one, or multiple **Arrangements** (`SongArrangement`), 
 - **"Just click" mode** is selectable per song on the **Live** screen (and persisted on `setlist_items.just_click`), ignoring arrangement audio/sections to run pure click-only loop mode with the song's base tempo/key/time signature.
 - **Supported stem formats:** WAV, FLAC, MP3, and M4A.
 - **AI Stem Separation (`YouTubeStemService`):** Extracts 4-stem or 6-stem lossless FLAC tracks from YouTube URLs or local audio files into a staging directory, then attaches them upon arrangement confirmation.
-- **Storage layout:** Attached audio files are stored relative to the configured storage root (default `uploaded_tracks/`, customizable in Settings) under:
+- **Storage layout:** Attached audio files are stored relative to the configured storage root (default `audio_tracks/`, customizable in Settings) under:
   - `<storage-root>/<song-id>_<sanitized-title>/<arrangement-id>_<sanitized-name>/tracks/`
 - **Important rules:**
   - Copy/compress files only when an arrangement is confirmed/saved; browsing a folder must not copy or modify files.
@@ -180,14 +180,14 @@ Each song can have zero, one, or multiple **Arrangements** (`SongArrangement`), 
 
 SQLite database:
 
-- Default library database: `tracks_library.sqlite3` in the project root (local state, untracked).
+- Default library database: `song_library.sqlite3` in the project root (local state, untracked; automatically migrated from legacy `tracks_library.sqlite3` on startup).
 - SQLite connections enable `PRAGMA foreign_keys = ON;`, `PRAGMA journal_mode = WAL;`, and `PRAGMA synchronous = NORMAL;` with indexes on child foreign keys and bulk-load queries for fast startup/refresh.
 - Database access is centralized in `Source/Database/DatabaseService.h/.cpp`.
 - Core tables: `songs`, `arrangements`, `tracks`, `song_sections`, `arrangement_tempo_points`, `setlists`, `setlist_items`, `app_settings`.
 - Save methods (`saveSong`, `saveSetlist`) execute inside atomic SQLite transactions (`BEGIN TRANSACTION; ... COMMIT;`).
 - `saveSong` upserts arrangements in place (preserving existing `arrangements.id` so `setlist_items.arrangement_id` stays intact) and recreates child `tracks`, `song_sections`, and `arrangement_tempo_points`.
 - Targeted in-place updates (`updateSongBaseParams`, `updateArrangementBaseParams`, `updateSongClickSubdivisions`, `updateArrangementClickSubdivisions`, `updateSongChordSheetPath`, `updateTrackMix`) update columns directly without regenerating child rows or changing `tracks.id`.
-- `LibraryBackupService` exports/imports full `.zip` snapshots containing `tracks_library.sqlite3`, `uploaded_tracks/`, and `chord_sheets/` (`exportSnapshotToFile()` switches the snapshot to `PRAGMA journal_mode = DELETE;` so backups are self-contained and open cleanly with `SQLITE_OPEN_READONLY`).
+- `LibraryBackupService` exports/imports full `.zip` snapshots containing `song_library.sqlite3`, `audio_tracks/`, and `chord_sheets/` (and remains backward-compatible when importing legacy `tracks_library.sqlite3` / `uploaded_tracks/` backups; `exportSnapshotToFile()` switches the snapshot to `PRAGMA journal_mode = DELETE;` so backups are self-contained and open cleanly with `SQLITE_OPEN_READONLY`).
 
 ## Audio Engine, Streaming, Routing & Pre Song
 
@@ -266,7 +266,7 @@ SQLite database:
 
 ## Git Workflow
 
-- Keep ignored: `build/`, `ThirdParty/JUCE/`, `*.sqlite3`, `*.sqlite3-wal`, `*.sqlite3-shm`, `*.sqlite3-journal`, `uploaded_tracks/`, `chord_sheets/`, `assets/tts/`, `tts_cache/`, `Backup/`, `Tracks_Backup_*.zip`, `.DS_Store`.
+- Keep ignored: `build/`, `ThirdParty/JUCE/`, `*.sqlite3`, `*.sqlite3-wal`, `*.sqlite3-shm`, `*.sqlite3-journal`, `audio_tracks/`, `uploaded_tracks/`, `chord_sheets/`, `assets/tts/`, `tts_cache/`, `Backup/`, `MDinabox_Backup_*.zip`, `Tracks_Backup_*.zip`, `.DS_Store`.
 - Before committing:
   ```bash
   git status

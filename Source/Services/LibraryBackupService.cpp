@@ -74,7 +74,7 @@ void moveOrCopyDirectory(const fs::path& src, const fs::path& dst) {
 
 BackupResult LibraryBackupService::exportBackup(DatabaseService& db,
                                                 const std::string& outputZipPath,
-                                                const fs::path& uploadedTracksRoot,
+                                                const fs::path& audioTracksRoot,
                                                 ProgressCallback onProgress) {
     BackupResult result;
     if (outputZipPath.empty()) {
@@ -82,7 +82,7 @@ BackupResult LibraryBackupService::exportBackup(DatabaseService& db,
         return result;
     }
 
-    fs::path stagingDir = createUniqueTempDir("tracks_backup_export");
+    fs::path stagingDir = createUniqueTempDir("mdinabox_backup_export");
     auto cleanupStaging = [&]() {
         std::error_code ec;
         fs::remove_all(stagingDir, ec);
@@ -91,7 +91,7 @@ BackupResult LibraryBackupService::exportBackup(DatabaseService& db,
     try {
         if (onProgress) onProgress("Creating consistent database snapshot...");
 
-        const fs::path snapshotDbPath = stagingDir / "tracks_library.sqlite3";
+        const fs::path snapshotDbPath = stagingDir / "song_library.sqlite3";
         db.exportSnapshotToFile(snapshotDbPath.string());
 
         const auto songs = db.listSongs();
@@ -99,7 +99,7 @@ BackupResult LibraryBackupService::exportBackup(DatabaseService& db,
         result.songCount = static_cast<int>(songs.size());
         result.setlistCount = static_cast<int>(setlists.size());
 
-        // Gather all files under uploaded_tracks/
+        // Gather all files under audio_tracks/
         if (onProgress) onProgress("Scanning attached audio tracks...");
         struct TrackZipItem {
             fs::path absPath;
@@ -108,16 +108,16 @@ BackupResult LibraryBackupService::exportBackup(DatabaseService& db,
         };
         std::vector<TrackZipItem> trackItems;
         std::error_code ec;
-        if (fs::exists(uploadedTracksRoot, ec) && fs::is_directory(uploadedTracksRoot, ec)) {
-            for (const auto& entry : fs::recursive_directory_iterator(uploadedTracksRoot, ec)) {
+        if (fs::exists(audioTracksRoot, ec) && fs::is_directory(audioTracksRoot, ec)) {
+            for (const auto& entry : fs::recursive_directory_iterator(audioTracksRoot, ec)) {
                 if (!entry.is_regular_file()) continue;
                 std::string fname = entry.path().filename().string();
                 if (fname.empty() || fname[0] == '.') continue; // Skip .DS_Store and hidden files
 
-                fs::path rel = fs::relative(entry.path(), uploadedTracksRoot, ec);
+                fs::path rel = fs::relative(entry.path(), audioTracksRoot, ec);
                 if (ec || rel.empty()) continue;
 
-                std::string zipName = "uploaded_tracks/" + rel.generic_string();
+                std::string zipName = "audio_tracks/" + rel.generic_string();
                 trackItems.push_back({ entry.path(), std::move(zipName), compressionLevelForFile(entry.path()) });
             }
         }
@@ -152,7 +152,7 @@ BackupResult LibraryBackupService::exportBackup(DatabaseService& db,
             std::ofstream mf(manifestPath);
             juce::Time now = juce::Time::getCurrentTime();
             mf << "{\n"
-               << "  \"format\": \"tracks-library-backup\",\n"
+               << "  \"format\": \"mdinabox-library-backup\",\n"
                << "  \"version\": 1,\n"
                << "  \"createdAt\": \"" << now.toISO8601(true).toStdString() << "\",\n"
                << "  \"songCount\": " << result.songCount << ",\n"
@@ -168,7 +168,7 @@ BackupResult LibraryBackupService::exportBackup(DatabaseService& db,
 
         juce::ZipFile::Builder builder;
         builder.addFile(juce::File(manifestPath.string()), 6, "manifest.json");
-        builder.addFile(juce::File(snapshotDbPath.string()), 6, "tracks_library.sqlite3");
+        builder.addFile(juce::File(snapshotDbPath.string()), 6, "song_library.sqlite3");
         for (const auto& item : trackItems) {
             builder.addFile(juce::File(item.absPath.string()), item.compressionLevel, item.zipEntryName);
         }
@@ -232,7 +232,7 @@ BackupResult LibraryBackupService::exportBackup(DatabaseService& db,
 
 BackupResult LibraryBackupService::importBackup(DatabaseService& db,
                                                 const std::string& inputZipPath,
-                                                const fs::path& uploadedTracksRoot,
+                                                const fs::path& audioTracksRoot,
                                                 std::function<void()> onBeforeReplace,
                                                 ProgressCallback onProgress) {
     BackupResult result;
@@ -241,7 +241,7 @@ BackupResult LibraryBackupService::importBackup(DatabaseService& db,
         return result;
     }
 
-    fs::path stagingDir = createUniqueTempDir("tracks_backup_import");
+    fs::path stagingDir = createUniqueTempDir("mdinabox_backup_import");
     auto cleanupStaging = [&]() {
         std::error_code ec;
         fs::remove_all(stagingDir, ec);
@@ -276,9 +276,9 @@ BackupResult LibraryBackupService::importBackup(DatabaseService& db,
             }
             if (!name.empty() && name.back() == '/') continue; // directory entry
 
-            if (name == "tracks_library.sqlite3") {
+            if (name == "song_library.sqlite3" || name == "tracks_library.sqlite3") {
                 dbEntryIdx = i;
-            } else if (name.rfind("uploaded_tracks/", 0) == 0) {
+            } else if (name.rfind("audio_tracks/", 0) == 0 || name.rfind("uploaded_tracks/", 0) == 0) {
                 trackEntryIndices.push_back(i);
             } else if (name.rfind("chord_sheets/", 0) == 0) {
                 chordSheetEntryIndices.push_back(i);
@@ -287,7 +287,7 @@ BackupResult LibraryBackupService::importBackup(DatabaseService& db,
 
         if (dbEntryIdx < 0) {
             cleanupStaging();
-            result.message = "Selected archive is not a Tracks backup (missing tracks_library.sqlite3).";
+            result.message = "Selected archive is not a valid MDinabox backup (missing song_library.sqlite3).";
             return result;
         }
 
@@ -307,15 +307,15 @@ BackupResult LibraryBackupService::importBackup(DatabaseService& db,
             return true;
         };
 
-        const fs::path stagedDbPath = stagingDir / "tracks_library.sqlite3";
+        const fs::path stagedDbPath = stagingDir / "song_library.sqlite3";
         if (!extractSingleEntry(dbEntryIdx, stagedDbPath)) {
             cleanupStaging();
             result.message = "Failed to extract library database from backup.";
             return result;
         }
 
-        // Extract all audio track files to staging/uploaded_tracks/...
-        const fs::path stagedTracksRoot = stagingDir / "uploaded_tracks";
+        // Extract all audio track files to staging/audio_tracks/...
+        const fs::path stagedTracksRoot = stagingDir / "audio_tracks";
         std::error_code ec;
         fs::create_directories(stagedTracksRoot, ec);
 
@@ -327,7 +327,12 @@ BackupResult LibraryBackupService::importBackup(DatabaseService& db,
             for (char& ch : name) {
                 if (ch == '\\') ch = '/';
             }
-            std::string rel = name.substr(std::string("uploaded_tracks/").size());
+            std::string rel;
+            if (name.rfind("audio_tracks/", 0) == 0) {
+                rel = name.substr(std::string("audio_tracks/").size());
+            } else if (name.rfind("uploaded_tracks/", 0) == 0) {
+                rel = name.substr(std::string("uploaded_tracks/").size());
+            }
             if (rel.empty()) continue;
 
             if (onProgress && (extractedCount % 5 == 0 || extractedCount + 1 == totalTracks)) {
@@ -363,24 +368,24 @@ BackupResult LibraryBackupService::importBackup(DatabaseService& db,
             }
         }
 
-        if (onProgress) onProgress("Loading imported library into Tracks...");
+        if (onProgress) onProgress("Loading imported library into MDinabox...");
 
-        // Stop playback and flush audio cache so no files inside uploaded_tracks/ are in use
+        // Stop playback and flush audio cache so no files inside audio_tracks/ are in use
         if (onBeforeReplace) {
             onBeforeReplace();
         }
 
-        // Swap uploaded_tracks directory safely with rollback protection
-        fs::path rollbackTracksDir = uploadedTracksRoot;
+        // Swap audio_tracks directory safely with rollback protection
+        fs::path rollbackTracksDir = audioTracksRoot;
         rollbackTracksDir += ".pre_import_bak";
         fs::remove_all(rollbackTracksDir, ec);
 
-        bool hadOldTracksDir = fs::exists(uploadedTracksRoot, ec);
+        bool hadOldTracksDir = fs::exists(audioTracksRoot, ec);
         if (hadOldTracksDir) {
-            fs::rename(uploadedTracksRoot, rollbackTracksDir, ec);
+            fs::rename(audioTracksRoot, rollbackTracksDir, ec);
             if (ec) {
                 cleanupStaging();
-                result.message = "Could not move existing uploaded_tracks folder aside: " + ec.message();
+                result.message = "Could not move existing audio_tracks folder aside: " + ec.message();
                 return result;
             }
         }
@@ -404,10 +409,10 @@ BackupResult LibraryBackupService::importBackup(DatabaseService& db,
         }
 
         try {
-            if (uploadedTracksRoot.has_parent_path()) {
-                fs::create_directories(uploadedTracksRoot.parent_path(), ec);
+            if (audioTracksRoot.has_parent_path()) {
+                fs::create_directories(audioTracksRoot.parent_path(), ec);
             }
-            moveOrCopyDirectory(stagedTracksRoot, uploadedTracksRoot);
+            moveOrCopyDirectory(stagedTracksRoot, audioTracksRoot);
 
             if (swappedChordSheets) {
                 if (chordSheetsRoot.has_parent_path()) {
@@ -427,7 +432,7 @@ BackupResult LibraryBackupService::importBackup(DatabaseService& db,
 
             // Normalize restored managed track paths to portable relative paths
             db.normalizeTrackPathsToRelative({
-                uploadedTracksRoot.string(),
+                audioTracksRoot.string(),
                 AudioAttachmentService::getAudioStorageRoot().string(),
                 AudioAttachmentService::getDefaultAudioStorageRoot().string()
             });
@@ -440,10 +445,10 @@ BackupResult LibraryBackupService::importBackup(DatabaseService& db,
                 fs::remove_all(rollbackChordSheetsDir, ec);
             }
         } catch (...) {
-            // Roll back uploaded_tracks and chord_sheets folders if database restore failed
-            fs::remove_all(uploadedTracksRoot, ec);
+            // Roll back audio_tracks and chord_sheets folders if database restore failed
+            fs::remove_all(audioTracksRoot, ec);
             if (hadOldTracksDir && fs::exists(rollbackTracksDir, ec)) {
-                fs::rename(rollbackTracksDir, uploadedTracksRoot, ec);
+                fs::rename(rollbackTracksDir, audioTracksRoot, ec);
             }
             if (swappedChordSheets) {
                 fs::remove_all(chordSheetsRoot, ec);

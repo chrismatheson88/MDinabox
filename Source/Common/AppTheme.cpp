@@ -90,6 +90,20 @@ void AppTheme::drawButtonBackground(juce::Graphics& g,
     g.drawRoundedRectangle(bounds, 4.0f, 1.0f);
 }
 
+int AppTheme::getSliderThumbRadius(juce::Slider& slider) {
+    if (slider.isVertical()) {
+        return 17;
+    }
+    return juce::LookAndFeel_V4::getSliderThumbRadius(slider);
+}
+
+juce::Rectangle<float> AppTheme::getVerticalFaderCapBounds(int trackX, int trackWidth, float sliderPos) {
+    const float cx = static_cast<float>(trackX) + static_cast<float>(trackWidth) * 0.5f;
+    const float capW = std::clamp(static_cast<float>(trackWidth) * 0.54f, 20.0f, 30.0f);
+    const float capH = 30.0f;
+    return juce::Rectangle<float>(cx - capW * 0.5f, sliderPos - capH * 0.5f, capW, capH);
+}
+
 void AppTheme::drawLinearSlider(juce::Graphics& g,
                                 int x, int y, int width, int height,
                                 float sliderPos,
@@ -98,18 +112,165 @@ void AppTheme::drawLinearSlider(juce::Graphics& g,
                                 const juce::Slider::SliderStyle /*style*/,
                                 juce::Slider& slider) {
     if (slider.isVertical()) {
-        float trackWidth = 4.0f;
-        float trackX = static_cast<float>(x) + (static_cast<float>(width) - trackWidth) * 0.5f;
+        const bool enabled = slider.isEnabled();
+        const bool hasCustomCapHover = slider.getProperties().contains("faderCapHovered");
+        const bool isCapHovered = enabled && (hasCustomCapHover
+                                                  ? static_cast<bool>(slider.getProperties()["faderCapHovered"])
+                                                  : slider.isMouseOver());
+        const bool isCapDragging = enabled && (slider.getProperties().contains("faderCapDragging")
+                                                   ? static_cast<bool>(slider.getProperties()["faderCapDragging"])
+                                                   : slider.isMouseButtonDown());
+        const bool highlighted = isCapHovered || isCapDragging;
 
-        g.setColour(bgInput);
-        g.fillRoundedRectangle(trackX, static_cast<float>(y), trackWidth, static_cast<float>(height), 2.0f);
+        const float fx = static_cast<float>(x);
+        const float fy = static_cast<float>(y);
+        const float fw = static_cast<float>(width);
+        const float fh = static_cast<float>(height);
+        const float cx = fx + fw * 0.5f;
+        const float alphaMul = enabled ? 1.0f : 0.45f;
 
-        g.setColour(primaryBlue);
-        g.fillRoundedRectangle(trackX, sliderPos, trackWidth, static_cast<float>(y + height) - sliderPos, 2.0f);
+        // 1. Console dB scale tick marks on both sides of the fader slot (flanking the fader cap)
+        if (fw >= 28.0f && fh >= 40.0f) {
+            const double minVal = slider.getMinimum();
+            const double maxVal = slider.getMaximum();
+            const bool isDbScale = (std::abs(minVal - (-30.0)) < 0.1 && std::abs(maxVal - 6.0) < 0.1);
+            const float halfCapW = getVerticalFaderCapBounds(x, width, sliderPos).getWidth() * 0.5f;
+            const float tickInnerOffset = 6.5f;
+            const float maxHalfSpan = std::max(0.0f, fw * 0.5f - 2.0f);
 
-        // Thumb
-        g.setColour(textLight);
-        g.fillEllipse(trackX - 4.0f, sliderPos - 6.0f, 12.0f, 12.0f);
+            auto drawTickPair = [&](double value, float outBeyondCap, float thickness, juce::Colour col) {
+                const float ty = slider.getPositionOfValue(value);
+                const float xIn = tickInnerOffset;
+                const float xOut = std::min(maxHalfSpan, std::max(tickInnerOffset + 4.0f, halfCapW + outBeyondCap));
+                if (xOut <= xIn + 1.0f) return;
+                g.setColour(col.withMultipliedAlpha(alphaMul));
+                g.drawLine(cx - xOut, ty, cx - xIn, ty, thickness);
+                g.drawLine(cx + xIn, ty, cx + xOut, ty, thickness);
+            };
+
+            if (isDbScale) {
+                const double majorMarks[] = { 6.0, 0.0, -6.0, -12.0, -18.0, -24.0, -30.0 };
+                for (double db : majorMarks) {
+                    const bool isUnity = (std::abs(db) < 0.01);
+                    const bool isEnd = (std::abs(db - 6.0) < 0.01 || std::abs(db - (-30.0)) < 0.01);
+                    const float outBeyondCap = isUnity ? 8.5f : (isEnd ? 6.0f : 4.5f);
+                    const float thick = isUnity ? 1.5f : 1.0f;
+                    const juce::Colour col = isUnity ? textLight.withAlpha(0.75f)
+                                                     : textMuted.withAlpha(isEnd ? 0.52f : 0.38f);
+                    drawTickPair(db, outBeyondCap, thick, col);
+                }
+                if (fh >= 92.0f) {
+                    const double minorMarks[] = { 3.0, -3.0, -9.0, -15.0, -21.0, -27.0 };
+                    for (double db : minorMarks) {
+                        drawTickPair(db, 2.2f, 0.9f, textMuted.withAlpha(0.24f));
+                    }
+                }
+            } else if (maxVal > minVal) {
+                for (int i = 0; i <= 6; ++i) {
+                    const double v = minVal + (maxVal - minVal) * (static_cast<double>(i) / 6.0);
+                    drawTickPair(v, (i == 0 || i == 6) ? 6.0f : 4.0f, 1.0f, textMuted.withAlpha(0.35f));
+                }
+            }
+        }
+
+        // 2. Recessed console fader slot (machined dark track channel)
+        const float slotW = 6.0f;
+        const float slotX = cx - slotW * 0.5f;
+        juce::Rectangle<float> slotRect(slotX, fy - 2.0f, slotW, fh + 4.0f);
+
+        // Outer metallic slot bevel
+        g.setColour(juce::Colour(0xff3e3e48).withAlpha(0.65f * alphaMul));
+        g.fillRoundedRectangle(slotRect.expanded(1.0f), 3.5f);
+
+        // Deep dark recessed well
+        g.setColour(juce::Colour(0xff0d0d11).withAlpha(enabled ? 0.98f : 0.65f));
+        g.fillRoundedRectangle(slotRect, 2.5f);
+
+        // Inner top shadow & subtle bottom-fill accent strip inside the slot
+        const float fillBottom = fy + fh;
+        const float fillTop = std::clamp(sliderPos, fy, fillBottom);
+        const float fillH = fillBottom - fillTop;
+        if (fillH > 1.0f) {
+            const juce::Colour stripCol = isCapDragging
+                                              ? primaryBlue.brighter(0.25f)
+                                              : (isCapHovered ? primaryBlue.brighter(0.12f) : primaryBlue.withAlpha(0.68f));
+            g.setColour(stripCol.withMultipliedAlpha(alphaMul));
+            g.fillRoundedRectangle(cx - 1.2f, fillTop, 2.4f, fillH, 1.2f);
+        }
+
+        // 3. Tactile sculpted mixing-desk fader cap
+        auto cap = getVerticalFaderCapBounds(x, width, sliderPos);
+        const float cornerR = 3.0f;
+
+        // Soft cast drop shadow beneath the floating hardware cap
+        if (enabled) {
+            g.setColour(juce::Colours::black.withAlpha(0.32f));
+            g.fillRoundedRectangle(cap.translated(0.0f, 3.0f).expanded(1.5f, 1.0f), cornerR + 1.0f);
+            g.setColour(juce::Colours::black.withAlpha(0.50f));
+            g.fillRoundedRectangle(cap.translated(0.0f, 1.8f).expanded(0.4f, 0.2f), cornerR);
+        }
+
+        // Subtle outer glow when mouse hovers directly over the cap (or while dragging)
+        if (highlighted) {
+            const juce::Colour glowCol = isCapDragging
+                                             ? primaryBlue.withAlpha(0.32f)
+                                             : juce::Colours::white.withAlpha(0.11f);
+            g.setColour(glowCol);
+            g.fillRoundedRectangle(cap.expanded(2.0f), cornerR + 1.5f);
+        }
+
+        // Base cap gradient — sculpted concave grip (bright top lip -> dipped center -> catching lower lip -> dark bottom bevel)
+        const float lift = isCapDragging ? 0.14f : (isCapHovered ? 0.09f : 0.0f);
+        auto shade = [lift, alphaMul](uint32_t argb) {
+            auto c = juce::Colour(argb);
+            if (lift > 0.0f) c = c.brighter(lift);
+            return c.withMultipliedAlpha(alphaMul);
+        };
+
+        juce::ColourGradient capGrad(shade(0xff686874), cap.getX(), cap.getY(),
+                                     shade(0xff1e1e25), cap.getX(), cap.getBottom(),
+                                     false);
+        capGrad.addColour(0.13, shade(0xff4c4c57)); // upper lip crease
+        capGrad.addColour(0.44, shade(0xff2c2c34)); // upper concave dip
+        capGrad.addColour(0.50, shade(0xff23232a)); // center valley behind index line
+        capGrad.addColour(0.56, shade(0xff2c2c34)); // lower concave rise
+        capGrad.addColour(0.86, shade(0xff4b4b56)); // lower lip catch-light
+        capGrad.addColour(0.94, shade(0xff2c2c34)); // bottom chamfer
+        g.setGradientFill(capGrad);
+        g.fillRoundedRectangle(cap, cornerR);
+
+        // Subtle horizontal metallic catch-light along the top & bottom lip ridges
+        const float insetX = 2.5f;
+        g.setColour(juce::Colours::white.withAlpha((highlighted ? 0.24f : 0.15f) * alphaMul));
+        g.drawLine(cap.getX() + insetX, cap.getY() + 1.5f, cap.getRight() - insetX, cap.getY() + 1.5f, 1.0f);
+
+        // Fine tactile grip grooves above and below the center indicator
+        const float grooveOffsets[] = { -7.5f, -5.0f, 5.0f, 7.5f };
+        for (float dy : grooveOffsets) {
+            const float gy = cap.getCentreY() + dy;
+            g.setColour(juce::Colours::black.withAlpha(0.32f * alphaMul));
+            g.drawLine(cap.getX() + 3.5f, gy, cap.getRight() - 3.5f, gy, 0.85f);
+            g.setColour(juce::Colours::white.withAlpha(0.08f * alphaMul));
+            g.drawLine(cap.getX() + 3.5f, gy + 0.9f, cap.getRight() - 3.5f, gy + 0.9f, 0.7f);
+        }
+
+        // Outer machined rim around the cap
+        juce::Colour rimCol = isCapDragging
+                                  ? primaryBlue.brighter(0.42f)
+                                  : (isCapHovered ? juce::Colour(0xff9a9aa8) : juce::Colour(0xff5a5a66));
+        g.setColour(rimCol.withMultipliedAlpha(alphaMul));
+        g.drawRoundedRectangle(cap.reduced(0.5f), cornerR, isCapDragging ? 1.35f : 1.0f);
+
+        // Crisp center index line across the fader cap (aligns dead-on with the console tick marks)
+        const float lineY = cap.getCentreY();
+        g.setColour(juce::Colours::black.withAlpha(0.45f * alphaMul));
+        g.drawLine(cap.getX() + 1.8f, lineY + 1.0f, cap.getRight() - 1.8f, lineY + 1.0f, 1.0f);
+
+        juce::Colour indexCol = isCapDragging
+                                    ? juce::Colour(0xffe0f2fe)
+                                    : (isCapHovered ? juce::Colours::white : textLight.withAlpha(0.92f));
+        g.setColour(indexCol.withMultipliedAlpha(alphaMul));
+        g.drawLine(cap.getX() + 1.8f, lineY, cap.getRight() - 1.8f, lineY, 2.0f);
     } else {
         float trackHeight = 4.0f;
         float trackY = static_cast<float>(y) + (static_cast<float>(height) - trackHeight) * 0.5f;
@@ -155,11 +316,88 @@ void AppTheme::drawComboBox(juce::Graphics& g, int width, int height, bool isBut
     }
 }
 
+juce::Font AppTheme::fitFontToWidth(const juce::String& text,
+                                    float maxWidth,
+                                    float maxPointSize,
+                                    float minPointSize,
+                                    bool bold) {
+    const float clampedMin = std::max(6.5f, minPointSize);
+    const float clampedMax = std::max(clampedMin, maxPointSize);
+    auto makeFont = [bold](float pt) {
+        return juce::Font(juce::FontOptions(pt, bold ? juce::Font::bold : juce::Font::plain));
+    };
+
+    if (text.isEmpty() || maxWidth <= 2.0f) {
+        return makeFont(clampedMin);
+    }
+
+    float pt = clampedMax;
+    juce::Font f = makeFont(pt);
+    while (pt > clampedMin && juce::GlyphArrangement::getStringWidth(f, text) > maxWidth) {
+        pt = std::max(clampedMin, pt - 0.5f);
+        f = makeFont(pt);
+    }
+    return f;
+}
+
+juce::Label* AppTheme::createSliderTextBox(juce::Slider& slider) {
+    class ProportionalSliderLabel : public juce::Label {
+    public:
+        void resized() override {
+            juce::Label::resized();
+            updateProportionalFont();
+        }
+        void textWasChanged() override {
+            juce::Label::textWasChanged();
+            updateProportionalFont();
+        }
+
+    private:
+        void updateProportionalFont() {
+            const int w = getWidth();
+            if (w <= 4) return;
+            setBorderSize(juce::BorderSize<int>(0, 1, 0, 1));
+            setMinimumHorizontalScale(1.0f);
+            const float widthCap = std::clamp(8.0f + (static_cast<float>(w) - 38.0f) * 0.12f, 8.0f, 11.0f);
+            const juce::String sample = getText().isNotEmpty() ? getText() : "-30.0 dB";
+            setFont(AppTheme::fitFontToWidth(sample, static_cast<float>(w - 2), widthCap, 7.5f, false));
+        }
+    };
+
+    if (slider.isVertical()) {
+        auto* l = new ProportionalSliderLabel();
+        l->setJustificationType(juce::Justification::centred);
+        l->setKeyboardType(juce::TextInputTarget::decimalKeyboard);
+        l->setColour(juce::Label::textColourId, slider.findColour(juce::Slider::textBoxTextColourId));
+        l->setColour(juce::Label::backgroundColourId, slider.findColour(juce::Slider::textBoxBackgroundColourId));
+        l->setColour(juce::Label::outlineColourId, slider.findColour(juce::Slider::textBoxOutlineColourId));
+        l->setColour(juce::TextEditor::textColourId, slider.findColour(juce::Slider::textBoxTextColourId));
+        l->setColour(juce::TextEditor::backgroundColourId, slider.findColour(juce::Slider::textBoxBackgroundColourId));
+        l->setColour(juce::TextEditor::outlineColourId, slider.findColour(juce::Slider::textBoxHighlightColourId));
+        l->setBorderSize(juce::BorderSize<int>(0, 1, 0, 1));
+        l->setMinimumHorizontalScale(1.0f);
+        return l;
+    }
+
+    return juce::LookAndFeel_V4::createSliderTextBox(slider);
+}
+
+juce::Font AppTheme::getComboBoxFont(juce::ComboBox& box) {
+    if (static_cast<bool>(box.getProperties().getWithDefault("hideDropdownArrow", false))) {
+        const float innerW = static_cast<float>(std::max(1, box.getWidth() - 4));
+        const float widthCap = std::clamp(8.5f + (static_cast<float>(box.getWidth()) - 40.0f) * 0.10f, 8.5f, 11.0f);
+        const juce::String sample = box.getText().isNotEmpty() ? box.getText() : "Ch 1-2";
+        return fitFontToWidth(sample, innerW - 2.0f, widthCap, 7.5f, false);
+    }
+    return juce::LookAndFeel_V4::getComboBoxFont(box);
+}
+
 void AppTheme::positionComboBoxText(juce::ComboBox& box, juce::Label& label) {
     if (static_cast<bool>(box.getProperties().getWithDefault("hideDropdownArrow", false))) {
         label.setBounds(2, 1, std::max(1, box.getWidth() - 4), std::max(1, box.getHeight() - 2));
+        label.setBorderSize(juce::BorderSize<int>(0, 1, 0, 1));
+        label.setMinimumHorizontalScale(1.0f);
         label.setFont(getComboBoxFont(box));
-        label.setMinimumHorizontalScale(0.7f);
         return;
     }
     juce::LookAndFeel_V4::positionComboBoxText(box, label);

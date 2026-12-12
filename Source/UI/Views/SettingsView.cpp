@@ -2,6 +2,7 @@
 #include "../../Common/AppTheme.h"
 #include "../../Common/QrCodeGenerator.h"
 #include "../../Services/AudioAttachmentService.h"
+#include "../../Services/ChordProService.h"
 #include "../../Services/LibraryBackupService.h"
 #include <cmath>
 
@@ -337,6 +338,16 @@ SettingsView::SettingsView(DatabaseService& db,
     titleLabel_.setColour(juce::Label::textColourId, AppTheme::textLight);
     addAndMakeVisible(titleLabel_);
 
+    auto setupSubTab = [this](juce::TextButton& btn, SettingsTab tab) {
+        btn.setWantsKeyboardFocus(false);
+        btn.onClick = [this, tab]() { selectTab(tab); };
+        addAndMakeVisible(btn);
+    };
+    setupSubTab(audioTabButton_, SettingsTab::Audio);
+    setupSubTab(storageTabButton_, SettingsTab::StorageAndBackup);
+    setupSubTab(midiTabButton_, SettingsTab::MidiAndShortcuts);
+    setupSubTab(stageTabButton_, SettingsTab::StageDisplay);
+
     auto setupSection = [this](juce::Label& lbl) {
         lbl.setFont(juce::Font(12.0f, juce::Font::bold));
         lbl.setColour(juce::Label::textColourId, AppTheme::tabSettingsAccent.interpolatedWith(AppTheme::textLight, 0.28f));
@@ -388,17 +399,40 @@ SettingsView::SettingsView(DatabaseService& db,
     addAndMakeVisible(clickSoundBox_);
 
     setupField(voiceLabel_);
+    voiceBox_.setTooltip("Kokoro neural voice for count-ins and section cues. Preloaded voices work instantly; other voices cache cues on demand when selected.");
     voiceBox_.onChange = [this]() {
-        auto pack = voiceBox_.getText().toStdString();
-        if (!pack.empty()) {
-            audioEngine_.selectVoicePack(pack);
-            saveSetting("audio.voice_pack", pack);
+        const int idx = voiceBox_.getSelectedId() - 1;
+        if (idx >= 0 && idx < static_cast<int>(guideVoiceOptions_.size())) {
+            const auto& voiceId = guideVoiceOptions_[static_cast<size_t>(idx)].id;
+            audioEngine_.selectVoicePack(voiceId);
+            saveSetting("audio.voice_pack", voiceId);
+            updateGuideVoiceStatusUi();
         }
     };
     addAndMakeVisible(voiceBox_);
 
+    preloadGuideVoiceButton_.setWantsKeyboardFocus(false);
+    preloadGuideVoiceButton_.setTooltip("Permanently pre-generate all count-ins and section cues for the selected Guide Voice");
+    preloadGuideVoiceButton_.onClick = [this]() { handlePreloadSelectedGuideVoice(); };
+    addAndMakeVisible(preloadGuideVoiceButton_);
+
+    testGuideVoiceButton_.setWantsKeyboardFocus(false);
+    testGuideVoiceButton_.setTooltip("Preview the selected Guide Voice on the Guide channel");
+    testGuideVoiceButton_.onClick = [this]() {
+        const int idx = voiceBox_.getSelectedId() - 1;
+        if (idx >= 0 && idx < static_cast<int>(guideVoiceOptions_.size())) {
+            audioEngine_.testGuideVoice(guideVoiceOptions_[static_cast<size_t>(idx)].id);
+        }
+    };
+    addAndMakeVisible(testGuideVoiceButton_);
+
+    guideVoiceStatusLabel_.setFont(juce::FontOptions(10.5f));
+    guideVoiceStatusLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
+    guideVoiceStatusLabel_.setJustificationType(juce::Justification::centredLeft);
+    addAndMakeVisible(guideVoiceStatusLabel_);
+
     announceSongNameToggle_.setWantsKeyboardFocus(false);
-    announceSongNameToggle_.setTooltip("Read out the song title via local neural text-to-speech on the Guide channel when a song is selected");
+    announceSongNameToggle_.setTooltip("Read out the song title and key via local neural text-to-speech on the Guide channel when a song is selected");
     announceSongNameToggle_.onClick = [this]() {
         const bool enabled = announceSongNameToggle_.getToggleState();
         announceVoiceBox_.setEnabled(enabled);
@@ -428,7 +462,7 @@ SettingsView::SettingsView(DatabaseService& db,
     testAnnounceVoiceButton_.setWantsKeyboardFocus(false);
     testAnnounceVoiceButton_.setTooltip("Preview the selected song announcement voice on the Guide channel");
     testAnnounceVoiceButton_.onClick = [this]() {
-        audioEngine_.speakGuideText("House of the Lord");
+        audioEngine_.speakGuideText(AudioEngine::formatSongAnnouncement("House of the Lord", "Bb"));
     };
     addAndMakeVisible(testAnnounceVoiceButton_);
 
@@ -507,12 +541,42 @@ SettingsView::SettingsView(DatabaseService& db,
     storageStatusLabel_.setJustificationType(juce::Justification::topLeft);
     addAndMakeVisible(storageStatusLabel_);
 
+    // Chord Sheets Storage section
+    setupSection(chordStorageSectionLabel_);
+    chordStoragePathLabel_.setFont(juce::FontOptions(11.0f, juce::Font::bold));
+    chordStoragePathLabel_.setColour(juce::Label::textColourId, AppTheme::textLight);
+    chordStoragePathLabel_.setJustificationType(juce::Justification::centredLeft);
+    chordStoragePathLabel_.setMinimumHorizontalScale(0.75f);
+    addAndMakeVisible(chordStoragePathLabel_);
+
+    chordStorageStatsLabel_.setFont(juce::FontOptions(11.0f));
+    chordStorageStatsLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
+    chordStorageStatsLabel_.setJustificationType(juce::Justification::centredLeft);
+    addAndMakeVisible(chordStorageStatsLabel_);
+
+    chooseChordStorageButton_.setWantsKeyboardFocus(false);
+    chooseChordStorageButton_.setColour(juce::TextButton::buttonColourId, AppTheme::primaryBlue);
+    chooseChordStorageButton_.setTooltip("Select a separate local, cloud-synced, or external folder for ChordPro chord sheets");
+    chooseChordStorageButton_.onClick = [this]() { handleChooseChordStorageFolder(); };
+    addAndMakeVisible(chooseChordStorageButton_);
+
+    resetChordStorageButton_.setWantsKeyboardFocus(false);
+    resetChordStorageButton_.setColour(juce::TextButton::buttonColourId, AppTheme::bgPanel.brighter(0.08f));
+    resetChordStorageButton_.setTooltip("Return chord sheets storage to the default chord_sheets folder");
+    resetChordStorageButton_.onClick = [this]() { handleResetChordStorageFolder(); };
+    addAndMakeVisible(resetChordStorageButton_);
+
+    chordStorageStatusLabel_.setFont(juce::FontOptions(11.0f));
+    chordStorageStatusLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
+    chordStorageStatusLabel_.setJustificationType(juce::Justification::topLeft);
+    addAndMakeVisible(chordStorageStatusLabel_);
+
     // Library Backup & Restore section
     setupSection(backupSectionLabel_);
     backupInfoLabel_.setFont(juce::Font(11.5f, juce::Font::plain));
     backupInfoLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
     backupInfoLabel_.setJustificationType(juce::Justification::topLeft);
-    backupInfoLabel_.setText("Create a compressed .zip backup of your library, songs, arrangements, audio tracks, and setlists, or restore from an existing backup file.",
+    backupInfoLabel_.setText("Create a compressed .zip backup of your library, songs, arrangements, audio tracks, chord sheets, and setlists, or restore from an existing backup file.",
                              juce::dontSendNotification);
     addAndMakeVisible(backupInfoLabel_);
 
@@ -710,6 +774,112 @@ SettingsView::SettingsView(DatabaseService& db,
     addAndMakeVisible(stageQrCode_.get());
 
     refreshSettings();
+    updateTabVisibility();
+}
+
+void SettingsView::selectTab(SettingsTab tab) {
+    if (activeTab_ == tab) return;
+    if (activeTab_ == SettingsTab::MidiAndShortcuts) {
+        controlSurface_.cancelMidiLearn();
+        controlSurface_.cancelKeyLearn();
+        refreshMidiMappingRows();
+        updateMidiStatusLabel();
+    }
+    activeTab_ = tab;
+    updateTabVisibility();
+    resized();
+    repaint();
+}
+
+void SettingsView::updateTabVisibility() {
+    auto styleTab = [this](juce::TextButton& btn, SettingsTab tab) {
+        const bool active = (activeTab_ == tab);
+        btn.setColour(juce::TextButton::buttonColourId,
+                      active ? AppTheme::tabSettingsAccent.darker(0.22f) : AppTheme::bgPanel);
+        btn.setColour(juce::TextButton::textColourOffId,
+                      active ? juce::Colours::white : AppTheme::textMuted);
+    };
+    styleTab(audioTabButton_, SettingsTab::Audio);
+    styleTab(storageTabButton_, SettingsTab::StorageAndBackup);
+    styleTab(midiTabButton_, SettingsTab::MidiAndShortcuts);
+    styleTab(stageTabButton_, SettingsTab::StageDisplay);
+
+    const bool showAudio = (activeTab_ == SettingsTab::Audio);
+    deviceSectionLabel_.setVisible(showAudio);
+    deviceLabel_.setVisible(showAudio);
+    deviceBox_.setVisible(showAudio);
+    refreshDevicesButton_.setVisible(showAudio);
+    channelCountLabel_.setVisible(showAudio);
+    assetsSectionLabel_.setVisible(showAudio);
+    clickSoundLabel_.setVisible(showAudio);
+    clickSoundBox_.setVisible(showAudio);
+    voiceLabel_.setVisible(showAudio);
+    voiceBox_.setVisible(showAudio);
+    preloadGuideVoiceButton_.setVisible(showAudio);
+    testGuideVoiceButton_.setVisible(showAudio);
+    guideVoiceStatusLabel_.setVisible(showAudio);
+    announceSongNameToggle_.setVisible(showAudio);
+    announceVoiceLabel_.setVisible(showAudio);
+    announceVoiceBox_.setVisible(showAudio);
+    testAnnounceVoiceButton_.setVisible(showAudio);
+    volumeSectionLabel_.setVisible(showAudio);
+    masterVolLabel_.setVisible(showAudio);
+    masterVolSlider_.setVisible(showAudio);
+    clickVolLabel_.setVisible(showAudio);
+    clickVolSlider_.setVisible(showAudio);
+    guideVolLabel_.setVisible(showAudio);
+    guideVolSlider_.setVisible(showAudio);
+
+    const bool showStorage = (activeTab_ == SettingsTab::StorageAndBackup);
+    storageSectionLabel_.setVisible(showStorage);
+    storagePathLabel_.setVisible(showStorage);
+    storageStatsLabel_.setVisible(showStorage);
+    chooseStorageButton_.setVisible(showStorage);
+    resetStorageButton_.setVisible(showStorage);
+    compressWavsButton_.setVisible(showStorage);
+    storageStatusLabel_.setVisible(showStorage);
+    chordStorageSectionLabel_.setVisible(showStorage);
+    chordStoragePathLabel_.setVisible(showStorage);
+    chordStorageStatsLabel_.setVisible(showStorage);
+    chooseChordStorageButton_.setVisible(showStorage);
+    resetChordStorageButton_.setVisible(showStorage);
+    chordStorageStatusLabel_.setVisible(showStorage);
+    backupSectionLabel_.setVisible(showStorage);
+    backupInfoLabel_.setVisible(showStorage);
+    backupLibraryButton_.setVisible(showStorage);
+    importBackupButton_.setVisible(showStorage);
+    backupStatusLabel_.setVisible(showStorage);
+
+    const bool showMidi = (activeTab_ == SettingsTab::MidiAndShortcuts);
+    midiSectionLabel_.setVisible(showMidi);
+    keyboardShortcutsToggle_.setVisible(showMidi);
+    resetKeysButton_.setVisible(showMidi);
+    midiInputLabel_.setVisible(showMidi);
+    midiInputBox_.setVisible(showMidi);
+    refreshMidiButton_.setVisible(showMidi);
+    midiProfileLabel_.setVisible(showMidi);
+    midiProfileBox_.setVisible(showMidi);
+    midiStatusLabel_.setVisible(showMidi);
+    addControlLabel_.setVisible(showMidi);
+    addControlBox_.setVisible(showMidi);
+    midiRowsViewport_.setVisible(showMidi);
+
+    const bool showStage = (activeTab_ == SettingsTab::StageDisplay);
+    stageSectionLabel_.setVisible(showStage);
+    stageStatusBadgeLabel_.setVisible(showStage);
+    stageEnableToggle_.setVisible(showStage);
+    stagePortLabel_.setVisible(showStage);
+    stagePortEditor_.setVisible(showStage);
+    stageConfigureViewsButton_.setVisible(showStage);
+    stagePresetLabel_.setVisible(showStage);
+    stagePresetBox_.setVisible(showStage);
+    stageCopyUrlButton_.setVisible(showStage);
+    stageOpenBrowserButton_.setVisible(showStage);
+    stageUrlLabel_.setVisible(showStage);
+    stageClickScrollLabel_.setVisible(showStage);
+    stageClickScrollEditor_.setVisible(showStage);
+    stageClickScrollHintLabel_.setVisible(showStage);
+    if (stageQrCode_) stageQrCode_->setVisible(showStage);
 }
 
 SettingsView::~SettingsView() {
@@ -724,6 +894,133 @@ SettingsView::~SettingsView() {
     if (storageWorker_.joinable()) {
         storageWorker_.join();
     }
+}
+
+void SettingsView::populateGuideVoiceBox(const std::string& preferredVoiceId) {
+    guideVoiceOptions_ = audioEngine_.getAvailableGuideVoices();
+    voiceBox_.clear(juce::dontSendNotification);
+
+    std::string targetId = preferredVoiceId;
+    if (targetId.empty() || targetId == "playback_female" || targetId == "female") {
+        targetId = audioEngine_.getDefaultPreloadedGuideVoice();
+    }
+
+    int selectedId = 1;
+    bool foundExact = false;
+    for (size_t i = 0; i < guideVoiceOptions_.size(); ++i) {
+        const auto& opt = guideVoiceOptions_[i];
+        juce::String label(opt.displayName);
+        if (opt.isPreloaded) {
+            label += " - Preloaded";
+        } else if (opt.isCached) {
+            label += " - Cached";
+        }
+        voiceBox_.addItem(label, static_cast<int>(i + 1));
+        if (opt.id == targetId) {
+            selectedId = static_cast<int>(i + 1);
+            foundExact = true;
+        }
+    }
+
+    if (!foundExact && !guideVoiceOptions_.empty()) {
+        const std::string defId = audioEngine_.getDefaultPreloadedGuideVoice();
+        for (size_t i = 0; i < guideVoiceOptions_.size(); ++i) {
+            if (guideVoiceOptions_[i].id == defId) {
+                selectedId = static_cast<int>(i + 1);
+                break;
+            }
+        }
+    }
+
+    if (!guideVoiceOptions_.empty()) {
+        voiceBox_.setSelectedId(selectedId, juce::dontSendNotification);
+    }
+    updateGuideVoiceStatusUi();
+}
+
+void SettingsView::updateGuideVoiceStatusUi() {
+    const bool preloading = audioEngine_.isPreloadingGuideVoice();
+    const bool ttsReady = AudioEngine::isNeuralTtsAvailable();
+    const int idx = voiceBox_.getSelectedId() - 1;
+    if (idx < 0 || idx >= static_cast<int>(guideVoiceOptions_.size())) {
+        preloadGuideVoiceButton_.setEnabled(false);
+        testGuideVoiceButton_.setEnabled(false);
+        guideVoiceStatusLabel_.setText("", juce::dontSendNotification);
+        return;
+    }
+
+    const auto& opt = guideVoiceOptions_[static_cast<size_t>(idx)];
+    testGuideVoiceButton_.setEnabled(opt.isPreloaded || opt.isCached || ttsReady);
+
+    if (preloading) {
+        preloadGuideVoiceButton_.setButtonText("Preloading...");
+        preloadGuideVoiceButton_.setEnabled(false);
+        return;
+    }
+
+    if (opt.isPreloaded) {
+        preloadGuideVoiceButton_.setButtonText("Preloaded");
+        preloadGuideVoiceButton_.setEnabled(false);
+        guideVoiceStatusLabel_.setColour(juce::Label::textColourId, AppTheme::accentGreen);
+        guideVoiceStatusLabel_.setText("Preloaded - all count-in and section cues ready offline.",
+                                       juce::dontSendNotification);
+    } else if (!ttsReady) {
+        preloadGuideVoiceButton_.setButtonText("Preload");
+        preloadGuideVoiceButton_.setEnabled(false);
+        guideVoiceStatusLabel_.setColour(juce::Label::textColourId, AppTheme::warningAmber);
+        guideVoiceStatusLabel_.setText("Kokoro TTS weights not found in assets/tts/.",
+                                       juce::dontSendNotification);
+    } else if (opt.isCached) {
+        preloadGuideVoiceButton_.setButtonText("Preload");
+        preloadGuideVoiceButton_.setEnabled(true);
+        guideVoiceStatusLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
+        guideVoiceStatusLabel_.setText("Cached on demand - missing cues generate automatically, or click Preload for full pack.",
+                                       juce::dontSendNotification);
+    } else {
+        preloadGuideVoiceButton_.setButtonText("Preload");
+        preloadGuideVoiceButton_.setEnabled(true);
+        guideVoiceStatusLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
+        guideVoiceStatusLabel_.setText("On demand - cues cache automatically when selected, or click Preload for full pack.",
+                                       juce::dontSendNotification);
+    }
+}
+
+void SettingsView::handlePreloadSelectedGuideVoice() {
+    if (audioEngine_.isPreloadingGuideVoice()) return;
+    const int idx = voiceBox_.getSelectedId() - 1;
+    if (idx < 0 || idx >= static_cast<int>(guideVoiceOptions_.size())) return;
+    const std::string voiceId = guideVoiceOptions_[static_cast<size_t>(idx)].id;
+    if (audioEngine_.isGuideVoicePreloaded(voiceId)) {
+        populateGuideVoiceBox(voiceId);
+        return;
+    }
+
+    preloadGuideVoiceButton_.setButtonText("Preloading...");
+    preloadGuideVoiceButton_.setEnabled(false);
+    guideVoiceStatusLabel_.setColour(juce::Label::textColourId, AppTheme::warningAmber);
+    guideVoiceStatusLabel_.setText("Starting Kokoro voice preload...", juce::dontSendNotification);
+
+    juce::Component::SafePointer<SettingsView> safeThis(this);
+    audioEngine_.preloadGuideVoice(
+        voiceId,
+        [safeThis](int /*done*/, int /*total*/, const std::string& status) {
+            juce::MessageManager::callAsync([safeThis, status]() {
+                if (safeThis == nullptr) return;
+                safeThis->guideVoiceStatusLabel_.setColour(juce::Label::textColourId, AppTheme::warningAmber);
+                safeThis->guideVoiceStatusLabel_.setText(juce::String::fromUTF8(status.c_str()),
+                                                         juce::dontSendNotification);
+            });
+        },
+        [safeThis, voiceId](bool success, const std::string& msg) {
+            juce::MessageManager::callAsync([safeThis, voiceId, success, msg]() {
+                if (safeThis == nullptr) return;
+                safeThis->populateGuideVoiceBox(voiceId);
+                safeThis->guideVoiceStatusLabel_.setColour(juce::Label::textColourId,
+                                                           success ? AppTheme::accentGreen : AppTheme::dangerRed);
+                safeThis->guideVoiceStatusLabel_.setText(juce::String::fromUTF8(msg.c_str()),
+                                                         juce::dontSendNotification);
+            });
+        });
 }
 
 void SettingsView::populateDevices() {
@@ -1057,20 +1354,16 @@ void SettingsView::refreshSettings() {
         }
     }
 
-    // Populate Guide Voice packs from assets/guide/<directory> (supports WAV, MP3, M4A)
-    auto voicePacks = audioEngine_.getAvailableVoicePacks();
-    voiceBox_.clear(juce::dontSendNotification);
+    // Populate Guide Voice options (preloaded + on-demand cached Kokoro voices)
     std::string savedVoicePack = db_.getAppSetting("audio.voice_pack", "");
-    int selectedVoiceId = 1;
-    for (size_t i = 0; i < voicePacks.size(); ++i) {
-        voiceBox_.addItem(voicePacks[i], static_cast<int>(i + 1));
-        if (!savedVoicePack.empty() && voicePacks[i] == savedVoicePack) {
-            selectedVoiceId = static_cast<int>(i + 1);
+    const bool migratedLegacyVoice = (savedVoicePack == "playback_female" || savedVoicePack == "female");
+    populateGuideVoiceBox(savedVoicePack);
+    if (!guideVoiceOptions_.empty()) {
+        const int idx = std::clamp(voiceBox_.getSelectedId() - 1, 0, static_cast<int>(guideVoiceOptions_.size()) - 1);
+        const auto& targetVoice = guideVoiceOptions_[static_cast<size_t>(idx)].id;
+        if (migratedLegacyVoice) {
+            saveSetting("audio.voice_pack", targetVoice);
         }
-    }
-    if (!voicePacks.empty()) {
-        voiceBox_.setSelectedId(selectedVoiceId, juce::dontSendNotification);
-        const auto& targetVoice = voicePacks[static_cast<size_t>(selectedVoiceId - 1)];
         if (audioEngine_.getActiveVoicePack() != targetVoice) {
             audioEngine_.selectVoicePack(targetVoice);
         }
@@ -1117,7 +1410,7 @@ void SettingsView::saveSetting(const std::string& key, const std::string& val) {
 void SettingsView::refreshStorageInfo() {
     const auto root = AudioAttachmentService::getAudioStorageRoot();
     const bool isCustom = AudioAttachmentService::isUsingCustomAudioStorageRoot();
-    const auto stats = AudioAttachmentService::computeStorageStats();
+    const auto stats = AudioAttachmentService::computeStorageStats(db_);
     const bool busy = backupBusy_.load() || storageBusy_.load();
 
     std::string displayPath = root.string();
@@ -1161,6 +1454,44 @@ void SettingsView::refreshStorageInfo() {
                                           ? ("Compress " + juce::String(stats.wavFiles) +
                                              (stats.wavFiles == 1 ? " WAV to FLAC" : " WAVs to FLAC"))
                                           : "All Tracks Compressed (FLAC)");
+
+    refreshChordStorageInfo();
+}
+
+void SettingsView::refreshChordStorageInfo() {
+    const auto root = ChordProService::getChordSheetsRoot();
+    const bool isCustom = ChordProService::isUsingCustomChordSheetsRoot();
+    const auto stats = ChordProService::computeStorageStats();
+    const bool busy = backupBusy_.load() || storageBusy_.load();
+
+    std::string displayPath = root.string();
+    chordStoragePathLabel_.setTooltip(displayPath);
+    if (displayPath.size() > 54) {
+        displayPath = "..." + displayPath.substr(displayPath.size() - 51);
+    }
+    chordStoragePathLabel_.setText((isCustom ? "External/Custom: " : "Default: ") + displayPath,
+                                   juce::dontSendNotification);
+    chordStoragePathLabel_.setColour(juce::Label::textColourId,
+                                     stats.available ? AppTheme::textLight : AppTheme::warningAmber);
+
+    if (!stats.available) {
+        chordStorageStatsLabel_.setColour(juce::Label::textColourId, AppTheme::warningAmber);
+        chordStorageStatsLabel_.setText("Folder not connected - check drive or path",
+                                        juce::dontSendNotification);
+    } else if (stats.totalFiles == 0) {
+        chordStorageStatsLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
+        chordStorageStatsLabel_.setText("No chord sheets stored in this folder yet",
+                                        juce::dontSendNotification);
+    } else {
+        std::string summary = std::to_string(stats.totalFiles) +
+                              (stats.totalFiles == 1 ? " chord sheet (" : " chord sheets (") +
+                              AudioAttachmentService::formatByteSize(stats.totalBytes) + ")";
+        chordStorageStatsLabel_.setColour(juce::Label::textColourId, AppTheme::accentGreen);
+        chordStorageStatsLabel_.setText(summary, juce::dontSendNotification);
+    }
+
+    chooseChordStorageButton_.setEnabled(!busy);
+    resetChordStorageButton_.setEnabled(!busy && isCustom);
 }
 
 void SettingsView::setFileOperationsBusy(bool busy) {
@@ -1168,6 +1499,8 @@ void SettingsView::setFileOperationsBusy(bool busy) {
     importBackupButton_.setEnabled(!busy);
     chooseStorageButton_.setEnabled(!busy);
     resetStorageButton_.setEnabled(!busy && AudioAttachmentService::isUsingCustomAudioStorageRoot());
+    chooseChordStorageButton_.setEnabled(!busy);
+    resetChordStorageButton_.setEnabled(!busy && ChordProService::isUsingCustomChordSheetsRoot());
     if (busy) {
         compressWavsButton_.setEnabled(false);
     }
@@ -1279,10 +1612,115 @@ void SettingsView::runStorageMigration(const std::filesystem::path& targetRoot, 
     });
 }
 
+void SettingsView::handleChooseChordStorageFolder() {
+    if (backupBusy_.load() || storageBusy_.load()) return;
+
+    auto currentRoot = ChordProService::getChordSheetsRoot();
+    juce::File initialDir(currentRoot.string());
+    if (!initialDir.exists()) {
+        initialDir = juce::File::getSpecialLocation(juce::File::userHomeDirectory);
+    }
+
+    activeFileChooser_ = std::make_unique<juce::FileChooser>(
+        "Select Chord Sheets Storage Folder (Local, Cloud, or External Drive)",
+        initialDir);
+
+    juce::Component::SafePointer<SettingsView> safeThis(this);
+    activeFileChooser_->launchAsync(
+        juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+        [safeThis](const juce::FileChooser& chooser) {
+            if (safeThis == nullptr) return;
+            auto chosen = chooser.getResult();
+            if (!chosen.isDirectory()) return;
+            safeThis->confirmAndRunChordStorageMigration(
+                std::filesystem::path(chosen.getFullPathName().toStdString()), false);
+        });
+}
+
+void SettingsView::handleResetChordStorageFolder() {
+    if (backupBusy_.load() || storageBusy_.load()) return;
+    if (!ChordProService::isUsingCustomChordSheetsRoot()) return;
+    confirmAndRunChordStorageMigration(ChordProService::getDefaultChordSheetsRoot(), true);
+}
+
+void SettingsView::confirmAndRunChordStorageMigration(const std::filesystem::path& targetRoot, bool isReset) {
+    const auto stats = ChordProService::computeStorageStats();
+    const auto currentRoot = ChordProService::getChordSheetsRoot();
+    if (currentRoot.lexically_normal() == targetRoot.lexically_normal()) {
+        chordStorageStatusLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
+        chordStorageStatusLabel_.setText("Chord sheets storage is already using that folder.", juce::dontSendNotification);
+        return;
+    }
+
+    if (!stats.available || stats.totalFiles == 0) {
+        runChordStorageMigration(targetRoot, StorageMigrationMode::PointOnly);
+        return;
+    }
+
+    juce::Component::SafePointer<SettingsView> safeThis(this);
+    juce::String title = isReset ? "Reset Chord Sheets Folder to Default" : "Change Chord Sheets Folder";
+    juce::String body = "You currently have " + juce::String(stats.totalFiles) +
+                        (stats.totalFiles == 1 ? " chord sheet (" : " chord sheets (") +
+                        juce::String(AudioAttachmentService::formatByteSize(stats.totalBytes)) +
+                        ") stored in the current folder.\n\nNew location:\n" +
+                        juce::String(targetRoot.string()) +
+                        "\n\nMove existing chord sheets to the new folder, or just switch the folder pointer?";
+
+    juce::AlertWindow::showYesNoCancelBox(
+        juce::MessageBoxIconType::QuestionIcon,
+        title,
+        body,
+        "Move Charts",
+        "Switch Only",
+        "Cancel",
+        this,
+        juce::ModalCallbackFunction::create([safeThis, targetRoot](int result) {
+            if (safeThis == nullptr || result == 0) return;
+            const auto mode = (result == 1) ? StorageMigrationMode::MoveFiles : StorageMigrationMode::PointOnly;
+            safeThis->runChordStorageMigration(targetRoot, mode);
+        }));
+}
+
+void SettingsView::runChordStorageMigration(const std::filesystem::path& targetRoot, StorageMigrationMode mode) {
+    if (storageWorker_.joinable()) {
+        storageWorker_.join();
+    }
+    storageBusy_.store(true);
+    setFileOperationsBusy(true);
+    chordStorageStatusLabel_.setColour(juce::Label::textColourId, AppTheme::warningAmber);
+    chordStorageStatusLabel_.setText("Updating chord sheets folder...", juce::dontSendNotification);
+
+    juce::Component::SafePointer<SettingsView> safeThis(this);
+    storageWorker_ = std::thread([this, safeThis, targetRoot, mode]() {
+        auto progressCb = [safeThis](const std::string& msg) {
+            juce::MessageManager::callAsync([safeThis, msg]() {
+                if (safeThis == nullptr) return;
+                safeThis->chordStorageStatusLabel_.setColour(juce::Label::textColourId, AppTheme::warningAmber);
+                safeThis->chordStorageStatusLabel_.setText(msg, juce::dontSendNotification);
+            });
+        };
+
+        auto res = ChordProService::migrateChordSheetsStorage(db_, targetRoot, mode, progressCb);
+
+        juce::MessageManager::callAsync([safeThis, res]() {
+            if (safeThis == nullptr) return;
+            safeThis->storageBusy_.store(false);
+            safeThis->setFileOperationsBusy(safeThis->backupBusy_.load());
+            safeThis->refreshStorageInfo();
+            safeThis->chordStorageStatusLabel_.setColour(juce::Label::textColourId,
+                                                         res.success ? AppTheme::accentGreen : AppTheme::dangerRed);
+            safeThis->chordStorageStatusLabel_.setText(res.message, juce::dontSendNotification);
+            if (res.success && safeThis->onStorageChanged) {
+                safeThis->onStorageChanged();
+            }
+        });
+    });
+}
+
 void SettingsView::handleCompressWavsToFlac() {
     if (backupBusy_.load() || storageBusy_.load()) return;
 
-    const auto stats = AudioAttachmentService::computeStorageStats();
+    const auto stats = AudioAttachmentService::computeStorageStats(db_);
     if (!stats.available || stats.wavFiles <= 0) {
         refreshStorageInfo();
         return;
@@ -1347,7 +1785,7 @@ void SettingsView::handleBackupLibrary() {
     if (backupBusy_.load() || storageBusy_.load()) return;
 
     auto now = juce::Time::getCurrentTime();
-    juce::String defaultName = "Tracks_Backup_" + now.formatted("%Y-%m-%d") + ".zip";
+    juce::String defaultName = "MDinabox_Backup_" + now.formatted("%Y-%m-%d") + ".zip";
     auto defaultDir = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
     auto initialFile = defaultDir.getChildFile(defaultName);
 
@@ -1485,6 +1923,11 @@ void SettingsView::runImportBackup(const std::string& srcZipPath) {
 void SettingsView::paint(juce::Graphics& g) {
     AppTheme::paintTintedPageBackground(g, getLocalBounds(), AppTheme::pageBgSettings, AppTheme::tabSettingsAccent);
 
+    if (tabDividerY_ > 0) {
+        g.setColour(AppTheme::borderCol.interpolatedWith(AppTheme::tabSettingsAccent, 0.25f));
+        g.drawHorizontalLine(tabDividerY_, 24.0f, static_cast<float>(getWidth() - 24));
+    }
+
     auto drawCard = [&](const juce::Rectangle<int>& bounds) {
         if (bounds.isEmpty()) return;
         auto r = bounds.toFloat().reduced(0.5f);
@@ -1494,7 +1937,11 @@ void SettingsView::paint(juce::Graphics& g) {
         g.drawRoundedRectangle(r, 6.0f, 1.0f);
     };
 
+    drawCard(audioDeviceCardBounds_);
+    drawCard(audioAssetsCardBounds_);
+    drawCard(audioVolumeCardBounds_);
     drawCard(storageCardBounds_);
+    drawCard(chordStorageCardBounds_);
     drawCard(stageDisplayCardBounds_);
     drawCard(backupCardBounds_);
     drawCard(midiCardBounds_);
@@ -1739,6 +2186,7 @@ void SettingsView::openStagePresetEditorDialog() {
             wireToggle(showBeatToggle_, &StageViewPreset::showBeatPulse);
             wireToggle(showWaveformToggle_, &StageViewPreset::showWaveformTimeline);
             wireToggle(showLyricsToggle_, &StageViewPreset::showLyricsChords);
+            wireToggle(sheetModeToggle_, &StageViewPreset::sheetMode);
             wireToggle(showSetlistToggle_, &StageViewPreset::showSetlistSidebar);
             wireToggle(lockControlsToggle_, &StageViewPreset::lockViewerControls);
 
@@ -1754,7 +2202,7 @@ void SettingsView::openStagePresetEditorDialog() {
             };
             addAndMakeVisible(chordModeBox_);
 
-            themeBox_.addItem("Tracks Dark", 1);
+            themeBox_.addItem("MDinabox Dark", 1);
             themeBox_.addItem("Pure Black Stage", 2);
             themeBox_.onChange = [this]() {
                 if (loading_ || selectedIdx_ < 0 || selectedIdx_ >= static_cast<int>(presets_.size())) return;
@@ -1853,6 +2301,7 @@ void SettingsView::openStagePresetEditorDialog() {
             chordModeLabel_.setBounds(lyricsRow.removeFromLeft(48));
             chordModeBox_.setBounds(lyricsRow);
 
+            sheetModeToggle_.setBounds(area.removeFromTop(24));
             showSetlistToggle_.setBounds(area.removeFromTop(24));
 
             area.removeFromTop(14);
@@ -1907,6 +2356,7 @@ void SettingsView::openStagePresetEditorDialog() {
             showBeatToggle_.setToggleState(p.showBeatPulse, juce::dontSendNotification);
             showWaveformToggle_.setToggleState(p.showWaveformTimeline, juce::dontSendNotification);
             showLyricsToggle_.setToggleState(p.showLyricsChords, juce::dontSendNotification);
+            sheetModeToggle_.setToggleState(p.sheetMode, juce::dontSendNotification);
             showSetlistToggle_.setToggleState(p.showSetlistSidebar, juce::dontSendNotification);
             lockControlsToggle_.setToggleState(p.lockViewerControls, juce::dontSendNotification);
 
@@ -1953,6 +2403,7 @@ void SettingsView::openStagePresetEditorDialog() {
         juce::ToggleButton showBeatToggle_{"Beat / Count-In Pulse Indicator"};
         juce::ToggleButton showWaveformToggle_{"Waveform & Section Timeline"};
         juce::ToggleButton showLyricsToggle_{"Scrolling Lyrics / Chords"};
+        juce::ToggleButton sheetModeToggle_{"One-Screen Chord Sheets (Manual Scroll, No Auto-Scroll)"};
         juce::Label chordModeLabel_{{}, "Mode:"};
         juce::ComboBox chordModeBox_;
         juce::ToggleButton showSetlistToggle_{"Read-Only Setlist Sidebar"};
@@ -2005,211 +2456,291 @@ void SettingsView::openStagePresetEditorDialog() {
     stagePresetEditorWindow_->setUsingNativeTitleBar(true);
     stagePresetEditorWindow_->setResizable(true, true);
     stagePresetEditorWindow_->setResizeLimits(580, 440, 1000, 760);
-    content->setSize(680, 500);
+    content->setSize(680, 524);
     stagePresetEditorWindow_->setContentOwned(content.release(), true);
-    stagePresetEditorWindow_->centreAroundComponent(this, 680, 500);
+    stagePresetEditorWindow_->centreAroundComponent(this, 680, 524);
     stagePresetEditorWindow_->setVisible(true);
 }
 
 void SettingsView::resized() {
     auto fullArea = getLocalBounds().reduced(24);
 
-    titleLabel_.setBounds(fullArea.removeFromTop(32));
-    fullArea.removeFromTop(14);
+    titleLabel_.setBounds(fullArea.removeFromTop(28));
+    fullArea.removeFromTop(10);
 
-    // Split into left column (audio/routing/assets/volumes) and right column (Backup + MIDI & Keyboard Controls)
-    auto leftCol = fullArea.removeFromLeft(std::min(460, std::max(340, fullArea.getWidth() - 450)));
-    fullArea.removeFromLeft(24);
-    auto rightCol = fullArea;
+    // 4 sub-tabs: Audio | Storage & Backup | MIDI & Shortcuts | Stage Display
+    auto tabRow = fullArea.removeFromTop(30);
+    audioTabButton_.setBounds(tabRow.removeFromLeft(110));
+    tabRow.removeFromLeft(6);
+    storageTabButton_.setBounds(tabRow.removeFromLeft(152));
+    tabRow.removeFromLeft(6);
+    midiTabButton_.setBounds(tabRow.removeFromLeft(148));
+    tabRow.removeFromLeft(6);
+    stageTabButton_.setBounds(tabRow.removeFromLeft(132));
 
-    auto area = leftCol;
-    int rowH = 26;
-    int gap = 8;
-    int sectionGap = 18;
+    fullArea.removeFromTop(10);
+    tabDividerY_ = fullArea.getY();
+    fullArea.removeFromTop(16);
 
-    // Device
-    deviceSectionLabel_.setBounds(area.removeFromTop(20));
-    area.removeFromTop(gap);
-    auto dRow = area.removeFromTop(rowH);
-    deviceLabel_.setBounds(dRow.removeFromLeft(110));
-    refreshDevicesButton_.setBounds(dRow.removeFromRight(78));
-    dRow.removeFromRight(8);
-    deviceBox_.setBounds(dRow);
-    area.removeFromTop(4);
-    channelCountLabel_.setBounds(area.removeFromTop(18));
+    audioDeviceCardBounds_ = {};
+    audioAssetsCardBounds_ = {};
+    audioVolumeCardBounds_ = {};
+    storageCardBounds_ = {};
+    chordStorageCardBounds_ = {};
+    backupCardBounds_ = {};
+    midiCardBounds_ = {};
+    stageDisplayCardBounds_ = {};
 
-    area.removeFromTop(sectionGap);
+    const int rowH = 26;
+    const int gap = 8;
 
-    // Assets
-    assetsSectionLabel_.setBounds(area.removeFromTop(20));
-    area.removeFromTop(gap);
-    auto asRow1 = area.removeFromTop(rowH);
-    clickSoundLabel_.setBounds(asRow1.removeFromLeft(120));
-    clickSoundBox_.setBounds(asRow1.removeFromLeft(240));
+    if (activeTab_ == SettingsTab::Audio) {
+        auto col = fullArea.withWidth(std::min(760, fullArea.getWidth()));
 
-    area.removeFromTop(gap);
-    auto asRow2 = area.removeFromTop(rowH);
-    voiceLabel_.setBounds(asRow2.removeFromLeft(120));
-    voiceBox_.setBounds(asRow2.removeFromLeft(240));
-
-    area.removeFromTop(gap);
-    announceSongNameToggle_.setBounds(area.removeFromTop(24));
-
-    area.removeFromTop(6);
-    auto asRow3 = area.removeFromTop(rowH);
-    announceVoiceLabel_.setBounds(asRow3.removeFromLeft(120));
-    testAnnounceVoiceButton_.setBounds(asRow3.removeFromRight(60));
-    asRow3.removeFromRight(6);
-    announceVoiceBox_.setBounds(asRow3);
-
-    area.removeFromTop(sectionGap);
-
-    // Volumes
-    volumeSectionLabel_.setBounds(area.removeFromTop(20));
-    area.removeFromTop(gap);
-    auto vRow1 = area.removeFromTop(rowH);
-    masterVolLabel_.setBounds(vRow1.removeFromLeft(120));
-    masterVolSlider_.setBounds(vRow1);
-
-    area.removeFromTop(gap);
-    auto vRow2 = area.removeFromTop(rowH);
-    clickVolLabel_.setBounds(vRow2.removeFromLeft(120));
-    clickVolSlider_.setBounds(vRow2);
-
-    area.removeFromTop(gap);
-    auto vRow3 = area.removeFromTop(rowH);
-    guideVolLabel_.setBounds(vRow3.removeFromLeft(120));
-    guideVolSlider_.setBounds(vRow3);
-
-    area.removeFromTop(sectionGap);
-
-    // Left column bottom: Audio Storage & Lossless FLAC card
-    storageCardBounds_ = area.removeFromTop(std::min(206, area.getHeight()));
-    if (storageCardBounds_.getHeight() >= 120) {
-        auto card = storageCardBounds_.reduced(12, 10);
-        storageSectionLabel_.setBounds(card.removeFromTop(18));
-        card.removeFromTop(5);
-        storagePathLabel_.setBounds(card.removeFromTop(18));
-        card.removeFromTop(3);
-        storageStatsLabel_.setBounds(card.removeFromTop(18));
-        card.removeFromTop(8);
-
-        auto folderRow = card.removeFromTop(26);
-        const int chooseW = std::min(148, (folderRow.getWidth() - 8) / 2);
-        chooseStorageButton_.setBounds(folderRow.removeFromLeft(chooseW));
-        folderRow.removeFromLeft(8);
-        resetStorageButton_.setBounds(folderRow.removeFromLeft(std::min(126, folderRow.getWidth())));
-
-        card.removeFromTop(7);
-        auto flacRow = card.removeFromTop(26);
-        compressWavsButton_.setBounds(flacRow.removeFromLeft(std::min(220, flacRow.getWidth())));
-
-        card.removeFromTop(6);
-        storageStatusLabel_.setBounds(card);
-    }
-
-    // Right column top: Network Stage Display card
-    stageDisplayCardBounds_ = rightCol.removeFromTop(std::min(176, rightCol.getHeight()));
-    if (stageDisplayCardBounds_.getHeight() >= 100) {
-        auto card = stageDisplayCardBounds_.reduced(12, 10);
-
-        if (stageQrCode_) {
-            const int qrW = std::min(126, std::max(84, card.getHeight() - 12));
-            auto qrSlot = card.removeFromRight(qrW);
-            card.removeFromRight(10);
-            stageQrCode_->setBounds(qrSlot);
+        // Card 1: Audio Output Device
+        audioDeviceCardBounds_ = col.removeFromTop(std::min(108, col.getHeight()));
+        {
+            auto card = audioDeviceCardBounds_.reduced(16, 12);
+            deviceSectionLabel_.setBounds(card.removeFromTop(20));
+            card.removeFromTop(gap);
+            auto dRow = card.removeFromTop(rowH);
+            deviceLabel_.setBounds(dRow.removeFromLeft(120));
+            refreshDevicesButton_.setBounds(dRow.removeFromRight(84));
+            dRow.removeFromRight(8);
+            deviceBox_.setBounds(dRow);
+            card.removeFromTop(6);
+            channelCountLabel_.setBounds(card.removeFromTop(18));
         }
 
-        auto hdrRow = card.removeFromTop(20);
-        stageStatusBadgeLabel_.setBounds(hdrRow.removeFromRight(142));
-        stageSectionLabel_.setBounds(hdrRow);
+        col.removeFromTop(14);
 
-        card.removeFromTop(6);
-        auto topCtrlRow = card.removeFromTop(26);
-        stageConfigureViewsButton_.setBounds(topCtrlRow.removeFromRight(118));
-        topCtrlRow.removeFromRight(6);
-        stagePortEditor_.setBounds(topCtrlRow.removeFromRight(52));
-        topCtrlRow.removeFromRight(4);
-        stagePortLabel_.setBounds(topCtrlRow.removeFromRight(34));
-        topCtrlRow.removeFromRight(6);
-        stageEnableToggle_.setBounds(topCtrlRow);
+        // Card 2: Metronome & Guide
+        audioAssetsCardBounds_ = col.removeFromTop(std::min(222, col.getHeight()));
+        {
+            auto card = audioAssetsCardBounds_.reduced(16, 12);
+            assetsSectionLabel_.setBounds(card.removeFromTop(20));
+            card.removeFromTop(gap);
+            auto asRow1 = card.removeFromTop(rowH);
+            clickSoundLabel_.setBounds(asRow1.removeFromLeft(120));
+            clickSoundBox_.setBounds(asRow1.removeFromLeft(std::min(300, asRow1.getWidth())));
 
-        card.removeFromTop(6);
-        auto presetRow = card.removeFromTop(26);
-        stagePresetLabel_.setBounds(presetRow.removeFromLeft(38));
-        stageOpenBrowserButton_.setBounds(presetRow.removeFromRight(50));
-        presetRow.removeFromRight(6);
-        stageCopyUrlButton_.setBounds(presetRow.removeFromRight(68));
-        presetRow.removeFromRight(6);
-        stagePresetBox_.setBounds(presetRow);
+            card.removeFromTop(gap);
+            auto asRow2 = card.removeFromTop(rowH);
+            voiceLabel_.setBounds(asRow2.removeFromLeft(120));
+            testGuideVoiceButton_.setBounds(asRow2.removeFromRight(68));
+            asRow2.removeFromRight(6);
+            preloadGuideVoiceButton_.setBounds(asRow2.removeFromRight(88));
+            asRow2.removeFromRight(8);
+            voiceBox_.setBounds(asRow2);
 
-        card.removeFromTop(6);
-        auto scrollRow = card.removeFromTop(24);
-        stageClickScrollLabel_.setBounds(scrollRow.removeFromLeft(78));
-        stageClickScrollEditor_.setBounds(scrollRow.removeFromLeft(56));
-        scrollRow.removeFromLeft(8);
-        stageClickScrollHintLabel_.setBounds(scrollRow);
+            card.removeFromTop(3);
+            auto guideStatusRow = card.removeFromTop(16);
+            guideStatusRow.removeFromLeft(120);
+            guideVoiceStatusLabel_.setBounds(guideStatusRow);
 
-        card.removeFromTop(5);
-        stageUrlLabel_.setBounds(card.removeFromTop(18));
-    }
+            card.removeFromTop(gap);
+            announceSongNameToggle_.setBounds(card.removeFromTop(24));
 
-    rightCol.removeFromTop(10);
+            card.removeFromTop(6);
+            auto asRow3 = card.removeFromTop(rowH);
+            announceVoiceLabel_.setBounds(asRow3.removeFromLeft(120));
+            testAnnounceVoiceButton_.setBounds(asRow3.removeFromRight(68));
+            asRow3.removeFromRight(8);
+            announceVoiceBox_.setBounds(asRow3);
+        }
 
-    // Right column middle: Library Backup & Restore card
-    backupCardBounds_ = rightCol.removeFromTop(std::min(136, rightCol.getHeight()));
-    {
-        auto card = backupCardBounds_.reduced(12, 10);
-        backupSectionLabel_.setBounds(card.removeFromTop(18));
-        card.removeFromTop(4);
-        backupInfoLabel_.setBounds(card.removeFromTop(32));
-        card.removeFromTop(6);
+        col.removeFromTop(14);
 
-        auto btnRow = card.removeFromTop(28);
-        const int btnW = std::min(160, (btnRow.getWidth() - 10) / 2);
-        backupLibraryButton_.setBounds(btnRow.removeFromLeft(btnW));
-        btnRow.removeFromLeft(10);
-        importBackupButton_.setBounds(btnRow.removeFromLeft(btnW));
+        // Card 3: Default Volumes
+        audioVolumeCardBounds_ = col.removeFromTop(std::min(156, col.getHeight()));
+        {
+            auto card = audioVolumeCardBounds_.reduced(16, 12);
+            volumeSectionLabel_.setBounds(card.removeFromTop(20));
+            card.removeFromTop(gap);
+            auto vRow1 = card.removeFromTop(rowH);
+            masterVolLabel_.setBounds(vRow1.removeFromLeft(120));
+            masterVolSlider_.setBounds(vRow1);
 
-        card.removeFromTop(4);
-        backupStatusLabel_.setBounds(card);
-    }
+            card.removeFromTop(gap);
+            auto vRow2 = card.removeFromTop(rowH);
+            clickVolLabel_.setBounds(vRow2.removeFromLeft(120));
+            clickVolSlider_.setBounds(vRow2);
 
-    rightCol.removeFromTop(10);
+            card.removeFromTop(gap);
+            auto vRow3 = card.removeFromTop(rowH);
+            guideVolLabel_.setBounds(vRow3.removeFromLeft(120));
+            guideVolSlider_.setBounds(vRow3);
+        }
+    } else if (activeTab_ == SettingsTab::StorageAndBackup) {
+        auto layoutAudioCard = [&](juce::Rectangle<int> bounds) {
+            if (bounds.getHeight() < 110) return;
+            auto card = bounds.reduced(16, 12);
+            storageSectionLabel_.setBounds(card.removeFromTop(20));
+            card.removeFromTop(6);
+            storagePathLabel_.setBounds(card.removeFromTop(20));
+            card.removeFromTop(4);
+            storageStatsLabel_.setBounds(card.removeFromTop(20));
+            card.removeFromTop(10);
 
-    // Right column bottom: MIDI & Keyboard Controls card
-    midiCardBounds_ = rightCol;
-    if (midiCardBounds_.getHeight() > 80) {
-        auto card = midiCardBounds_.reduced(14);
-        auto hdrRow = card.removeFromTop(22);
-        resetKeysButton_.setBounds(hdrRow.removeFromRight(76));
-        hdrRow.removeFromRight(8);
-        keyboardShortcutsToggle_.setBounds(hdrRow.removeFromRight(146));
-        midiSectionLabel_.setBounds(hdrRow);
+            auto folderRow = card.removeFromTop(28);
+            const int chooseW = std::min(156, std::max(110, (folderRow.getWidth() - 10) / 2));
+            const int resetW = std::min(126, std::max(96, folderRow.getWidth() - chooseW - 10));
+            chooseStorageButton_.setBounds(folderRow.removeFromLeft(chooseW));
+            folderRow.removeFromLeft(10);
+            resetStorageButton_.setBounds(folderRow.removeFromLeft(resetW));
 
-        card.removeFromTop(8);
-        auto devRow = card.removeFromTop(24);
-        midiInputLabel_.setBounds(devRow.removeFromLeft(82));
-        refreshMidiButton_.setBounds(devRow.removeFromRight(74));
-        devRow.removeFromRight(8);
-        midiInputBox_.setBounds(devRow);
+            card.removeFromTop(8);
+            auto flacRow = card.removeFromTop(28);
+            compressWavsButton_.setBounds(flacRow.removeFromLeft(std::min(250, flacRow.getWidth())));
 
-        card.removeFromTop(5);
-        auto profRow = card.removeFromTop(24);
-        midiProfileLabel_.setBounds(profRow.removeFromLeft(82));
-        midiProfileBox_.setBounds(profRow);
+            card.removeFromTop(8);
+            storageStatusLabel_.setBounds(card);
+        };
 
-        card.removeFromTop(4);
-        midiStatusLabel_.setBounds(card.removeFromTop(16));
+        auto layoutChordCard = [&](juce::Rectangle<int> bounds) {
+            if (bounds.getHeight() < 110) return;
+            auto card = bounds.reduced(16, 12);
+            chordStorageSectionLabel_.setBounds(card.removeFromTop(20));
+            card.removeFromTop(6);
+            chordStoragePathLabel_.setBounds(card.removeFromTop(20));
+            card.removeFromTop(4);
+            chordStorageStatsLabel_.setBounds(card.removeFromTop(20));
+            card.removeFromTop(10);
 
-        card.removeFromTop(5);
-        auto addRow = card.removeFromTop(24);
-        addControlLabel_.setBounds(addRow.removeFromLeft(82));
-        addControlBox_.setBounds(addRow);
+            auto folderRow = card.removeFromTop(28);
+            const int chooseW = std::min(156, std::max(110, (folderRow.getWidth() - 10) / 2));
+            const int resetW = std::min(126, std::max(96, folderRow.getWidth() - chooseW - 10));
+            chooseChordStorageButton_.setBounds(folderRow.removeFromLeft(chooseW));
+            folderRow.removeFromLeft(10);
+            resetChordStorageButton_.setBounds(folderRow.removeFromLeft(resetW));
 
-        card.removeFromTop(6);
-        midiRowsViewport_.setBounds(card);
-        layoutMidiRows();
+            card.removeFromTop(10);
+            chordStorageStatusLabel_.setBounds(card);
+        };
+
+        if (fullArea.getWidth() >= 760) {
+            auto col = fullArea.withWidth(std::min(960, fullArea.getWidth()));
+
+            // Top row: Audio Storage (left) & Chord Sheets Storage (right) side-by-side
+            auto topRow = col.removeFromTop(std::min(214, col.getHeight()));
+            const int leftW = (topRow.getWidth() - 16) / 2;
+            storageCardBounds_ = topRow.removeFromLeft(leftW);
+            topRow.removeFromLeft(16);
+            chordStorageCardBounds_ = topRow;
+            layoutAudioCard(storageCardBounds_);
+            layoutChordCard(chordStorageCardBounds_);
+
+            col.removeFromTop(16);
+
+            // Bottom row: Library Backup & Restore full-width
+            backupCardBounds_ = col.removeFromTop(std::min(168, col.getHeight()));
+        } else {
+            auto col = fullArea.withWidth(std::min(760, fullArea.getWidth()));
+            storageCardBounds_ = col.removeFromTop(std::min(210, col.getHeight()));
+            layoutAudioCard(storageCardBounds_);
+            col.removeFromTop(12);
+            chordStorageCardBounds_ = col.removeFromTop(std::min(166, col.getHeight()));
+            layoutChordCard(chordStorageCardBounds_);
+            col.removeFromTop(12);
+            backupCardBounds_ = col.removeFromTop(std::min(164, col.getHeight()));
+        }
+
+        if (backupCardBounds_.getHeight() >= 100) {
+            auto card = backupCardBounds_.reduced(16, 12);
+            backupSectionLabel_.setBounds(card.removeFromTop(20));
+            card.removeFromTop(6);
+            backupInfoLabel_.setBounds(card.removeFromTop(34));
+            card.removeFromTop(10);
+
+            auto btnRow = card.removeFromTop(30);
+            backupLibraryButton_.setBounds(btnRow.removeFromLeft(168));
+            btnRow.removeFromLeft(10);
+            importBackupButton_.setBounds(btnRow.removeFromLeft(168));
+
+            card.removeFromTop(8);
+            backupStatusLabel_.setBounds(card);
+        }
+    } else if (activeTab_ == SettingsTab::MidiAndShortcuts) {
+        auto col = fullArea.withWidth(std::min(880, fullArea.getWidth()));
+        midiCardBounds_ = col;
+        if (midiCardBounds_.getHeight() > 80) {
+            auto card = midiCardBounds_.reduced(16, 14);
+            auto hdrRow = card.removeFromTop(24);
+            resetKeysButton_.setBounds(hdrRow.removeFromRight(84));
+            hdrRow.removeFromRight(10);
+            keyboardShortcutsToggle_.setBounds(hdrRow.removeFromRight(154));
+            midiSectionLabel_.setBounds(hdrRow);
+
+            card.removeFromTop(10);
+            auto devRow = card.removeFromTop(rowH);
+            midiInputLabel_.setBounds(devRow.removeFromLeft(90));
+            refreshMidiButton_.setBounds(devRow.removeFromRight(82));
+            devRow.removeFromRight(8);
+            midiInputBox_.setBounds(devRow);
+
+            card.removeFromTop(6);
+            auto profRow = card.removeFromTop(rowH);
+            midiProfileLabel_.setBounds(profRow.removeFromLeft(90));
+            midiProfileBox_.setBounds(profRow);
+
+            card.removeFromTop(5);
+            midiStatusLabel_.setBounds(card.removeFromTop(18));
+
+            card.removeFromTop(6);
+            auto addRow = card.removeFromTop(rowH);
+            addControlLabel_.setBounds(addRow.removeFromLeft(90));
+            addControlBox_.setBounds(addRow);
+
+            card.removeFromTop(8);
+            midiRowsViewport_.setBounds(card);
+            layoutMidiRows();
+        }
+    } else if (activeTab_ == SettingsTab::StageDisplay) {
+        auto col = fullArea.withWidth(std::min(840, fullArea.getWidth()));
+        stageDisplayCardBounds_ = col.removeFromTop(std::min(220, col.getHeight()));
+        if (stageDisplayCardBounds_.getHeight() >= 120) {
+            auto card = stageDisplayCardBounds_.reduced(16, 14);
+
+            if (stageQrCode_) {
+                const int qrW = std::min(168, std::max(110, card.getHeight() - 8));
+                auto qrSlot = card.removeFromRight(qrW);
+                card.removeFromRight(16);
+                stageQrCode_->setBounds(qrSlot);
+            }
+
+            auto hdrRow = card.removeFromTop(22);
+            stageStatusBadgeLabel_.setBounds(hdrRow.removeFromRight(160));
+            stageSectionLabel_.setBounds(hdrRow);
+
+            card.removeFromTop(10);
+            auto topCtrlRow = card.removeFromTop(28);
+            stageConfigureViewsButton_.setBounds(topCtrlRow.removeFromRight(136));
+            topCtrlRow.removeFromRight(8);
+            stagePortEditor_.setBounds(topCtrlRow.removeFromRight(60));
+            topCtrlRow.removeFromRight(6);
+            stagePortLabel_.setBounds(topCtrlRow.removeFromRight(36));
+            topCtrlRow.removeFromRight(8);
+            stageEnableToggle_.setBounds(topCtrlRow);
+
+            card.removeFromTop(10);
+            auto presetRow = card.removeFromTop(28);
+            stagePresetLabel_.setBounds(presetRow.removeFromLeft(44));
+            stageOpenBrowserButton_.setBounds(presetRow.removeFromRight(62));
+            presetRow.removeFromRight(6);
+            stageCopyUrlButton_.setBounds(presetRow.removeFromRight(82));
+            presetRow.removeFromRight(8);
+            stagePresetBox_.setBounds(presetRow);
+
+            card.removeFromTop(10);
+            auto scrollRow = card.removeFromTop(26);
+            stageClickScrollLabel_.setBounds(scrollRow.removeFromLeft(84));
+            stageClickScrollEditor_.setBounds(scrollRow.removeFromLeft(64));
+            scrollRow.removeFromLeft(8);
+            stageClickScrollHintLabel_.setBounds(scrollRow);
+
+            card.removeFromTop(10);
+            stageUrlLabel_.setBounds(card.removeFromTop(20));
+        }
     }
 }
 

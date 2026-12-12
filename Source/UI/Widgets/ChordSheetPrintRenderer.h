@@ -220,17 +220,38 @@ public:
         float printFontPt = 10.5f;
         bool twoColumns = false;
         int songNumber = 0; // Optional 1-indexed set position prefix (e.g. "1. Song Title")
+        std::string chordFlow; // Optional app-controlled flow (unique sections shown once + Flow roadmap)
     };
 
     void build(const Config& cfg) {
         cfg_ = cfg;
+        snapshotDocMetadata(cfg.doc);
+        ChordProDocument flowedDoc;
+        if (cfg.doc && !cfg.chordFlow.empty()) {
+            flowedDoc = ChordProParser::applyFlow(*cfg.doc, cfg.chordFlow, false);
+            cfg_.doc = &flowedDoc;
+            flowRoadmap_ = buildFlowRoadmap(flowedDoc.flow);
+        } else {
+            flowRoadmap_.clear();
+        }
         rebuildPages(cfg_.twoColumns);
+        cfg_.doc = nullptr; // Never retain external pointer past build()
     }
 
     int countPagesForLayout(const Config& cfg, bool testTwoColumns) {
         cfg_ = cfg;
         cfg_.twoColumns = testTwoColumns;
+        snapshotDocMetadata(cfg.doc);
+        ChordProDocument flowedDoc;
+        if (cfg.doc && !cfg.chordFlow.empty()) {
+            flowedDoc = ChordProParser::applyFlow(*cfg.doc, cfg.chordFlow, false);
+            cfg_.doc = &flowedDoc;
+            flowRoadmap_ = buildFlowRoadmap(flowedDoc.flow);
+        } else {
+            flowRoadmap_.clear();
+        }
         rebuildPages(testTwoColumns);
+        cfg_.doc = nullptr; // Never retain external pointer past countPagesForLayout()
         return std::max(1, static_cast<int>(pages_.size()));
     }
 
@@ -257,13 +278,13 @@ public:
     void drawPageInA4Points(juce::Graphics& g,
                             int pageIndex,
                             const juce::String& footerOverride = {}) const {
-        const std::string rawTitle = (cfg_.doc && !cfg_.doc->title.empty())
-            ? cfg_.doc->title
+        const std::string rawTitle = !docTitle_.empty()
+            ? docTitle_
             : (!cfg_.title.empty() ? cfg_.title : "Chord Sheet");
         const std::string titleStr = (cfg_.songNumber > 0)
             ? (std::to_string(cfg_.songNumber) + ". " + rawTitle)
             : rawTitle;
-        const std::string artistStr = (cfg_.doc && !cfg_.doc->artist.empty()) ? cfg_.doc->artist : cfg_.artist;
+        const std::string artistStr = !docArtist_.empty() ? docArtist_ : cfg_.artist;
 
         // Page header
         if (pageIndex == 0) {
@@ -278,13 +299,13 @@ public:
                 }
                 pills.emplace_back(kTxt, juce::Colour(0xFF1D4ED8));
             }
-            const std::string tempoStr = (cfg_.doc && !cfg_.doc->tempo.empty()) ? cfg_.doc->tempo : cfg_.tempo;
+            const std::string tempoStr = !cfg_.tempo.empty() ? cfg_.tempo : docTempo_;
             if (!tempoStr.empty()) {
                 juce::String t = juce::String::fromUTF8(tempoStr.c_str());
                 if (!t.containsIgnoreCase("bpm")) t += " BPM";
                 pills.emplace_back(t, juce::Colour(0xFF334155));
             }
-            const std::string timeStr = (cfg_.doc && !cfg_.doc->timeSignature.empty()) ? cfg_.doc->timeSignature : cfg_.timeSig;
+            const std::string timeStr = !docTimeSig_.empty() ? docTimeSig_ : cfg_.timeSig;
             if (!timeStr.empty()) {
                 pills.emplace_back(juce::String::fromUTF8(timeStr.c_str()), juce::Colour(0xFF334155));
             }
@@ -294,8 +315,8 @@ public:
                     capoPill += " (" + juce::String::fromUTF8(cfg_.capoKey.c_str()) + ")";
                 }
                 pills.emplace_back(capoPill, juce::Colour(0xFFB45309));
-            } else if (cfg_.doc && !cfg_.doc->capo.empty()) {
-                pills.emplace_back("Capo " + juce::String::fromUTF8(cfg_.doc->capo.c_str()), juce::Colour(0xFFB45309));
+            } else if (!docCapo_.empty()) {
+                pills.emplace_back("Capo " + juce::String::fromUTF8(docCapo_.c_str()), juce::Colour(0xFFB45309));
             }
 
             const juce::Font pillFont { juce::FontOptions(8.8f, juce::Font::bold) };
@@ -332,6 +353,18 @@ public:
 
             g.setColour(juce::Colour(0xFF1E293B));
             g.fillRect(kMarginX, headerTop + 43.0f, kA4W - 2.0f * kMarginX, 1.4f);
+
+            if (flowRoadmap_.isNotEmpty()) {
+                juce::Rectangle<float> flowStrip(kMarginX, headerTop + 47.0f, kA4W - 2.0f * kMarginX, 15.0f);
+                g.setColour(juce::Colour(0xFFF1F5F9));
+                g.fillRoundedRectangle(flowStrip, 3.0f);
+                g.setColour(juce::Colour(0xFFCBD5E1));
+                g.drawRoundedRectangle(flowStrip, 3.0f, 0.6f);
+                g.setColour(juce::Colour(0xFF334155));
+                g.setFont(juce::FontOptions(8.2f, juce::Font::bold));
+                g.drawText(flowRoadmap_, flowStrip.reduced(6.0f, 0.0f).toNearestInt(),
+                           juce::Justification::centredLeft, true);
+            }
         } else {
             g.setColour(juce::Colour(0xFF64748B));
             g.setFont(juce::FontOptions(8.5f, juce::Font::bold));
@@ -354,8 +387,8 @@ public:
             const float lyricAscent = lyricFont_.getAscent();
 
             for (const auto& ps : page.placed) {
-                if (!ps.sec) continue;
-                const auto& sec = *ps.sec;
+                if (ps.sectionIndex >= sections_.size()) continue;
+                const auto& sec = sections_[ps.sectionIndex];
                 const float sx = ps.x;
                 const float sy = ps.y;
 
@@ -497,10 +530,26 @@ private:
     };
 
     struct PlacedSection {
-        const PrintSection* sec = nullptr;
+        size_t sectionIndex = 0;
         float x = 0.0f;
         float y = 0.0f;
     };
+
+    void snapshotDocMetadata(const ChordProDocument* doc) {
+        if (doc) {
+            docTitle_ = doc->title;
+            docArtist_ = doc->artist;
+            docTempo_ = doc->tempo;
+            docTimeSig_ = doc->timeSignature;
+            docCapo_ = doc->capo;
+        } else {
+            docTitle_.clear();
+            docArtist_.clear();
+            docTempo_.clear();
+            docTimeSig_.clear();
+            docCapo_.clear();
+        }
+    }
 
     struct PrintPage {
         std::vector<PlacedSection> placed;
@@ -728,7 +777,7 @@ private:
             sections_.push_back(std::move(sec));
         }
 
-        const float page1BodyTop = kMarginTop + 56.0f;
+        const float page1BodyTop = kMarginTop + (flowRoadmap_.isNotEmpty() ? 70.0f : 56.0f);
         const float contBodyTop = kMarginTop + 22.0f;
         const float bodyBottom = kA4H - kMarginBot - 12.0f;
         const float page1BodyH = bodyBottom - page1BodyTop;
@@ -741,13 +790,14 @@ private:
         if (!useTwoCols) {
             PrintPage cur;
             float y = page1BodyTop;
-            for (const auto& sec : sections_) {
+            for (size_t i = 0; i < sections_.size(); ++i) {
+                const auto& sec = sections_[i];
                 if (!cur.placed.empty() && y + sec.height > bodyBottom) {
                     pages_.push_back(std::move(cur));
                     cur = PrintPage{};
                     y = contBodyTop;
                 }
-                cur.placed.push_back({ &sec, kMarginX, y });
+                cur.placed.push_back({ i, kMarginX, y });
                 y += sec.height;
             }
             if (!cur.placed.empty()) pages_.push_back(std::move(cur));
@@ -779,12 +829,12 @@ private:
             PrintPage page;
             float yL = page1BodyTop;
             for (size_t i = 0; i < bestSplit && i < sections_.size(); ++i) {
-                page.placed.push_back({ &sections_[i], kMarginX, yL });
+                page.placed.push_back({ i, kMarginX, yL });
                 yL += sections_[i].height;
             }
             float yR = page1BodyTop;
             for (size_t i = bestSplit; i < sections_.size(); ++i) {
-                page.placed.push_back({ &sections_[i], rightX, yR });
+                page.placed.push_back({ i, rightX, yR });
                 yR += sections_[i].height;
             }
             if (bestSplit < sections_.size()) {
@@ -804,7 +854,8 @@ private:
         float y = pageTop;
         float maxColBottom = pageTop;
 
-        for (const auto& sec : sections_) {
+        for (size_t i = 0; i < sections_.size(); ++i) {
+            const auto& sec = sections_[i];
             if (!cur.placed.empty() && y + sec.height > bodyBottom) {
                 if (col == 0) {
                     col = 1;
@@ -827,7 +878,7 @@ private:
                 cur.hasDivider = true;
                 cur.dividerX = divX;
             }
-            cur.placed.push_back({ &sec, x, y });
+            cur.placed.push_back({ i, x, y });
             y += sec.height;
             maxColBottom = std::max(maxColBottom, y);
         }
@@ -840,7 +891,25 @@ private:
         }
     }
 
+    static juce::String buildFlowRoadmap(const std::string& resolvedFlow) {
+        const auto toks = ChordProParser::parseFlowTokens(resolvedFlow);
+        if (toks.empty()) return {};
+        juce::String out = "Flow: ";
+        const juce::String arrow = juce::String::fromUTF8("  \xE2\x86\x92  ");
+        for (size_t i = 0; i < toks.size(); ++i) {
+            if (i > 0) out += arrow;
+            out += juce::String::fromUTF8(toks[i].c_str());
+        }
+        return out;
+    }
+
     Config cfg_;
+    juce::String flowRoadmap_;
+    std::string docTitle_;
+    std::string docArtist_;
+    std::string docTempo_;
+    std::string docTimeSig_;
+    std::string docCapo_;
     juce::Font lyricFont_ { juce::FontOptions(10.5f) };
     juce::Font chordFont_ { juce::FontOptions(10.0f, juce::Font::bold) };
     juce::Font capoChordFont_ { juce::FontOptions(9.0f, juce::Font::plain) };

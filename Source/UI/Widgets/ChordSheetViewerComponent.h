@@ -40,6 +40,12 @@ public:
     void setTwoColumnLayout(bool enabled, bool explicitUserChoice = true);
     bool isTwoColumnLayout() const { return twoColumnLayout_; }
 
+    void setShowHeaderBar(bool show);
+    bool isShowingHeaderBar() const { return showHeaderBar_; }
+
+    void setShowEditButton(bool show);
+    bool isShowingEditButton() const { return showEditButton_; }
+
     void setPrintableMode(bool enabled);
     bool isPrintableMode() const { return printableMode_; }
     bool isPrintableTwoColumns() const { return printableTwoColumns_; }
@@ -48,8 +54,23 @@ public:
     std::string getPrintableCapoKey() const;
     void setPrintableFontSizePt(float pt);
     float getPrintableFontSizePt() const { return printFontSizePt_; }
+    struct ChordFlowOption {
+        std::string label;
+        std::string chordFlow;
+    };
+
     void setSavedPrintSettings(const SongPrintSettings& settings);
     SongPrintSettings getSavedPrintSettings() const { return savedPrintSettings_; }
+    void setChartMetadata(const std::string& chartTitle, const std::string& chartVersion);
+    std::string getChartTitle() const;
+    std::string getChartVersion() const;
+    bool areChartMetadataEditorsVisible() const { return chartTitleEditor_.isVisible() && chartVersionEditor_.isVisible(); }
+    void setFlowOptions(std::vector<ChordFlowOption> options, int initialIndex = 0);
+    void setSelectedFlowIndex(int index);
+    int getSelectedFlowIndex() const { return selectedFlowIndex_; }
+    void setUseArrangementFlow(bool enabled);
+    bool isUsingArrangementFlow() const { return selectedFlowIndex_ > 0; }
+    std::string getActivePrintableChordFlow() const;
     int getPrintablePageCount() const;
     void fitPrintableToOnePage();
     void printCurrentPrintablePages();
@@ -72,8 +93,16 @@ public:
 
     // Called when user saves edits or a new manual chart. Returns true on success.
     std::function<bool(const std::string& newRawText, std::string* errorOut)> onSaveText;
+    // Called whenever the user edits the chord sheet's Title or Version in the window header.
+    // Returns false (setting errorOut) if rejected (e.g. duplicate version name on the same song).
+    std::function<bool(const std::string& newTitle, const std::string& newVersion, std::string* errorOut)> onChartMetadataChanged;
+    // Optional validator for version uniqueness on unsaved new charts.
+    std::function<bool(const std::string& version, std::string* errorOut)> onValidateChartVersion;
     // Called whenever the user edits Printable View settings (columns, font size, capo, key).
     std::function<void(const SongPrintSettings&)> onPrintSettingsChanged;
+    // Optional: if set, clicking Edit in View mode invokes this instead of toggling inline edit mode
+    // (used by the embedded preview in LibraryView to open the full-size editor window).
+    std::function<void()> onEditRequested;
     std::function<void()> onReplaceClicked;
     std::function<void()> onCloseClicked;
 
@@ -93,22 +122,36 @@ private:
     void updateReconvertButtonStyle();
     void updatePrintablePageBadge();
     void notifyPrintSettingsChanged();
+    int computeHeaderBadgesLeftX() const;
+    void layoutHeaderMetadataEditors();
+    void handleHeaderMetadataEdited();
     void showAddSectionMenu();
     void refreshCanvas();
+    std::string getSongReferenceKey() const;
+    int getEffectiveChordTransposeSemitones() const;
     void flushLivePreview();
     void timerCallback() override;
     void insertSnippet(const juce::String& snippet, int cursorOffsetFromEnd = 0);
     void handleCancelEdit();
 
     ChordProDocument document_;
+    ChordProDocument viewFlowDocument_;
     std::string savedRawText_;
     std::string fallbackTitle_;
     std::string fallbackArtist_;
     std::string fallbackTempo_;
     std::string fallbackTimeSig_;
+    std::string chartTitle_;
+    std::string chartVersion_;
+    std::string lastValidChartTitle_;
+    std::string lastValidChartVersion_;
+    std::string versionErrorMsg_;
+    bool hasChartMetadata_ = false;
+    juce::Rectangle<int> headerDashBounds_;
     std::string initialTargetKey_;
     std::string baseKey_;          // Document's original key (or song's key if chart omitted {key:})
-    int transposeSemitones_ = 0;   // Semitone shift relative to baseKey_
+    int chartKeyOffset_ = 0;       // Semitones from chart's {key:} to the song's key (Transpose 0)
+    int transposeSemitones_ = 0;   // User transpose offset (-5..+6) relative to the song's key
     int savedTransposeSemitones_ = 0;
     int prePrintableTransposeSemitones_ = 0;
     bool prePrintablePreferFlats_ = false;
@@ -119,25 +162,36 @@ private:
     bool printableTwoColumns_ = false;
     int printableCapoFret_ = 0;
     SongPrintSettings savedPrintSettings_;
+    std::vector<ChordFlowOption> flowOptions_;
+    int selectedFlowIndex_ = 0;
+    int preferredFlowIndex_ = 0;
     bool userExplicitColumnChoice_ = false;
     bool printableMode_ = false;
     bool editMode_ = false;
     bool visualEditMode_ = true;
     bool isNewChart_ = false;
+    bool showHeaderBar_ = true;
+    bool showEditButton_ = true;
+
+    // Header editable chart title & version controls
+    juce::TextEditor chartTitleEditor_;
+    juce::TextEditor chartVersionEditor_;
 
     // View-mode toolbar controls
-    juce::Label keyLabel_{{}, "Key:"};
+    juce::Label keyLabel_{{}, "Transpose:"};
     juce::ComboBox keyCombo_;
     juce::TextButton transposeDownBtn_{"-"};
     juce::TextButton transposeUpBtn_{"+"};
-    juce::TextButton resetKeyBtn_{"Orig"};
+    juce::TextButton resetKeyBtn_{"Reset"};
+    juce::Label textSizeLabel_{{}, "Text:"};
     juce::TextButton fontDownBtn_{"A-"};
     juce::TextButton fontUpBtn_{"A+"};
     juce::ToggleButton twoColToggle_{"2 Columns"};
     juce::Label capoLabel_{{}, "Capo:"};
     juce::ComboBox capoCombo_;
+    juce::ToggleButton useArrangementFlowToggle_{"Use Arrangement flow"};
     juce::TextButton printableBtn_{"Printable Version"};
-    juce::TextButton fitOnePageBtn_{"Fit 1 Page"};
+    juce::TextButton fitOnePageBtn_{"Fit to 1 Page"};
     juce::Label printPageBadgeLabel_;
     juce::TextButton printPdfBtn_{"Print / PDF..."};
     juce::TextButton exitPrintableBtn_{"Back to View"};

@@ -10,12 +10,12 @@ class TracksApplication : public juce::JUCEApplication {
 public:
     TracksApplication() = default;
 
-    const juce::String getApplicationName() override       { return "Tracks"; }
+    const juce::String getApplicationName() override       { return "MDinabox"; }
     const juce::String getApplicationVersion() override    { return "1.0.0"; }
     bool moreThanOneInstanceAllowed() override             { return true; }
 
     void initialise(const juce::String& /*commandLine*/) override {
-        setMacDockIconFromPngData(BinaryData::TracksIcon_png, BinaryData::TracksIcon_pngSize);
+        setMacDockIconFromPngData(BinaryData::MDinaboxIcon_png, BinaryData::MDinaboxIcon_pngSize);
         mainWindow_ = std::make_unique<MainWindow>(getApplicationName());
     }
 

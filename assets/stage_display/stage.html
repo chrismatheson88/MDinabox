@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<title>Tracks Stage Display</title>
+<title>MDinabox Stage Display</title>
 <style>
   :root {
     --bg: #12141c;
@@ -377,6 +377,139 @@
   .preset-card .desc { font-size: 12.5px; color: var(--muted); line-height: 1.4; }
   .preset-card .slug { margin-top: 4px; font-size: 11px; font-family: monospace; color: var(--sky); opacity: 0.85; }
 
+  /* Continuous Vertical Chord Sheets Mode (Printable 1/2-col layout + dark Band Chords styling, manual scroll) */
+  body.sheet-mode .stage-col { padding: 0; gap: 0; }
+  .sheets-deck {
+    flex: 1; min-height: 0; width: 100%;
+    overflow-y: auto; overflow-x: hidden;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-y: contain;
+    background: var(--bg);
+    padding-bottom: 72px;
+  }
+  .sheet-page {
+    width: 100%;
+    display: flex; flex-direction: column;
+    padding: 0 0 24px;
+    background: var(--bg);
+    position: relative;
+  }
+  .sheet-header {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 11px 20px;
+    background: var(--panel);
+    border-top: 2px solid var(--border);
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  .sheet-page:first-child .sheet-header { border-top: none; }
+  .sheet-header-left { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+  .sheet-num {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-width: 24px; height: 24px; padding: 0 7px; border-radius: 6px;
+    font-size: 12px; font-weight: 800;
+    background: rgba(59, 130, 246, 0.22); border: 1px solid rgba(59, 130, 246, 0.65); color: #93c5fd;
+    flex-shrink: 0;
+  }
+  .sheet-title-wrap { min-width: 0; display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+  .sheet-title {
+    font-size: 20px; font-weight: 800; color: var(--text);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%;
+  }
+  .sheet-artist {
+    font-size: 13px; color: var(--muted);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .sheet-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; flex-shrink: 0; }
+  .sheet-pills .pill { padding: 3px 8px; font-size: 12px; }
+  .pill.live-now-pill {
+    background: rgba(16, 185, 129, 0.22); border-color: rgba(16, 185, 129, 0.72); color: #6ee7b7;
+  }
+  .sheet-flow {
+    display: flex; align-items: center; gap: 8px;
+    padding: 6px 20px; background: var(--panel-alt);
+    border-bottom: 1px solid rgba(44, 50, 68, 0.65);
+    font-size: 12px; color: var(--muted); flex-shrink: 0;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .sheet-flow-tag {
+    padding: 1px 6px; border-radius: 4px; font-size: 10px; font-weight: 800; letter-spacing: 0.06em;
+    background: rgba(125, 211, 252, 0.14); border: 1px solid rgba(125, 211, 252, 0.4); color: var(--sky);
+    flex-shrink: 0;
+  }
+  .sheet-flow-steps {
+    overflow: hidden; text-overflow: ellipsis; color: #cbd5e1; font-weight: 600;
+  }
+  .sheet-body {
+    padding: 12px 20px 4px; position: relative;
+  }
+  .sheet-columns {
+    display: flex; align-items: flex-start; gap: 22px; width: 100%;
+  }
+  .sheet-col {
+    flex: 1 1 0; min-width: 0;
+  }
+  .sheet-columns.cols-2 .sheet-col:last-child {
+    border-left: 1px solid rgba(44, 50, 68, 0.75);
+    padding-left: 20px;
+  }
+  .sheet-sec {
+    margin-bottom: var(--sheet-sec-gap, 12px);
+    break-inside: avoid;
+  }
+  .sheet-sec:last-child { margin-bottom: 0; }
+  .sheet-sec .tp-title-pill {
+    font-size: var(--sheet-hdr-size, 11px);
+    padding: 2px 8px;
+    margin-bottom: var(--sheet-hdr-gap, 5px);
+  }
+  .sheet-sec .tp-lines.indent-chorus { border-left-width: 3px; padding-left: 10px; }
+  .sheet-sec .tp-lines.indent-bridge { border-left-width: 3px; padding-left: 10px; }
+  .sheet-sec .tp-line {
+    margin-bottom: var(--sheet-line-gap, 6px);
+    row-gap: var(--sheet-line-gap, 6px);
+    line-height: 1.15;
+  }
+  .sheet-sec .tp-chord { font-size: var(--sheet-chord-size, 16px); }
+  .sheet-sec .tp-lyric { font-size: var(--sheet-lyric-size, 18px); }
+  .sheet-sec .tp-comment { font-size: calc(var(--sheet-lyric-size, 18px) * 0.74); margin-bottom: 0.25em; }
+  .sheet-sec .tp-tab { font-size: calc(var(--sheet-lyric-size, 18px) * 0.68); }
+  .sheet-sec .tp-grid-row { margin-bottom: 4px; max-width: none; }
+  .sheet-sec .tp-grid-bar { padding: 0.16em 0.42em; min-height: 1.5em; }
+  .sheet-sec .tp-grid-beat { font-size: var(--sheet-chord-size, 16px); }
+  .sheet-sec .tp-grid-note-pill { font-size: calc(var(--sheet-chord-size, 16px) * 0.72); }
+  .sheet-sec .tp-blank { height: calc(var(--sheet-line-gap, 6px) * 0.85); }
+  .sheet-empty {
+    height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    color: var(--muted); gap: 6px; text-align: center; padding: 24px;
+  }
+
+  .sheets-pager {
+    position: fixed; left: 14px; bottom: 14px; z-index: 30;
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 4px 6px; border-radius: 999px;
+    background: rgba(25, 28, 38, 0.90); border: 1px solid var(--border);
+    backdrop-filter: blur(8px);
+  }
+  .sheets-pager button {
+    height: 32px; min-width: 34px; padding: 0 10px; border-radius: 999px;
+    border: 1px solid transparent; background: transparent; color: var(--text);
+    font-size: 13px; font-weight: 700; cursor: pointer;
+    touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+  }
+  .sheets-pager button:hover:not(:disabled) { background: rgba(59, 130, 246, 0.22); border-color: rgba(59, 130, 246, 0.5); }
+  .sheets-pager button:disabled { opacity: 0.35; cursor: default; }
+  .sheets-pager-label {
+    font-size: 12.5px; font-weight: 700; color: var(--muted); padding: 0 6px; white-space: nowrap;
+  }
+  .sheets-pager .jump-live-btn {
+    background: rgba(16, 185, 129, 0.18); border-color: rgba(16, 185, 129, 0.65); color: #6ee7b7;
+    margin-left: 2px;
+  }
+
+  .setlist-item.clickable { cursor: pointer; }
+  .setlist-item.clickable:hover { background: rgba(59, 130, 246, 0.14); }
+
   @media (max-width: 780px) {
     .setlist-sidebar { display: none !important; }
     .stage-col { padding: 8px 10px; gap: 8px; }
@@ -386,6 +519,13 @@
     .banner-cd { font-size: 11px; padding: 1px 6px; }
     .song-header { padding: 9px 12px; }
     .song-title { font-size: 17px; }
+    .sheet-page { padding: 0 0 20px; }
+    .sheet-header { padding: 9px 12px; }
+    .sheet-flow { padding: 5px 12px; }
+    .sheet-body { padding: 10px 12px 4px; }
+    .sheet-title { font-size: 17px; }
+    .sheet-columns.cols-2 .sheet-col:last-child { padding-left: 12px; }
+    .sheet-columns { gap: 12px; }
   }
 </style>
 </head>
@@ -393,7 +533,7 @@
 <div class="app">
   <div id="songHeader" class="song-header">
     <div class="song-meta-left">
-      <div id="songTitle" class="song-title">Waiting for Tracks...</div>
+      <div id="songTitle" class="song-title">Waiting for MDinabox...</div>
       <div id="songArtist" class="song-artist"></div>
     </div>
     <div class="song-pills">
@@ -448,13 +588,21 @@
         <div id="scrollContent" class="scroll-content"></div>
         <div id="tpEmpty" class="tp-empty hidden">
           <strong style="font-size:18px;color:var(--text);">No chord sheet attached</strong>
-          <span>Import or create a ChordPro chart in Tracks Song Library.</span>
+          <span>Import or create a ChordPro chart in MDinabox Song Library.</span>
         </div>
       </div>
+
+      <div id="sheetsDeck" class="sheets-deck hidden"></div>
     </main>
   </div>
 </div>
 
+<div id="sheetsPager" class="sheets-pager hidden">
+  <button id="sheetPrevBtn" title="Previous Song">&#8249;</button>
+  <span id="sheetPagerLabel" class="sheets-pager-label">Song 1 / 1</span>
+  <button id="sheetNextBtn" title="Next Song">&#8250;</button>
+  <button id="sheetJumpLiveBtn" class="jump-live-btn hidden" title="Jump to currently active song in MDinabox">Live</button>
+</div>
 <button id="autoScrollBtn" class="autoscroll-btn active hidden" title="Toggle Auto-Scroll (scrolling manually turns Auto-Scroll off)">
   <span class="as-dot"></span><span id="autoScrollLabel">Auto-Scroll</span>
 </button>
@@ -464,6 +612,14 @@
   <div id="chordModeRow" class="drawer-row">
     <label for="chordModeSelect">Display</label>
     <select id="chordModeSelect"></select>
+  </div>
+  <div id="sheetColsRow" class="drawer-row hidden">
+    <label for="sheetColsSelect">Columns</label>
+    <select id="sheetColsSelect">
+      <option value="auto">Auto (Fit 1 Screen)</option>
+      <option value="1">1 Column</option>
+      <option value="2">2 Columns</option>
+    </select>
   </div>
   <div id="capoRow" class="drawer-row">
     <label for="capoSelect">Personal Capo</label>
@@ -505,12 +661,12 @@
 </div>
 
 <div id="launcher" class="launcher hidden">
-  <div class="launcher-brand">TRACKS STAGE DISPLAY</div>
+  <div class="launcher-brand">MDINABOX STAGE DISPLAY</div>
   <h1>Choose a Stage View</h1>
   <div id="launcherLivePill" class="launcher-live-pill hidden"></div>
   <p>Select a read-only display preset for this device</p>
   <div id="presetGrid" class="preset-grid"></div>
-  <a href="/help" style="margin-top:14px;font-size:13px;color:var(--sky);text-decoration:none;opacity:0.85;">Open Tracks User Guide &amp; Printable Manual &rarr;</a>
+  <a href="/help" style="margin-top:14px;font-size:13px;color:var(--sky);text-decoration:none;opacity:0.85;">Open MDinabox User Guide &amp; Printable Manual &rarr;</a>
 </div>
 
 <script>
@@ -573,20 +729,108 @@
   let autoScrollEnabled = true;
   let manualFocalY = 0;
   let lastAutoFocalY = 0;
+  let lastAppliedFocalY = 0;
+  let clickLoopAnchorActive = false;
+  let clickLoopBarOffset = 0;
+  let clickLoopSecOffset = 0;
+  let clickLoopAnchorFocalY = 0;
+  let lastTickPlaying = false;
+  let lastTickBars = 0;
+  let lastClickLoopMode = false;
+  let lastHalfwayBlockIdx = 0;
   let lastSongIdentity = '';
+  let lastSheetsContentKey = '';
+  let sheetPages = [];
+  let currentSheetIndex = 0;
+  let sheetsInitializedForSetlist = false;
   let touchMomentumVel = 0;
   let lastAnimMs = performance.now();
 
   const localPrefs = loadLocalPrefs();
 
+  function isClickLoopMode() {
+    return !!(songData && songData.clickLoopMode);
+  }
+
+  function clearClickLoopAnchor() {
+    clickLoopAnchorActive = false;
+    clickLoopBarOffset = 0;
+    clickLoopSecOffset = 0;
+    clickLoopAnchorFocalY = 0;
+  }
+
+  function computeClickElapsedSec(bars) {
+    const bpb = Math.max(1, (tickData && tickData.beatsPerBar) ? tickData.beatsPerBar : 4);
+    const effBpb = (tickData && tickData.compoundMeter) ? (bpb / 3.0) : bpb;
+    const tempo = Math.max(20, (tickData && tickData.tempo) ? tickData.tempo : ((songData && songData.tempo) ? songData.tempo : 120));
+    const secPerBar = (60.0 / tempo) * Math.max(1, effBpb);
+    return Math.max(0, (bars - 2.0) * secPerBar);
+  }
+
+  function focalYToVirtualBar(focalY) {
+    if (!blockGeom.length) return 2.0;
+    let firstVis = 0;
+    while (firstVis + 1 < blockGeom.length && blockGeom[firstVis].blk.isPreSong) firstVis++;
+    if (focalY <= blockGeom[firstVis].startBoundaryY) {
+      return blockGeom[firstVis].blk.startBar;
+    }
+    const lastG = blockGeom[blockGeom.length - 1];
+    if (focalY >= lastG.endBoundaryY) {
+      return lastG.blk.endBar;
+    }
+    for (let i = firstVis; i < blockGeom.length; i++) {
+      const g = blockGeom[i];
+      if (g.blk.isPreSong) continue;
+      if (focalY >= g.startBoundaryY && focalY <= g.endBoundaryY) {
+        const spanPx = Math.max(0.001, g.endBoundaryY - g.startBoundaryY);
+        const t = Math.max(0, Math.min(1, (focalY - g.startBoundaryY) / spanPx));
+        return g.blk.startBar + t * Math.max(1, g.blk.endBar - g.blk.startBar);
+      }
+    }
+    return lastG.blk.endBar;
+  }
+
+  function anchorClickLoopToFocalY(focalY, currentBarsOpt) {
+    if (!blockGeom.length) return;
+    const { minY, maxY } = getTeleprompterScrollBounds();
+    const clampedY = Math.max(minY, Math.min(maxY, focalY));
+    const isPlaying = !!(tickData && tickData.playing);
+    const bars = (typeof currentBarsOpt === 'number') ? currentBarsOpt : getInterpolatedBars(performance.now());
+    clickLoopAnchorActive = true;
+    clickLoopAnchorFocalY = clampedY;
+
+    if (songData && songData.hasStructuredTimeline) {
+      const virtualBar = focalYToVirtualBar(clampedY);
+      const baseBars = (isPlaying && bars >= 2.0) ? bars : 2.0;
+      clickLoopBarOffset = virtualBar - baseBars;
+    } else {
+      const firstY = blockGeom[0].startBoundaryY;
+      const lastY = blockGeom[blockGeom.length - 1].endBoundaryY;
+      const spanPx = Math.max(0.001, lastY - firstY);
+      const progress = Math.max(0, Math.min(1, (clampedY - firstY) / spanPx));
+      const scrollDurSec = Math.max(15, (songData && songData.clickScrollSeconds) ? songData.clickScrollSeconds : 240);
+      const targetElapsedSec = progress * scrollDurSec;
+      const baseElapsedSec = (isPlaying && bars >= 2.0) ? computeClickElapsedSec(bars) : 0.0;
+      clickLoopSecOffset = targetElapsedSec - baseElapsedSec;
+    }
+  }
+
   function setAutoScroll(enabled) {
     const next = !!enabled;
     if (autoScrollEnabled === next) return;
     if (!next) {
-      // Snapshot current auto-scroll focal position so disengaging has zero visual jump
-      manualFocalY = lastAutoFocalY;
+      // Snapshot current visual focal position so disengaging has zero visual jump
+      manualFocalY = lastAppliedFocalY;
+      touchMomentumVel = 0;
     } else {
       touchMomentumVel = 0;
+      if (isClickLoopMode()) {
+        // In Click Loop mode, resume scrolling smoothly from current position
+        anchorClickLoopToFocalY(manualFocalY);
+      } else {
+        // In Tracks / Guided Cues mode, jump straight back to live playback position
+        clearClickLoopAnchor();
+      }
     }
     autoScrollEnabled = next;
     updateAutoScrollButtonUi();
@@ -596,9 +840,17 @@
     const btn = document.getElementById('autoScrollBtn');
     const lbl = document.getElementById('autoScrollLabel');
     const wrap = document.getElementById('teleprompterWrap');
+    const clickLoop = isClickLoopMode();
     if (btn) {
       btn.classList.toggle('active', autoScrollEnabled);
       btn.setAttribute('aria-pressed', autoScrollEnabled ? 'true' : 'false');
+      btn.title = clickLoop
+        ? (autoScrollEnabled
+            ? 'Auto-Scroll ON (Click Loop) — manual scrolling continues from new position; tap to stop'
+            : 'Auto-Scroll OFF — tap to resume from current position')
+        : (autoScrollEnabled
+            ? 'Auto-Scroll ON — tap to pause (manual scrolling also pauses Auto-Scroll)'
+            : 'Auto-Scroll OFF — tap to jump back to current live position');
     }
     if (lbl) {
       lbl.textContent = autoScrollEnabled ? 'Auto-Scroll' : 'Manual Scroll';
@@ -619,10 +871,18 @@
 
   function applyManualScrollDelta(deltaPx) {
     if (!blockGeom.length || !Number.isFinite(deltaPx) || Math.abs(deltaPx) < 0.01) return;
+    const { minY, maxY } = getTeleprompterScrollBounds();
+    if (isClickLoopMode() && autoScrollEnabled) {
+      // Click Loop mode: keep Auto-Scroll ON and re-anchor timing to the new scrolled position
+      const nextY = Math.max(minY, Math.min(maxY, lastAppliedFocalY + deltaPx));
+      lastAppliedFocalY = nextY;
+      manualFocalY = nextY;
+      anchorClickLoopToFocalY(nextY);
+      return;
+    }
     if (autoScrollEnabled) {
       setAutoScroll(false);
     }
-    const { minY, maxY } = getTeleprompterScrollBounds();
     manualFocalY = Math.max(minY, Math.min(maxY, manualFocalY + deltaPx));
   }
 
@@ -630,7 +890,7 @@
     const p = window.location.pathname.replace(/\/+$/, '');
     if (p === '' || p === '/views' || p === '/index.html') return '';
     if (p.startsWith('/view/')) return decodeURIComponent(p.slice(6));
-    if (p === '/lyrics' || p === '/chords' || p === '/cues' || p === '/live') return p.slice(1);
+    if (p === '/lyrics' || p === '/chords' || p === '/sheets' || p === '/cues' || p === '/live') return p.slice(1);
     return '';
   }
 
@@ -667,10 +927,15 @@
     const chordMode = (!locked && localPrefs.chordMode && allowed.includes(localPrefs.chordMode))
       ? localPrefs.chordMode
       : baseMode;
-    const allowCapo = !locked && !!preset.showLyricsChords && chordMode !== 'lyrics';
+    const allowCapo = !locked && (!!preset.showLyricsChords || !!preset.sheetMode) && chordMode !== 'lyrics';
+    const rawCols = (!locked && (localPrefs.sheetCols === '1' || localPrefs.sheetCols === '2' || localPrefs.sheetCols === 'auto'))
+      ? localPrefs.sheetCols
+      : 'auto';
     return {
       ...preset,
+      sheetMode: !!preset.sheetMode,
       chordMode,
+      sheetCols: rawCols,
       capo: allowCapo ? (parseInt(localPrefs.capo || '0', 10) || 0) : 0,
       fontScale: locked ? 1.0 : (parseFloat(localPrefs.fontScale || '1.0') || 1.0),
       lineSpacing: locked ? 1.0 : (parseFloat(localPrefs.lineSpacing || '1.0') || 1.0)
@@ -680,6 +945,8 @@
   function syncDrawerOptions(preset, cfg) {
     const modeRow = document.getElementById('chordModeRow');
     const modeSel = document.getElementById('chordModeSelect');
+    const colsRow = document.getElementById('sheetColsRow');
+    const colsSel = document.getElementById('sheetColsSelect');
     const capoRow = document.getElementById('capoRow');
     const capoSel = document.getElementById('capoSelect');
     const spacingRow = document.getElementById('lineSpacingRow');
@@ -704,13 +971,20 @@
       modeSel.value = cfg.chordMode;
     }
 
-    const showCapo = !!preset.showLyricsChords && cfg.chordMode !== 'lyrics';
+    if (colsRow && colsSel) {
+      colsRow.classList.toggle('hidden', !cfg.sheetMode);
+      if (cfg.sheetMode) {
+        colsSel.value = cfg.sheetCols || 'auto';
+      }
+    }
+
+    const showCapo = (!!preset.showLyricsChords || !!preset.sheetMode) && cfg.chordMode !== 'lyrics';
     capoRow.classList.toggle('hidden', !showCapo);
     if (showCapo) {
       capoSel.value = String(cfg.capo || 0);
     }
     if (spacingRow) {
-      spacingRow.classList.toggle('hidden', !preset.showLyricsChords);
+      spacingRow.classList.toggle('hidden', !preset.showLyricsChords && !preset.sheetMode);
     }
   }
 
@@ -736,11 +1010,17 @@
       const card = document.createElement('button');
       card.className = 'preset-card';
       const parts = [];
-      if (p.showNowNextBanner) parts.push('NOW / NEXT');
-      if (p.showLyricsChords) parts.push(p.chordMode === 'lyrics' ? 'Lyrics Only' : (p.chordMode === 'chords' ? 'Chords Only' : 'Lyrics & Chords'));
-      if (p.showWaveformTimeline) parts.push('Waveform');
-      if (p.showBeatPulse) parts.push('Beat Pulse');
-      if (p.showSetlistSidebar) parts.push('Setlist');
+      if (p.sheetMode) {
+        parts.push('One-Screen Chord Sheets');
+        parts.push('Manual Song Scroll');
+        parts.push('No Auto-Scroll');
+      } else {
+        if (p.showNowNextBanner) parts.push('NOW / NEXT');
+        if (p.showLyricsChords) parts.push(p.chordMode === 'lyrics' ? 'Lyrics Only' : (p.chordMode === 'chords' ? 'Chords Only' : 'Lyrics & Chords'));
+        if (p.showWaveformTimeline) parts.push('Waveform');
+        if (p.showBeatPulse) parts.push('Beat Pulse');
+        if (p.showSetlistSidebar) parts.push('Setlist');
+      }
       card.innerHTML = `<div class="preset-card-top"><h3>${esc(p.name)}</h3><span class="arrow">&#8594;</span></div>` +
                        `<div class="desc">${esc(parts.join(' · ') || 'Minimal View')}</div>` +
                        `<div class="slug">/view/${esc(p.id)}</div>`;
@@ -765,6 +1045,7 @@
     const cfg = effectiveConfig(preset);
 
     document.body.classList.toggle('theme-black', cfg.theme === 'black');
+    document.body.classList.toggle('sheet-mode', !!cfg.sheetMode);
 
     const baseLyric = ({ small: 19, medium: 24, large: 31, xl: 40 })[cfg.fontSize] || 31;
     const baseChord = ({ small: 17, medium: 21, large: 27, xl: 34 })[cfg.fontSize] || 27;
@@ -779,35 +1060,52 @@
     const spacingBtn = document.getElementById('spacingResetBtn');
     if (spacingBtn) spacingBtn.textContent = cfg.lineSpacing.toFixed(1) + 'x';
 
-    document.getElementById('songHeader').classList.toggle('hidden', !cfg.showSongHeader);
-    document.getElementById('beatStrip').classList.toggle('hidden', !cfg.showBeatPulse);
+    const inSheetMode = !!cfg.sheetMode;
+    document.getElementById('songHeader').classList.toggle('hidden', inSheetMode || !cfg.showSongHeader);
+    document.getElementById('beatStrip').classList.toggle('hidden', inSheetMode || !cfg.showBeatPulse);
     document.getElementById('setlistSidebar').classList.toggle('hidden', !cfg.showSetlistSidebar);
-    document.getElementById('nowNextBanner').classList.toggle('hidden', !cfg.showNowNextBanner);
-    document.getElementById('waveformWrap').classList.toggle('hidden', !cfg.showWaveformTimeline);
-    document.getElementById('teleprompterWrap').classList.toggle('hidden', !cfg.showLyricsChords);
+    document.getElementById('nowNextBanner').classList.toggle('hidden', inSheetMode || !cfg.showNowNextBanner);
+    document.getElementById('waveformWrap').classList.toggle('hidden', inSheetMode || !cfg.showWaveformTimeline);
+    document.getElementById('teleprompterWrap').classList.toggle('hidden', inSheetMode || !cfg.showLyricsChords);
+    document.getElementById('sheetsDeck').classList.toggle('hidden', !inSheetMode);
 
     syncDrawerOptions(preset, cfg);
 
     const gearBtn = document.getElementById('gearBtn');
     const drawer = document.getElementById('settingsDrawer');
     const autoBtn = document.getElementById('autoScrollBtn');
+    const pagerEl = document.getElementById('sheetsPager');
     const hideGear = !!cfg.lockViewerControls || !activeSlug;
     gearBtn.classList.toggle('hidden', hideGear);
     if (cfg.lockViewerControls) drawer.classList.add('hidden');
     if (autoBtn) {
-      const showAutoBtn = !!cfg.showLyricsChords && !!activeSlug;
+      const showAutoBtn = !inSheetMode && !!cfg.showLyricsChords && !!activeSlug;
       autoBtn.classList.toggle('hidden', !showAutoBtn);
       autoBtn.classList.toggle('no-gear', hideGear);
       updateAutoScrollButtonUi();
     }
+    if (pagerEl) {
+      pagerEl.classList.toggle('hidden', !inSheetMode || !activeSlug);
+    }
 
     if (songData) {
       renderHeaderAndSetlist(cfg);
-      if (rebuildBlocks) {
+      if (inSheetMode) {
+        if (rebuildBlocks) {
+          buildSheetsDeckDom(cfg);
+        } else {
+          layoutAllSheetPages(cfg);
+    requestAnimationFrame(() => {
+      const p = getActivePreset();
+      if (p && p.sheetMode) layoutAllSheetPages(effectiveConfig(p));
+    });
+          updateSheetsLiveBadges();
+        }
+      } else if (rebuildBlocks) {
         buildTeleprompterDom(cfg);
       }
     }
-    if (tickData) {
+    if (tickData && !inSheetMode) {
       renderTickUi(cfg);
     }
   }
@@ -851,11 +1149,466 @@
     const entries = songData.setlist || [];
     entries.forEach((item, idx) => {
       const row = document.createElement('div');
-      row.className = 'setlist-item' + (idx === songData.activeSetlistIndex ? ' active' : '');
+      const isHighlighted = cfg.sheetMode ? (idx === currentSheetIndex) : (idx === songData.activeSetlistIndex);
+      row.className = 'setlist-item' + (isHighlighted ? ' active' : '') + (cfg.sheetMode ? ' clickable' : '');
       row.innerHTML = `<div class="setlist-item-title">${idx + 1}. ${esc(item.title)}</div>` +
                       `<div class="setlist-item-sub">${esc(item.tempo)} BPM · ${esc(item.key)} · ${esc(item.timeSignature)}</div>`;
+      if (cfg.sheetMode) {
+        row.onclick = () => scrollToSheetSong(idx, true);
+      }
       listEl.appendChild(row);
     });
+  }
+
+  function populateSectionLines(linesWrap, lines, mode, totalShift, preferFlats) {
+    const maxGridBars = (lines || []).reduce((m, l) =>
+      l.kind === 'grid' && l.bars ? Math.max(m, l.bars.length) : m, 0) || 4;
+
+    for (const ln of (lines || [])) {
+      if (ln.kind === 'blank') {
+        const b = document.createElement('div'); b.className = 'tp-blank'; linesWrap.appendChild(b);
+      } else if (ln.kind === 'comment') {
+        if (mode === 'chords') continue;
+        const c = document.createElement('div'); c.className = 'tp-comment'; c.textContent = ln.text; linesWrap.appendChild(c);
+      } else if (ln.kind === 'tab') {
+        if (mode === 'lyrics') continue;
+        const t = document.createElement('div'); t.className = 'tp-tab'; t.textContent = ln.text; linesWrap.appendChild(t);
+      } else if (ln.kind === 'grid') {
+        if (mode === 'lyrics' || !ln.bars || !ln.bars.length) continue;
+        const row = document.createElement('div'); row.className = 'tp-grid-row';
+        const barsWrap = document.createElement('div'); barsWrap.className = 'tp-grid-bars';
+        barsWrap.style.gridTemplateColumns = `repeat(${Math.max(ln.bars.length, maxGridBars)}, minmax(0, 1fr))`;
+        ln.bars.forEach((bar, bi) => {
+          const cell = document.createElement('div'); cell.className = 'tp-grid-bar';
+          if (bi === 0) {
+            if (bar.left === 'double') cell.classList.add('left-double');
+            else if (bar.left === 'repeat_start' || bar.left === 'repeat_both') cell.classList.add('left-repeat');
+          }
+          if (bar.right === 'double') cell.classList.add('right-double');
+          else if (bar.right === 'repeat_end' || bar.right === 'repeat_both') cell.classList.add('right-repeat');
+          if (bi + 1 < ln.bars.length && (ln.bars[bi + 1].left === 'repeat_start' || ln.bars[bi + 1].left === 'repeat_both')) {
+            cell.classList.add('right-repeat');
+          }
+          for (const bt of (bar.beats || [])) {
+            const sp = document.createElement('span');
+            if (bt.kind === 'chord') {
+              sp.className = 'tp-grid-beat chord';
+              sp.textContent = transposeChord(bt.text, totalShift, preferFlats);
+            } else if (bt.kind === 'slash') {
+              sp.className = 'tp-grid-beat slash';
+              sp.textContent = '/';
+            } else if (bt.kind === 'dot') {
+              sp.className = 'tp-grid-beat dot';
+              sp.textContent = '\u2022';
+            } else if (bt.kind === 'repeat_bar') {
+              sp.className = 'tp-grid-beat repeat-bar';
+              sp.textContent = '%';
+            } else {
+              sp.className = 'tp-grid-beat note';
+              sp.textContent = bt.text || '';
+            }
+            cell.appendChild(sp);
+          }
+          barsWrap.appendChild(cell);
+        });
+        row.appendChild(barsWrap);
+        if (ln.notes && ln.notes.length) {
+          const np = document.createElement('span');
+          np.className = 'tp-grid-note-pill';
+          np.textContent = ln.notes.join(' ');
+          row.appendChild(np);
+        }
+        linesWrap.appendChild(row);
+      } else if (ln.kind === 'lyric') {
+        const row = document.createElement('div'); row.className = 'tp-line';
+        if (mode === 'lyrics') {
+          const fullText = (ln.segments || []).map(s => s.lyric || '').join('').trim();
+          if (!fullText) continue;
+          const span = document.createElement('span'); span.className = 'tp-lyric'; span.textContent = fullText;
+          row.appendChild(span);
+        } else if (mode === 'chords') {
+          const chords = (ln.segments || []).filter(s => s.chord).map(s => transposeChord(s.chord, totalShift, preferFlats));
+          if (!chords.length) continue;
+          row.classList.add('chords-only');
+          for (const ch of chords) {
+            const sp = document.createElement('span'); sp.className = 'tp-chord'; sp.textContent = ch;
+            row.appendChild(sp);
+          }
+        } else {
+          const hasAnyChord = (ln.segments || []).some(s => s.chord);
+          for (const seg of (ln.segments || [])) {
+            const box = document.createElement('span'); box.className = 'tp-seg';
+            if (hasAnyChord) {
+              const cSpan = document.createElement('span'); cSpan.className = 'tp-chord';
+              cSpan.textContent = seg.chord ? transposeChord(seg.chord, totalShift, preferFlats) : ' ';
+              box.appendChild(cSpan);
+            }
+            if (seg.lyric) {
+              const lSpan = document.createElement('span'); lSpan.className = 'tp-lyric';
+              lSpan.textContent = seg.lyric;
+              box.appendChild(lSpan);
+            }
+            row.appendChild(box);
+          }
+        }
+        linesWrap.appendChild(row);
+      }
+    }
+  }
+
+  function getSheetSongsList() {
+    if (!songData) return [];
+    if (Array.isArray(songData.setlist) && songData.setlist.length > 0) {
+      return songData.setlist;
+    }
+    if (songData.title || (songData.sheetSections && songData.sheetSections.length)) {
+      return [{
+        title: songData.title || 'Untitled Song',
+        artist: songData.artist || '',
+        tempo: songData.tempo || 0,
+        key: songData.key || 'C',
+        timeSignature: songData.timeSignature || '4/4',
+        chordBaseKey: songData.chordBaseKey || songData.key || 'C',
+        printColumns: -1,
+        printCapoFret: 0,
+        flowSteps: songData.flowSteps || [],
+        sheetSections: songData.sheetSections || []
+      }];
+    }
+    return [];
+  }
+
+  function computeSheetsContentKey(cfg) {
+    const items = getSheetSongsList();
+    const parts = [
+      cfg.chordMode || 'both',
+      String(cfg.capo || 0),
+      cfg.sheetCols || 'auto',
+      songData ? (songData.setlistName || '') : ''
+    ];
+    for (const it of items) {
+      parts.push([
+        it.title || '',
+        it.artist || '',
+        it.tempo || 0,
+        it.key || '',
+        it.timeSignature || '',
+        it.chordBaseKey || '',
+        it.printColumns || -1,
+        (it.flowSteps || []).join(','),
+        (it.sheetSections || []).map(s => (s.header || '') + ':' + (s.lines || []).length).join(';')
+      ].join('|'));
+    }
+    return parts.join('##');
+  }
+
+  function buildSheetsDeckDom(cfg) {
+    const deck = document.getElementById('sheetsDeck');
+    if (!deck) return;
+
+    const newKey = computeSheetsContentKey(cfg);
+    if (newKey === lastSheetsContentKey && sheetPages.length > 0) {
+      updateSheetsLiveBadges();
+      layoutAllSheetPages(cfg);
+    requestAnimationFrame(() => {
+      const p = getActivePreset();
+      if (p && p.sheetMode) layoutAllSheetPages(effectiveConfig(p));
+    });
+      return;
+    }
+    const prevSetlistName = deck.dataset.setlistName || '';
+    const nextSetlistName = (songData && songData.setlistName) ? songData.setlistName : '';
+    const prevCount = sheetPages.length;
+    lastSheetsContentKey = newKey;
+    deck.dataset.setlistName = nextSetlistName;
+
+    const prevIndex = currentSheetIndex;
+    deck.innerHTML = '';
+    sheetPages = [];
+
+    const items = getSheetSongsList();
+    if (!items.length) {
+      deck.innerHTML = '<div class="sheet-empty"><strong style="font-size:18px;color:var(--text);">No songs in setlist</strong><span>Open a setlist or select a song in MDinabox.</span></div>';
+      currentSheetIndex = 0;
+      updateSheetsPagerUi();
+      return;
+    }
+
+    const mode = cfg.chordMode || 'both';
+    const personalCapo = cfg.capo || 0;
+
+    items.forEach((item, idx) => {
+      const pageEl = document.createElement('section');
+      pageEl.className = 'sheet-page';
+      pageEl.dataset.idx = String(idx);
+
+      const chartKey = item.chordBaseKey || item.key || 'C';
+      const songKey = item.key || chartKey;
+      const totalShift = semitonesBetween(chartKey, songKey) - personalCapo;
+      const preferFlats = personalCapo > 0 ? false : keyPrefersFlats(songKey);
+
+      // Compact Dark Song Header (mirrors Printable Set header in dark stage palette)
+      const hdr = document.createElement('div');
+      hdr.className = 'sheet-header';
+      let capoHtml = '';
+      if (personalCapo > 0 && songKey && mode !== 'lyrics') {
+        const kInfo = noteToPc(songKey);
+        const minor = songKey.endsWith('m') ? 'm' : '';
+        const playKey = kInfo.pc >= 0 ? (transposeNoteName(kInfo.pc - personalCapo, false) + minor) : '';
+        capoHtml = `<span class="pill capo-pill">${esc(playKey ? `Capo ${personalCapo} (${playKey})` : `Capo ${personalCapo}`)}</span>`;
+      }
+      const isLive = songData && idx === songData.activeSetlistIndex;
+      hdr.innerHTML =
+        `<div class="sheet-header-left">` +
+          `<span class="sheet-num">${idx + 1}</span>` +
+          `<div class="sheet-title-wrap">` +
+            `<span class="sheet-title">${esc(item.title || 'Untitled Song')}</span>` +
+            (item.artist ? `<span class="sheet-artist">${esc(item.artist)}</span>` : '') +
+          `</div>` +
+        `</div>` +
+        `<div class="sheet-pills">` +
+          `<span class="pill live-now-pill${isLive ? '' : ' hidden'}">LIVE</span>` +
+          (item.tempo ? `<span class="pill">${esc(item.tempo)} BPM</span>` : '') +
+          (songKey ? `<span class="pill key-pill">Key: ${esc(songKey)}</span>` : '') +
+          capoHtml +
+          (item.timeSignature ? `<span class="pill">${esc(item.timeSignature)}</span>` : '') +
+        `</div>`;
+      pageEl.appendChild(hdr);
+
+      // Flow Roadmap strip (mirrors Printable View's Flow: strip)
+      const flowSteps = Array.isArray(item.flowSteps) ? item.flowSteps : [];
+      if (flowSteps.length > 0) {
+        const flowEl = document.createElement('div');
+        flowEl.className = 'sheet-flow';
+        flowEl.innerHTML = `<span class="sheet-flow-tag">FLOW</span><span class="sheet-flow-steps">${esc(flowSteps.join(' \u2192 '))}</span>`;
+        pageEl.appendChild(flowEl);
+      }
+
+      const bodyEl = document.createElement('div');
+      bodyEl.className = 'sheet-body';
+      const colsEl = document.createElement('div');
+      colsEl.className = 'sheet-columns cols-1';
+      bodyEl.appendChild(colsEl);
+      pageEl.appendChild(bodyEl);
+
+      const secEls = [];
+      const sheetSecs = Array.isArray(item.sheetSections) ? item.sheetSections : [];
+      if (!sheetSecs.length) {
+        colsEl.innerHTML = '<div class="sheet-empty"><strong style="font-size:16px;color:var(--text);">No chord sheet attached</strong><span>Attach a ChordPro chart in MDinabox Song Library.</span></div>';
+      } else {
+        for (const sec of sheetSecs) {
+          const secDiv = document.createElement('div');
+          const bType = sec.blockType || 'normal';
+          secDiv.className = 'sheet-sec type-' + bType;
+
+          if (sec.header) {
+            const pill = document.createElement('div');
+            pill.className = 'tp-title-pill type-' + (bType === 'chorus' || bType === 'bridge' ? bType : (bType === 'verse' ? 'verse' : 'other'));
+            pill.textContent = sec.header;
+            secDiv.appendChild(pill);
+          }
+
+          const linesWrap = document.createElement('div');
+          linesWrap.className = 'tp-lines' + (bType === 'chorus' ? ' indent-chorus' : (bType === 'bridge' ? ' indent-bridge' : ''));
+          populateSectionLines(linesWrap, sec.lines || [], mode, totalShift, preferFlats);
+          secDiv.appendChild(linesWrap);
+          secEls.push(secDiv);
+        }
+      }
+
+      deck.appendChild(pageEl);
+      sheetPages.push({
+        pageEl,
+        bodyEl,
+        colsEl,
+        secEls,
+        item,
+        index: idx,
+        liveBadgeEl: hdr.querySelector('.live-now-pill')
+      });
+    });
+
+    layoutAllSheetPages(cfg);
+    requestAnimationFrame(() => {
+      const p = getActivePreset();
+      if (p && p.sheetMode) layoutAllSheetPages(effectiveConfig(p));
+    });
+
+    // On very first entry or switching to a different setlist, start at the active song (or song 0).
+    // Thereafter, stay at the user's manual position (never hijack scroll!).
+    const setlistChanged = !sheetsInitializedForSetlist || prevSetlistName !== nextSetlistName || prevCount === 0;
+    sheetsInitializedForSetlist = true;
+    const targetIdx = setlistChanged
+      ? Math.max(0, Math.min(sheetPages.length - 1, (songData && songData.activeSetlistIndex >= 0) ? songData.activeSetlistIndex : 0))
+      : Math.max(0, Math.min(sheetPages.length - 1, prevIndex));
+    scrollToSheetSong(targetIdx, false);
+    updateSheetsLiveBadges();
+  }
+
+  function applySheetFontVars(bodyEl, lyricPx, lineSpacing) {
+    const chordPx = Math.max(8.5, lyricPx * 0.90);
+    const hdrPx = Math.max(8.5, Math.min(14.0, lyricPx * 0.68));
+    const lineGap = Math.max(2.5, lyricPx * 0.30 * lineSpacing);
+    const secGap = Math.max(6.0, lyricPx * 0.68 * Math.min(1.3, lineSpacing));
+    bodyEl.style.setProperty('--sheet-lyric-size', lyricPx.toFixed(1) + 'px');
+    bodyEl.style.setProperty('--sheet-chord-size', chordPx.toFixed(1) + 'px');
+    bodyEl.style.setProperty('--sheet-hdr-size', hdrPx.toFixed(1) + 'px');
+    bodyEl.style.setProperty('--sheet-hdr-gap', Math.max(3, Math.round(lyricPx * 0.25)) + 'px');
+    bodyEl.style.setProperty('--sheet-line-gap', lineGap.toFixed(1) + 'px');
+    bodyEl.style.setProperty('--sheet-sec-gap', secGap.toFixed(1) + 'px');
+  }
+
+  function arrangeSheetColumns(entry, useTwoCols) {
+    const { colsEl, secEls } = entry;
+    colsEl.innerHTML = '';
+    colsEl.className = 'sheet-columns ' + (useTwoCols ? 'cols-2' : 'cols-1');
+    if (!useTwoCols || secEls.length <= 1) {
+      const col = document.createElement('div');
+      col.className = 'sheet-col';
+      for (const s of secEls) col.appendChild(s);
+      colsEl.appendChild(col);
+      return;
+    }
+
+    // Measure each section's natural height at 2-column width so split balances left & right cleanly
+    const colL = document.createElement('div');
+    colL.className = 'sheet-col';
+    const colR = document.createElement('div');
+    colR.className = 'sheet-col';
+    for (const s of secEls) colL.appendChild(s);
+    colsEl.appendChild(colL);
+    colsEl.appendChild(colR);
+
+    const heights = secEls.map(s => s.getBoundingClientRect().height + 10);
+    const totalH = heights.reduce((a, b) => a + b, 0);
+    let splitIdx = secEls.length;
+    let bestDiff = totalH;
+    let running = 0;
+    for (let i = 0; i < heights.length; i++) {
+      running += heights[i];
+      const diff = Math.abs(running - (totalH - running));
+      if (diff <= bestDiff) {
+        bestDiff = diff;
+        splitIdx = i + 1;
+      }
+    }
+    if (splitIdx <= 0) splitIdx = 1;
+    if (splitIdx >= secEls.length) splitIdx = secEls.length - 1;
+
+    colL.innerHTML = '';
+    colR.innerHTML = '';
+    for (let i = 0; i < secEls.length; i++) {
+      (i < splitIdx ? colL : colR).appendChild(secEls[i]);
+    }
+  }
+
+  function layoutSheetPage(entry, cfg) {
+    if (!entry.secEls.length) return;
+    const deck = document.getElementById('sheetsDeck');
+    const { pageEl, bodyEl, colsEl, item } = entry;
+    const deckH = deck ? deck.clientHeight : window.innerHeight;
+    const hdrEl = pageEl.querySelector('.sheet-header');
+    const flowEl = pageEl.querySelector('.sheet-flow');
+    const chromeH = (hdrEl ? hdrEl.offsetHeight : 48) + (flowEl ? flowEl.offsetHeight : 0) + 34;
+    const availH = Math.max(220, deckH - chromeH);
+    const availW = bodyEl.clientWidth;
+    if (availW < 120) return;
+
+    const lineSpacing = cfg.lineSpacing || 1.0;
+    const fontScale = cfg.fontScale || 1.0;
+    const isCompactPhone = availW < 560;
+    const baseTarget = isCompactPhone
+      ? (({ small: 14, medium: 16, large: 19, xl: 22 })[cfg.fontSize] || 16)
+      : (({ small: 15, medium: 18, large: 21, xl: 25 })[cfg.fontSize] || 18);
+
+    const colPref = cfg.sheetCols || 'auto';
+    const canTwoCol = !isCompactPhone && entry.secEls.length > 1;
+    let useTwoCols = false;
+
+    applySheetFontVars(bodyEl, baseTarget, lineSpacing);
+    if (colPref === '2' && canTwoCol) {
+      useTwoCols = true;
+    } else if (colPref === '1' || !canTwoCol) {
+      useTwoCols = false;
+    } else {
+      // Auto (mirrors Printable View): prefer 1 column if song fits in 1 viewport height, else balanced 2 columns
+      if (item.printColumns === 2) {
+        useTwoCols = true;
+      } else {
+        arrangeSheetColumns(entry, false);
+        useTwoCols = (colsEl.scrollHeight > availH + 2);
+      }
+    }
+
+    arrangeSheetColumns(entry, useTwoCols);
+
+    // On tablets/desktops, auto-fit the 100% baseline to one screen height; on phones (continuous 1-col scroll),
+    // keep the comfortable baseline size. Always apply the user's A-/A+ fontScale on top so it is never overridden.
+    let fittedBasePx = baseTarget;
+    if (!isCompactPhone) {
+      let guard = 0;
+      while (colsEl.scrollHeight > availH + 2 && fittedBasePx > 11.5 && guard++ < 10) {
+        fittedBasePx = Math.max(11.5, fittedBasePx * 0.91);
+        applySheetFontVars(bodyEl, fittedBasePx, lineSpacing);
+        if (useTwoCols) arrangeSheetColumns(entry, true);
+      }
+    }
+
+    const finalLyricPx = Math.max(9.0, Math.min(38.0, fittedBasePx * fontScale));
+    if (Math.abs(finalLyricPx - fittedBasePx) > 0.05) {
+      applySheetFontVars(bodyEl, finalLyricPx, lineSpacing);
+      if (useTwoCols) arrangeSheetColumns(entry, true);
+    }
+  }
+
+  function layoutAllSheetPages(cfg) {
+    if (!cfg || !cfg.sheetMode || !sheetPages.length) return;
+    for (const entry of sheetPages) {
+      layoutSheetPage(entry, cfg);
+    }
+  }
+
+  function scrollToSheetSong(idx, smooth) {
+    const deck = document.getElementById('sheetsDeck');
+    if (!deck || !sheetPages.length) return;
+    const clamped = Math.max(0, Math.min(sheetPages.length - 1, idx));
+    currentSheetIndex = clamped;
+    const targetTop = sheetPages[clamped].pageEl.offsetTop;
+    deck.scrollTo({ top: targetTop, behavior: smooth ? 'smooth' : 'auto' });
+    updateSheetsPagerUi();
+    updateSheetsLiveBadges();
+  }
+
+  function updateSheetsPagerUi() {
+    const total = sheetPages.length;
+    const lbl = document.getElementById('sheetPagerLabel');
+    const prevBtn = document.getElementById('sheetPrevBtn');
+    const nextBtn = document.getElementById('sheetNextBtn');
+    const liveBtn = document.getElementById('sheetJumpLiveBtn');
+    if (lbl) lbl.textContent = total > 0 ? `Song ${currentSheetIndex + 1} / ${total}` : 'No Songs';
+    if (prevBtn) prevBtn.disabled = currentSheetIndex <= 0;
+    if (nextBtn) nextBtn.disabled = currentSheetIndex >= total - 1;
+    if (liveBtn) {
+      const liveIdx = (songData && typeof songData.activeSetlistIndex === 'number') ? songData.activeSetlistIndex : -1;
+      const showLiveJump = liveIdx >= 0 && liveIdx < total && liveIdx !== currentSheetIndex;
+      liveBtn.classList.toggle('hidden', !showLiveJump);
+      if (showLiveJump) liveBtn.textContent = `Live (#${liveIdx + 1})`;
+    }
+  }
+
+  function updateSheetsLiveBadges() {
+    const liveIdx = (songData && typeof songData.activeSetlistIndex === 'number') ? songData.activeSetlistIndex : -1;
+    for (const entry of sheetPages) {
+      if (entry.liveBadgeEl) {
+        entry.liveBadgeEl.classList.toggle('hidden', entry.index !== liveIdx);
+      }
+    }
+    const preset = getActivePreset();
+    if (preset && preset.sheetMode) {
+      const rows = document.querySelectorAll('#setlistItems .setlist-item');
+      rows.forEach((r, i) => r.classList.toggle('active', i === currentSheetIndex));
+    }
+    updateSheetsPagerUi();
   }
 
   function buildTeleprompterDom(cfg) {
@@ -873,7 +1626,6 @@
     const chartKey = songData.chordBaseKey || songData.key || 'C';
     const liveKey = (tickData && tickData.key) ? tickData.key : (songData.key || chartKey);
     const totalShift = semitonesBetween(chartKey, liveKey) - (cfg.capo || 0);
-    const targetPlayPc = noteToPc(liveKey).pc >= 0 ? noteToPc(liveKey).pc - (cfg.capo || 0) : 0;
     const preferFlats = cfg.capo > 0 ? false : keyPrefersFlats(liveKey);
     const mode = cfg.chordMode || 'both';
 
@@ -907,100 +1659,7 @@
 
       const linesWrap = document.createElement('div');
       linesWrap.className = 'tp-lines' + (bType === 'chorus' ? ' indent-chorus' : (bType === 'bridge' ? ' indent-bridge' : ''));
-
-      const maxGridBars = (blk.lines || []).reduce((m, l) =>
-        l.kind === 'grid' && l.bars ? Math.max(m, l.bars.length) : m, 0) || 4;
-
-      for (const ln of (blk.lines || [])) {
-        if (ln.kind === 'blank') {
-          const b = document.createElement('div'); b.className = 'tp-blank'; linesWrap.appendChild(b);
-        } else if (ln.kind === 'comment') {
-          if (mode === 'chords') continue;
-          const c = document.createElement('div'); c.className = 'tp-comment'; c.textContent = ln.text; linesWrap.appendChild(c);
-        } else if (ln.kind === 'tab') {
-          if (mode === 'lyrics') continue;
-          const t = document.createElement('div'); t.className = 'tp-tab'; t.textContent = ln.text; linesWrap.appendChild(t);
-        } else if (ln.kind === 'grid') {
-          if (mode === 'lyrics' || !ln.bars || !ln.bars.length) continue;
-          const row = document.createElement('div'); row.className = 'tp-grid-row';
-          const barsWrap = document.createElement('div'); barsWrap.className = 'tp-grid-bars';
-          barsWrap.style.gridTemplateColumns = `repeat(${Math.max(ln.bars.length, maxGridBars)}, minmax(0, 1fr))`;
-          ln.bars.forEach((bar, bi) => {
-            const cell = document.createElement('div'); cell.className = 'tp-grid-bar';
-            if (bi === 0) {
-              if (bar.left === 'double') cell.classList.add('left-double');
-              else if (bar.left === 'repeat_start' || bar.left === 'repeat_both') cell.classList.add('left-repeat');
-            }
-            if (bar.right === 'double') cell.classList.add('right-double');
-            else if (bar.right === 'repeat_end' || bar.right === 'repeat_both') cell.classList.add('right-repeat');
-            if (bi + 1 < ln.bars.length && (ln.bars[bi + 1].left === 'repeat_start' || ln.bars[bi + 1].left === 'repeat_both')) {
-              cell.classList.add('right-repeat');
-            }
-            for (const bt of (bar.beats || [])) {
-              const sp = document.createElement('span');
-              if (bt.kind === 'chord') {
-                sp.className = 'tp-grid-beat chord';
-                sp.textContent = transposeChord(bt.text, totalShift, preferFlats);
-              } else if (bt.kind === 'slash') {
-                sp.className = 'tp-grid-beat slash';
-                sp.textContent = '/';
-              } else if (bt.kind === 'dot') {
-                sp.className = 'tp-grid-beat dot';
-                sp.textContent = '\u2022';
-              } else if (bt.kind === 'repeat_bar') {
-                sp.className = 'tp-grid-beat repeat-bar';
-                sp.textContent = '%';
-              } else {
-                sp.className = 'tp-grid-beat note';
-                sp.textContent = bt.text || '';
-              }
-              cell.appendChild(sp);
-            }
-            barsWrap.appendChild(cell);
-          });
-          row.appendChild(barsWrap);
-          if (ln.notes && ln.notes.length) {
-            const np = document.createElement('span');
-            np.className = 'tp-grid-note-pill';
-            np.textContent = ln.notes.join(' ');
-            row.appendChild(np);
-          }
-          linesWrap.appendChild(row);
-        } else if (ln.kind === 'lyric') {
-          const row = document.createElement('div'); row.className = 'tp-line';
-          if (mode === 'lyrics') {
-            const fullText = (ln.segments || []).map(s => s.lyric || '').join('').trim();
-            if (!fullText) continue;
-            const span = document.createElement('span'); span.className = 'tp-lyric'; span.textContent = fullText;
-            row.appendChild(span);
-          } else if (mode === 'chords') {
-            const chords = (ln.segments || []).filter(s => s.chord).map(s => transposeChord(s.chord, totalShift, preferFlats));
-            if (!chords.length) continue;
-            row.classList.add('chords-only');
-            for (const ch of chords) {
-              const sp = document.createElement('span'); sp.className = 'tp-chord'; sp.textContent = ch;
-              row.appendChild(sp);
-            }
-          } else {
-            const hasAnyChord = (ln.segments || []).some(s => s.chord);
-            for (const seg of (ln.segments || [])) {
-              const box = document.createElement('span'); box.className = 'tp-seg';
-              if (hasAnyChord) {
-                const cSpan = document.createElement('span'); cSpan.className = 'tp-chord';
-                cSpan.textContent = seg.chord ? transposeChord(seg.chord, totalShift, preferFlats) : ' ';
-                box.appendChild(cSpan);
-              }
-              if (seg.lyric) {
-                const lSpan = document.createElement('span'); lSpan.className = 'tp-lyric';
-                lSpan.textContent = seg.lyric;
-                box.appendChild(lSpan);
-              }
-              row.appendChild(box);
-            }
-          }
-          linesWrap.appendChild(row);
-        }
-      }
+      populateSectionLines(linesWrap, blk.lines || [], mode, totalShift, preferFlats);
       div.appendChild(linesWrap);
       content.appendChild(div);
       blockGeom.push({ el: div, lyricsEl: linesWrap, blk });
@@ -1041,6 +1700,60 @@
     }
   }
 
+  function renderClickLoopBanner() {
+    const bannerEl = document.getElementById('nowNextBanner');
+    if (!bannerEl || bannerEl.classList.contains('hidden')) return;
+    const nowCard = document.getElementById('nowCard');
+    const nextCard = document.getElementById('nextCard');
+    const cd = document.getElementById('nextCd');
+    const playing = !!(tickData && tickData.playing);
+    const paused = !!(tickData && tickData.paused);
+    const isCountIn = playing && !!(tickData && (tickData.isCountIn || (tickData.currentBar || 0) < 2));
+    const b = tickData && tickData.banner;
+
+    nowCard.className = 'banner-card' + (isCountIn ? ' countin' : '');
+    document.getElementById('nowSub').textContent = (playing && paused) ? 'Paused' : '';
+
+    if (!playing) {
+      document.getElementById('nowLabel').textContent = 'Click Loop';
+      nextCard.className = 'banner-card next-normal';
+      document.getElementById('nextTag').textContent = 'LOOP';
+      document.getElementById('nextLabel').textContent =
+        (b && b.nextLabel && b.nextLabel.indexOf('NO LOOP') >= 0) ? 'NO LOOP' : 'LOOP ACTIVE';
+    } else if (isCountIn) {
+      document.getElementById('nowLabel').textContent = 'Count In';
+      if (b && b.nextKind === 'warning') {
+        nextCard.className = 'banner-card next-jump' + (b.isUrgent ? ' urgent' : '');
+        document.getElementById('nextTag').textContent = 'ALERT';
+        document.getElementById('nextLabel').textContent =
+          (b.nextLabel || 'FADING OUT').replace(/^(NEXT:\s*|REPEAT:\s*|LOOP:\s*|JUMP ->\s*)/, '');
+      } else {
+        nextCard.className = 'banner-card next-normal';
+        document.getElementById('nextTag').textContent = 'NEXT';
+        document.getElementById('nextLabel').textContent = 'Click Loop';
+      }
+    } else {
+      document.getElementById('nowLabel').textContent = paused ? 'Paused' : 'Click Loop';
+      if (b && b.nextKind === 'warning') {
+        nextCard.className = 'banner-card next-jump' + (b.isUrgent ? ' urgent' : '');
+        document.getElementById('nextTag').textContent = 'ALERT';
+        document.getElementById('nextLabel').textContent =
+          (b.nextLabel || 'STOPPING').replace(/^(NEXT:\s*|REPEAT:\s*|LOOP:\s*|JUMP ->\s*)/, '');
+      } else if (b && b.nextKind === 'repeat') {
+        nextCard.className = 'banner-card next-repeat' + (b.isUrgent ? ' urgent' : '');
+        document.getElementById('nextTag').textContent = 'REPEAT';
+        document.getElementById('nextLabel').textContent = 'RESTART COUNT';
+      } else {
+        nextCard.className = 'banner-card next-normal';
+        document.getElementById('nextTag').textContent = 'LOOP';
+        document.getElementById('nextLabel').textContent = 'LOOPING';
+      }
+    }
+    document.getElementById('nextBars').textContent = '';
+    cd.textContent = '';
+    cd.classList.add('hidden');
+  }
+
   function renderTickUi(cfg) {
     if (!tickData) return;
 
@@ -1071,30 +1784,41 @@
         d.className = 'beat-dot' + (isAct ? (' active' + (tickData.isCountIn ? ' countin' : (idx === 0 ? ' accent' : ''))) : '');
       });
       const lbl = document.getElementById('beatBarLabel');
-      if (lbl) lbl.textContent = tickData.playing ? (`Bar ${(tickData.currentBar || 0) + 1}`) : 'Stopped';
+      if (lbl) {
+        if (isClickLoopMode()) {
+          lbl.textContent = !tickData.playing ? 'Stopped'
+            : (tickData.paused ? 'Paused' : (tickData.isCountIn ? 'Count In' : 'Click Loop'));
+        } else {
+          lbl.textContent = tickData.playing ? (`Bar ${(tickData.currentBar || 0) + 1}`) : 'Stopped';
+        }
+      }
     }
 
     // NOW / NEXT banner
     if (cfg.showNowNextBanner && tickData.banner) {
-      const b = tickData.banner;
-      const nowCard = document.getElementById('nowCard');
-      nowCard.className = 'banner-card' + (b.isCountIn ? ' countin' : '');
-      document.getElementById('nowLabel').textContent = b.nowLabel || 'Ready';
-      document.getElementById('nowSub').textContent = b.nowSubtext || '';
+      if (isClickLoopMode()) {
+        renderClickLoopBanner();
+      } else {
+        const b = tickData.banner;
+        const nowCard = document.getElementById('nowCard');
+        nowCard.className = 'banner-card' + (b.isCountIn ? ' countin' : '');
+        document.getElementById('nowLabel').textContent = b.nowLabel || 'Ready';
+        document.getElementById('nowSub').textContent = b.nowSubtext || '';
 
-      const nextCard = document.getElementById('nextCard');
-      const kindMap = { repeat: 'next-repeat', jump: 'next-jump', ending: 'next-ending', warning: 'next-jump' };
-      nextCard.className = 'banner-card ' + (kindMap[b.nextKind] || 'next-normal') + (b.isUrgent ? ' urgent' : '');
-      const isPreSongLoop = (b.nextLabel || '').startsWith('LOOP:');
-      const tagMap = { repeat: isPreSongLoop ? 'LOOP' : 'REPEAT', jump: 'JUMP', ending: 'END', warning: 'ALERT' };
-      document.getElementById('nextTag').textContent = tagMap[b.nextKind] || 'NEXT';
-      let nextTxt = b.nextLabel || '-';
-      nextTxt = nextTxt.replace(/^(NEXT:\s*|REPEAT:\s*|LOOP:\s*|JUMP ->\s*)/, '');
-      document.getElementById('nextLabel').textContent = nextTxt;
-      document.getElementById('nextBars').textContent = b.nextSectionBars > 0 ? (`${b.nextSectionBars} ${b.nextSectionBars === 1 ? 'bar' : 'bars'}`) : '';
-      const cd = document.getElementById('nextCd');
-      cd.textContent = b.nextCountdown || '';
-      cd.classList.toggle('hidden', !b.nextCountdown);
+        const nextCard = document.getElementById('nextCard');
+        const kindMap = { repeat: 'next-repeat', jump: 'next-jump', ending: 'next-ending', warning: 'next-jump' };
+        nextCard.className = 'banner-card ' + (kindMap[b.nextKind] || 'next-normal') + (b.isUrgent ? ' urgent' : '');
+        const isPreSongLoop = (b.nextLabel || '').startsWith('LOOP:');
+        const tagMap = { repeat: isPreSongLoop ? 'LOOP' : 'REPEAT', jump: 'JUMP', ending: 'END', warning: 'ALERT' };
+        document.getElementById('nextTag').textContent = tagMap[b.nextKind] || 'NEXT';
+        let nextTxt = b.nextLabel || '-';
+        nextTxt = nextTxt.replace(/^(NEXT:\s*|REPEAT:\s*|LOOP:\s*|JUMP ->\s*)/, '');
+        document.getElementById('nextLabel').textContent = nextTxt;
+        document.getElementById('nextBars').textContent = b.nextSectionBars > 0 ? (`${b.nextSectionBars} ${b.nextSectionBars === 1 ? 'bar' : 'bars'}`) : '';
+        const cd = document.getElementById('nextCd');
+        cd.textContent = b.nextCountdown || '';
+        cd.classList.toggle('hidden', !b.nextCountdown);
+      }
     }
   }
 
@@ -1191,63 +1915,95 @@
     let activeIdx = 0;
     let autoFocalY = blockGeom[0].startBoundaryY;
     const structured = !!(songData && songData.hasStructuredTimeline);
+    const clickLoop = isClickLoopMode();
     const isPlaying = !!(tickData && tickData.playing);
     const selStart = tickData ? tickData.selectedStartSection : -1;
     const inStartCount = !!(tickData && tickData.inSectionStartCountIn);
     const queuedSec = tickData ? tickData.queuedSection : -1;
 
+    const findBlockForY = (y) => {
+      for (let i = 0; i < blockGeom.length; i++) {
+        if (!blockGeom[i].blk.isPreSong &&
+            y >= blockGeom[i].startBoundaryY && y <= blockGeom[i].endBoundaryY) {
+          return i;
+        }
+      }
+      return (y <= blockGeom[0].startBoundaryY) ? 0 : (blockGeom.length - 1);
+    };
+
+    // In Click Loop mode with Auto-Scroll ON, let touch flick momentum settle smoothly while
+    // continuously re-anchoring the autoscroll timeline to the new landing position.
+    if (autoScrollEnabled && clickLoop && Math.abs(touchMomentumVel) > 5) {
+      const { minY, maxY } = getTeleprompterScrollBounds();
+      const nextY = Math.max(minY, Math.min(maxY, lastAppliedFocalY + touchMomentumVel * dtSec));
+      const decay = Math.pow(0.05, dtSec);
+      touchMomentumVel *= decay;
+      if (nextY <= minY || nextY >= maxY || Math.abs(touchMomentumVel) <= 5) {
+        touchMomentumVel = 0;
+      }
+      lastAppliedFocalY = nextY;
+      manualFocalY = nextY;
+      anchorClickLoopToFocalY(nextY, bars);
+    }
+
+    let effectiveBars = bars;
+
     if (!structured) {
-      // Click-only / Just-Click mode: hold at top during 2-bar count-in, then scroll
-      // smoothly across the chart over the default clickScrollSeconds configured in Settings.
+      // Unsectioned Click Loop mode: hold during 2-bar count-in (or at user's scrolled anchor),
+      // then scroll smoothly across the chart over clickScrollSeconds.
       const firstY = blockGeom[0].startBoundaryY;
       const lastY = blockGeom[blockGeom.length - 1].endBoundaryY;
       if (!isPlaying || bars < 2.0) {
-        activeIdx = 0;
-        autoFocalY = firstY;
+        if (clickLoop && clickLoopAnchorActive) {
+          autoFocalY = clickLoopAnchorFocalY;
+          activeIdx = findBlockForY(autoFocalY);
+        } else {
+          activeIdx = 0;
+          autoFocalY = firstY;
+        }
       } else {
-        const bpb = Math.max(1, (tickData && tickData.beatsPerBar) ? tickData.beatsPerBar : 4);
-        const effBpb = (tickData && tickData.compoundMeter) ? (bpb / 3.0) : bpb;
-        const tempo = Math.max(20, (tickData && tickData.tempo) ? tickData.tempo : ((songData && songData.tempo) ? songData.tempo : 120));
-        const secPerBar = (60.0 / tempo) * Math.max(1, effBpb);
-        const elapsedSec = Math.max(0, (bars - 2.0) * secPerBar);
+        const elapsedSec = computeClickElapsedSec(bars) + (clickLoop && clickLoopAnchorActive ? clickLoopSecOffset : 0.0);
         const scrollDurSec = Math.max(15, (songData && songData.clickScrollSeconds) ? songData.clickScrollSeconds : 240);
         const progress = Math.max(0, Math.min(1, elapsedSec / scrollDurSec));
         autoFocalY = firstY + progress * Math.max(0, lastY - firstY);
-        activeIdx = 0;
-        for (let i = 0; i < blockGeom.length; i++) {
-          if (autoFocalY >= blockGeom[i].startBoundaryY && autoFocalY <= blockGeom[i].endBoundaryY) {
-            activeIdx = i;
-            break;
-          }
-        }
+        activeIdx = findBlockForY(autoFocalY);
         if (progress >= 1.0) activeIdx = blockGeom.length - 1;
       }
     } else if (!isPlaying) {
-      let defaultIdx = 0;
-      while (defaultIdx + 1 < blockGeom.length &&
-             (blockGeom[defaultIdx].blk.isPreSong || blockGeom[defaultIdx].blk.isCount)) {
-        defaultIdx++;
+      if (clickLoop && clickLoopAnchorActive) {
+        autoFocalY = clickLoopAnchorFocalY;
+        activeIdx = findBlockForY(autoFocalY);
+      } else {
+        let defaultIdx = 0;
+        while (defaultIdx + 1 < blockGeom.length &&
+               (blockGeom[defaultIdx].blk.isPreSong || blockGeom[defaultIdx].blk.isCount)) {
+          defaultIdx++;
+        }
+        activeIdx = (selStart >= 0 && selStart < blockGeom.length && !blockGeom[selStart].blk.isPreSong)
+          ? selStart
+          : defaultIdx;
+        autoFocalY = blockGeom[activeIdx].startBoundaryY;
       }
-      activeIdx = (selStart >= 0 && selStart < blockGeom.length && !blockGeom[selStart].blk.isPreSong)
-        ? selStart
-        : defaultIdx;
-      autoFocalY = blockGeom[activeIdx].startBoundaryY;
     } else if (inStartCount) {
       activeIdx = Math.max(0, Math.min(blockGeom.length - 1, selStart));
       autoFocalY = blockGeom[activeIdx].startBoundaryY;
+    } else if (clickLoop && clickLoopAnchorActive && bars < 2.0) {
+      autoFocalY = clickLoopAnchorFocalY;
+      activeIdx = findBlockForY(autoFocalY);
     } else {
-      if (bars < blockGeom[0].blk.startBar) {
+      effectiveBars = Math.max(0, bars + (clickLoop && clickLoopAnchorActive ? clickLoopBarOffset : 0.0));
+      if (effectiveBars < blockGeom[0].blk.startBar) {
         activeIdx = 0;
         autoFocalY = blockGeom[0].startBoundaryY;
-      } else if (bars >= blockGeom[blockGeom.length - 1].blk.endBar) {
+      } else if (effectiveBars >= blockGeom[blockGeom.length - 1].blk.endBar) {
         activeIdx = blockGeom.length - 1;
         autoFocalY = blockGeom[activeIdx].endBoundaryY;
       } else {
         for (let i = 0; i < blockGeom.length; i++) {
-          if (bars >= blockGeom[i].blk.startBar && bars < blockGeom[i].blk.endBar) {
+          if (effectiveBars >= blockGeom[i].blk.startBar && effectiveBars < blockGeom[i].blk.endBar) {
             activeIdx = i;
             const len = Math.max(1, blockGeom[i].blk.endBar - blockGeom[i].blk.startBar);
-            const t = Math.max(0, Math.min(1, (bars - blockGeom[i].blk.startBar) / len));
+            const t = Math.max(0, Math.min(1, (effectiveBars - blockGeom[i].blk.startBar) / len));
             autoFocalY = blockGeom[i].startBoundaryY + t * (blockGeom[i].endBoundaryY - blockGeom[i].startBoundaryY);
             break;
           }
@@ -1272,30 +2028,37 @@
       }
       manualFocalY = Math.max(minY, Math.min(maxY, manualFocalY));
       focalY = manualFocalY;
-      for (let i = 0; i < blockGeom.length; i++) {
-        if (!blockGeom[i].blk.isPreSong &&
-            focalY >= blockGeom[i].startBoundaryY && focalY <= blockGeom[i].endBoundaryY) {
-          activeIdx = i;
-          break;
-        }
-      }
+      activeIdx = findBlockForY(focalY);
     }
+
+    lastAppliedFocalY = focalY;
 
     const content = document.getElementById('scrollContent');
     content.style.transform = `translate3d(0, ${(midY - focalY).toFixed(2)}px, 0)`;
 
-    // Light up active section + upcoming section as soon as its 1-bar count-in starts (never during Pre Song)
-    const targetNext = (queuedSec >= 0 && queuedSec < blockGeom.length) ? queuedSec : (activeIdx + 1);
-    const activeBlk = blockGeom[activeIdx].blk;
-    const countIntoNext = autoScrollEnabled && isPlaying && structured && !inStartCount && !activeBlk.isPreSong &&
-      (activeBlk.isCount || (bars >= activeBlk.endBar - 1.0 && bars < activeBlk.endBar));
+    if (clickLoop) {
+      // On a Click Loop, keep all visible sections fully lit up and show Count In / Loop only in the header.
+      for (let i = 0; i < blockGeom.length; i++) {
+        const cls = blockGeom[i].el.classList;
+        cls.toggle('lit', !blockGeom[i].blk.isPreSong);
+        cls.toggle('past', false);
+        cls.toggle('upcoming', false);
+      }
+      renderClickLoopBanner();
+    } else {
+      // Tracks / Guided Cues: light up active section + upcoming section as soon as its 1-bar count-in starts
+      const targetNext = (queuedSec >= 0 && queuedSec < blockGeom.length) ? queuedSec : (activeIdx + 1);
+      const activeBlk = blockGeom[activeIdx].blk;
+      const countIntoNext = autoScrollEnabled && isPlaying && structured && !inStartCount && !activeBlk.isPreSong &&
+        (activeBlk.isCount || (effectiveBars >= activeBlk.endBar - 1.0 && effectiveBars < activeBlk.endBar));
 
-    for (let i = 0; i < blockGeom.length; i++) {
-      const lit = !blockGeom[i].blk.isPreSong && ((i === activeIdx) || (countIntoNext && i === targetNext));
-      const cls = blockGeom[i].el.classList;
-      cls.toggle('lit', lit);
-      cls.toggle('past', !lit && i < activeIdx);
-      cls.toggle('upcoming', !lit && i > activeIdx);
+      for (let i = 0; i < blockGeom.length; i++) {
+        const lit = !blockGeom[i].blk.isPreSong && ((i === activeIdx) || (countIntoNext && i === targetNext));
+        const cls = blockGeom[i].el.classList;
+        cls.toggle('lit', lit);
+        cls.toggle('past', !lit && i < activeIdx);
+        cls.toggle('upcoming', !lit && i > activeIdx);
+      }
     }
   }
 
@@ -1374,14 +2137,68 @@
     window.addEventListener('mouseup', () => { mouseDown = false; });
 
     window.addEventListener('keydown', (e) => {
-      if (wrap.classList.contains('hidden')) return;
       const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
       if (tag === 'input' || tag === 'select' || tag === 'textarea') return;
+      const deck = document.getElementById('sheetsDeck');
+      if (deck && !deck.classList.contains('hidden')) {
+        if (e.key === 'ArrowRight' || e.key === 'PageDown') {
+          e.preventDefault();
+          scrollToSheetSong(currentSheetIndex + 1, true);
+        } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+          e.preventDefault();
+          scrollToSheetSong(currentSheetIndex - 1, true);
+        } else if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          deck.scrollBy({ top: 120, behavior: 'smooth' });
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          deck.scrollBy({ top: -120, behavior: 'smooth' });
+        }
+        return;
+      }
+      if (wrap.classList.contains('hidden')) return;
       if (e.key === 'ArrowDown') { e.preventDefault(); applyManualScrollDelta(80); }
       else if (e.key === 'ArrowUp') { e.preventDefault(); applyManualScrollDelta(-80); }
       else if (e.key === 'PageDown') { e.preventDefault(); applyManualScrollDelta(wrap.clientHeight * 0.75); }
       else if (e.key === 'PageUp') { e.preventDefault(); applyManualScrollDelta(-wrap.clientHeight * 0.75); }
     });
+  })();
+
+  // Wire Continuous Vertical Chord Sheets pager & manual scroll tracking
+  (() => {
+    const deck = document.getElementById('sheetsDeck');
+    const detectVisibleSheetIndex = () => {
+      if (!deck || !sheetPages.length) return 0;
+      const topY = deck.scrollTop + 48;
+      let idx = 0;
+      for (let i = 0; i < sheetPages.length; i++) {
+        if (sheetPages[i].pageEl.offsetTop <= topY) {
+          idx = i;
+        } else {
+          break;
+        }
+      }
+      return idx;
+    };
+    if (deck) {
+      deck.addEventListener('scroll', () => {
+        const nextIdx = detectVisibleSheetIndex();
+        if (nextIdx !== currentSheetIndex) {
+          currentSheetIndex = nextIdx;
+          updateSheetsLiveBadges();
+        }
+      }, { passive: true });
+    }
+    const prevBtn = document.getElementById('sheetPrevBtn');
+    const nextBtn = document.getElementById('sheetNextBtn');
+    const liveBtn = document.getElementById('sheetJumpLiveBtn');
+    if (prevBtn) prevBtn.onclick = () => scrollToSheetSong(currentSheetIndex - 1, true);
+    if (nextBtn) nextBtn.onclick = () => scrollToSheetSong(currentSheetIndex + 1, true);
+    if (liveBtn) liveBtn.onclick = () => {
+      if (songData && typeof songData.activeSetlistIndex === 'number' && songData.activeSetlistIndex >= 0) {
+        scrollToSheetSong(songData.activeSetlistIndex, true);
+      }
+    };
   })();
 
   // Wire viewer settings drawer
@@ -1393,6 +2210,15 @@
     saveLocalPrefs();
     applyPresetAndRender(true);
   };
+  const sheetColsSel = document.getElementById('sheetColsSelect');
+  if (sheetColsSel) {
+    sheetColsSel.value = localPrefs.sheetCols || 'auto';
+    sheetColsSel.onchange = (e) => {
+      localPrefs.sheetCols = e.target.value;
+      saveLocalPrefs();
+      applyPresetAndRender(false);
+    };
+  }
   document.getElementById('capoSelect').value = String(localPrefs.capo || 0);
   document.getElementById('capoSelect').onchange = (e) => {
     localPrefs.capo = parseInt(e.target.value, 10) || 0;
@@ -1415,6 +2241,7 @@
     delete localPrefs.fontScale;
     delete localPrefs.lineSpacing;
     delete localPrefs.chordMode;
+    delete localPrefs.sheetCols;
     delete localPrefs.capo;
     saveLocalPrefs();
     applyPresetAndRender(true);
@@ -1455,6 +2282,11 @@
   });
   window.addEventListener('resize', () => {
     measureTeleprompterBoundaries();
+    const preset = getActivePreset();
+    if (preset && preset.sheetMode) {
+      layoutAllSheetPages(effectiveConfig(preset));
+      scrollToSheetSong(currentSheetIndex, false);
+    }
   });
 
   function setConnected(ok) {
@@ -1465,24 +2297,44 @@
   function handleSongPayload(payload) {
     const nextIdentity = `${payload.title || ''}|${payload.activeSetlistIndex}|${(payload.chordBlocks || []).length}`;
     const songChanged = (nextIdentity !== lastSongIdentity);
+    const nextClickLoop = !!payload.clickLoopMode;
+    const modeChanged = (nextClickLoop !== lastClickLoopMode);
     lastSongIdentity = nextIdentity;
+    lastClickLoopMode = nextClickLoop;
     songData = payload;
     if (Array.isArray(payload.presets) && payload.presets.length) {
       presets = payload.presets;
       renderLauncher();
     }
     applyPresetAndRender(true);
-    if (songChanged) {
-      manualFocalY = 0;
+    if (songChanged || modeChanged) {
+      clearClickLoopAnchor();
       touchMomentumVel = 0;
+      if (songChanged) {
+        manualFocalY = 0;
+      }
+      if (!nextClickLoop && !autoScrollEnabled) {
+        autoScrollEnabled = true;
+      }
     }
+    updateAutoScrollButtonUi();
   }
 
   function handleTickPayload(payload) {
+    const nextPlaying = !!payload.playing;
+    const nextBars = Number(payload.totalBarsElapsed || 0);
+    if ((lastTickPlaying && !nextPlaying) ||
+        (lastTickPlaying && nextPlaying && lastTickBars >= 2.0 && nextBars < 2.0)) {
+      clearClickLoopAnchor();
+    }
+    lastTickPlaying = nextPlaying;
+    lastTickBars = nextBars;
     tickData = payload;
     lastTickRecvMs = performance.now();
     const preset = getActivePreset();
-    if (preset) renderTickUi(effectiveConfig(preset));
+    if (preset && !preset.sheetMode) {
+      renderTickUi(effectiveConfig(preset));
+    }
   }
 
   // Initial fetch + live Server-Sent Events stream with auto-reconnect

@@ -110,10 +110,13 @@ fs::path AudioAttachmentService::getProjectRoot() {
     // Navigate from app bundle or executable to repository/working root
     auto appFile = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
     fs::path p(appFile.getFullPathName().toStdString());
-    // In build/Tracks_artefacts/..., walk up until we see 'CMakeLists.txt', 'uploaded_tracks', or 'assets'
+    // In build/MDinabox_artefacts/..., walk up until we see 'CMakeLists.txt', 'audio_tracks', 'uploaded_tracks', or 'assets'
     fs::path cur = p.parent_path();
     while (!cur.empty() && cur != cur.parent_path()) {
-        if (fs::exists(cur / "CMakeLists.txt") || fs::exists(cur / "uploaded_tracks") || fs::exists(cur / "assets")) {
+        if (fs::exists(cur / "CMakeLists.txt") ||
+            fs::exists(cur / "audio_tracks") ||
+            fs::exists(cur / "uploaded_tracks") ||
+            fs::exists(cur / "assets")) {
             return cur;
         }
         cur = cur.parent_path();
@@ -123,7 +126,7 @@ fs::path AudioAttachmentService::getProjectRoot() {
 }
 
 fs::path AudioAttachmentService::getDefaultAudioStorageRoot() {
-    return getProjectRoot() / "uploaded_tracks";
+    return getProjectRoot() / "audio_tracks";
 }
 
 fs::path AudioAttachmentService::getAudioStorageRoot() {
@@ -211,16 +214,17 @@ std::string AudioAttachmentService::resolveTrackPath(const std::string& storedPa
         return storedPath;
     }
 
-    // Fallback for legacy absolute paths referencing ".../uploaded_tracks/<rel>"
+    // Fallback for legacy absolute paths referencing ".../audio_tracks/<rel>" or ".../uploaded_tracks/<rel>"
     // after moving audio storage to another directory or drive.
-    const std::string marker = "uploaded_tracks/";
-    size_t pos = normalized.rfind(marker);
-    if (pos != std::string::npos) {
-        std::string rel = normalized.substr(pos + marker.size());
-        if (!rel.empty()) {
-            fs::path candidate = (getAudioStorageRoot() / fs::path(rel)).lexically_normal();
-            if (fs::exists(candidate, ec)) {
-                return candidate.string();
+    for (const std::string marker : { std::string("audio_tracks/"), std::string("uploaded_tracks/") }) {
+        size_t pos = normalized.rfind(marker);
+        if (pos != std::string::npos) {
+            std::string rel = normalized.substr(pos + marker.size());
+            if (!rel.empty()) {
+                fs::path candidate = (getAudioStorageRoot() / fs::path(rel)).lexically_normal();
+                if (fs::exists(candidate, ec)) {
+                    return candidate.string();
+                }
             }
         }
     }
@@ -753,6 +757,49 @@ AudioStorageStats AudioAttachmentService::computeStorageStats() {
         if (!isSupportedAudioExtension(ext)) continue;
 
         const uint64_t sz = entry.file_size(ec);
+        if (ec) {
+            ec.clear();
+            continue;
+        }
+        stats.totalFiles++;
+        stats.totalBytes += sz;
+        if (ext == ".wav") {
+            stats.wavFiles++;
+            stats.wavBytes += sz;
+        } else if (ext == ".flac") {
+            stats.flacFiles++;
+        } else {
+            stats.otherFiles++;
+        }
+    }
+
+    return stats;
+}
+
+AudioStorageStats AudioAttachmentService::computeStorageStats(DatabaseService& db) {
+    AudioStorageStats stats;
+    const fs::path root = getAudioStorageRoot();
+    stats.available = isPathAvailable(root);
+    if (!stats.available) {
+        return stats;
+    }
+
+    std::set<std::string> seenPaths;
+    std::error_code ec;
+    for (const auto& rec : db.listAllTrackPaths()) {
+        if (rec.filePath.empty()) continue;
+        const fs::path resolved = fs::path(resolveTrackPath(rec.filePath)).lexically_normal();
+        const std::string key = resolved.string();
+        if (!seenPaths.insert(key).second) continue;
+
+        if (!fs::exists(resolved, ec) || !fs::is_regular_file(resolved, ec)) {
+            ec.clear();
+            continue;
+        }
+        const std::string ext = toLowerCopy(resolved.extension().string());
+        if (!isSupportedAudioExtension(ext)) continue;
+
+        const uint64_t sz = fs::file_size(resolved, ec);
         if (ec) {
             ec.clear();
             continue;

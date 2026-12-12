@@ -2,6 +2,7 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "BeatPlayheadComponent.h"
+#include "ConsoleFaderSlider.h"
 #include "LiveChordPanelComponent.h"
 #include "OutputMeterComponent.h"
 #include "../../Audio/AudioEngine.h"
@@ -38,13 +39,31 @@ public:
                                 const std::vector<SongTrack>& tracks,
                                 bool hasLoadedTracks,
                                 const std::vector<SongSection>& sections = {});
-    void syncChordSheet(std::optional<int64_t> songId, const std::string& chordSheetPath);
+    void syncChordSheet(std::optional<int64_t> songId,
+                        const std::string& chordSheetPath,
+                        const std::string& chordFlow = "");
+    void syncChordSheetOptions(const std::vector<SongChordSheet>& chordSheets,
+                               std::optional<int64_t> activeChordSheetId);
+    bool isChordSheetPickerVisible() const { return chordSheetBox_.isVisible(); }
+    bool isChordSheetPickerEnabled() const { return chordSheetBox_.isEnabled(); }
+    int getChordSheetOptionCount() const { return static_cast<int>(currentChordSheets_.size()); }
+    void selectChordSheetOptionByIndex(int index);
     void setLiveChordDisplayMode(LiveChordDisplayMode mode);
     LiveChordDisplayMode getLiveChordDisplayMode() const { return liveChordPanel_.getDisplayMode(); }
     void setClickScrollDurationSeconds(int seconds);
     void setLyricsPanelExpanded(bool expanded, bool notify = false);
     bool isLyricsPanelExpanded() const { return lyricsPanelExpanded_; }
+
+    // Tour spotlight bounds (in TransportComponent local coordinates)
+    juce::Rectangle<int> getLiveSongSettingsBounds() const;
+    juce::Rectangle<int> getTransportDeckBounds() const { return transportDeckBounds_; }
+    juce::Rectangle<int> getNowNextAndWaveformBounds() const {
+        return nowNextBannerBounds_.getUnion(beatPlayhead_.getBounds());
+    }
+    juce::Rectangle<int> getFadersAndMetersBounds() const { return fadersAndMetersBounds_; }
+    juce::Rectangle<int> getLyricsPulloutBounds() const;
     const LiveChordPanelComponent& getLiveChordPanel() const { return liveChordPanel_; }
+    LiveChordPanelComponent& getLiveChordPanel() { return liveChordPanel_; }
     const std::vector<SectionSpan>& getCurrentSectionSpans() const { return currentSectionSpans_; }
     int getCurrentTempo() const { return currentTempo_; }
     const std::string& getCurrentKey() const { return currentKey_; }
@@ -52,7 +71,7 @@ public:
     const NowNextBannerInfo& getNowNextBanner() const { return nowNextBanner_; }
     void syncArrangements(const std::vector<SongArrangement>& arrangements,
                           std::optional<int64_t> activeArrangementId,
-                          bool justClickMode,
+                          PlaybackMode playbackMode,
                           int clickOnlyTempo,
                           const std::string& clickOnlyKey,
                           const std::string& clickOnlyTimeSig,
@@ -89,6 +108,9 @@ public:
     void nudgeTempo(int delta);
     void nudgeKey(int deltaSemitones);
     void toggleJustClickMode();
+    bool isClickLoopMode() const { return isEffectiveClickOnlyMode(); }
+    PlaybackMode getPlaybackMode() const { return selectedPlaybackMode_; }
+    bool isPlaybackModeItemEnabled(PlaybackMode mode) const;
     void toggleEighthsClick();
     void toggleSixteenthsClick();
     void cycleTransitionMode();
@@ -122,6 +144,8 @@ public:
     std::function<void(int64_t, std::optional<int64_t>, bool, bool, float, float, bool)> onSongClickSubdivisionsChanged;
     std::function<void(std::optional<int64_t>, int, const std::string&, const std::string&)> onSongParamsChanged;
     std::function<void(std::optional<int64_t>)> onArrangementChanged;
+    std::function<void(PlaybackMode)> onPlaybackModeChanged;
+    std::function<void(std::optional<int64_t>)> onChordSheetChanged;
     std::function<void(LiveChordDisplayMode)> onLiveChordDisplayModeChanged;
     std::function<void(bool)> onLyricsPanelExpandedChanged;
 
@@ -142,7 +166,7 @@ private:
     std::unique_ptr<TransportIconButton> repeatSectionButton_;
     std::unique_ptr<TransportIconButton> skipForwardButton_;
     std::unique_ptr<TransportIconButton> nextSongButton_;
-    juce::Label transitionHeadingLabel_{{}, "At end:"};
+    juce::Label transitionHeadingLabel_{{}, "AT END"};
     juce::ComboBox transitionBox_;
     std::unique_ptr<CrossfadeBarsStepper> crossfadeBarsStepper_;
     juce::Label crossfadeBarsLabel_{{}, "bar"};
@@ -151,8 +175,8 @@ private:
     juce::Label dockedHeaderLabel_{{}, "CURRENT LIVE SET"};
     juce::Label songTitleLabel_;
     juce::Label songArtistLabel_;
-    juce::TextButton resetToDefaultsButton_{"Reset to defaults"};
-    juce::TextButton saveToLibraryButton_{"Save changes to library"};
+    juce::TextButton resetToDefaultsButton_{"Reset"};
+    juce::TextButton saveToLibraryButton_{"Save to Library"};
 
     juce::TextButton tempoDownButton_{"-"};
     juce::TextEditor tempoEditor_;
@@ -165,7 +189,9 @@ private:
     juce::ComboBox keyBox_;
     juce::ComboBox timeSigBox_;
     juce::ComboBox arrangementBox_;
-    bool justClickSelected_ = true;
+    juce::ComboBox playbackModeBox_;
+    juce::ComboBox chordSheetBox_;
+    PlaybackMode selectedPlaybackMode_ = PlaybackMode::ClickLoop;
     juce::ToggleButton accentToggle_{"Accent"};
     juce::ToggleButton eighthsToggle_{"8ths"};
     juce::ToggleButton sixteenthsToggle_{"16ths"};
@@ -174,6 +200,8 @@ private:
     std::string currentTimeSig_ = "4/4";
     std::vector<SongArrangement> currentArrangements_;
     std::optional<int64_t> activeArrangementId_;
+    std::vector<SongChordSheet> currentChordSheets_;
+    std::optional<int64_t> activeChordSheetId_;
     int arrangementTargetTempo_ = 0;
     std::string arrangementTargetKey_;
     int clickOnlyTempo_ = 120;
@@ -185,10 +213,10 @@ private:
     float clickOnlyEighthsGain_ = 1.0f;
     float clickOnlySixteenthsGain_ = 1.0f;
 
-    juce::Slider masterSlider_;
+    ConsoleFaderSlider masterSlider_;
     juce::Label masterLabel_{{}, "Master"};
 
-    juce::Slider clickSlider_;
+    ConsoleFaderSlider clickSlider_;
     juce::Label clickLabel_{{}, "Click"};
     juce::TextButton clickMuteButton_{"M"};
     juce::TextButton clickSoloButton_{"S"};
@@ -196,13 +224,13 @@ private:
     bool clickSoloed_ = false;
     juce::ComboBox clickChannelBox_;
 
-    juce::Slider eighthClickSlider_;
+    ConsoleFaderSlider eighthClickSlider_;
     juce::Label eighthClickLabel_{{}, "8th Click"};
 
-    juce::Slider sixteenthClickSlider_;
+    ConsoleFaderSlider sixteenthClickSlider_;
     juce::Label sixteenthClickLabel_{{}, "16th Click"};
 
-    juce::Slider guideSlider_;
+    ConsoleFaderSlider guideSlider_;
     juce::Label guideLabel_{{}, "Guide"};
     juce::TextButton guideMuteButton_{"M"};
     juce::TextButton guideSoloButton_{"S"};
@@ -222,6 +250,7 @@ private:
     std::vector<SongSection> currentSections_;
     std::vector<SectionSpan> currentSectionSpans_;
     bool lastSectionLeadingCount_ = false;
+    bool lastSectionClickLoopMode_ = false;
 
     BeatPlayheadComponent beatPlayhead_;
     OutputMeterComponent outputMeter_;
@@ -231,8 +260,17 @@ private:
     bool lyricsPanelExpanded_ = true;
 
     LayoutMode layoutMode_ = LayoutMode::DockedBar;
+    struct SettingGroupBox {
+        juce::String title;
+        juce::Rectangle<int> bounds;
+    };
+    std::vector<SettingGroupBox> settingGroupBoxes_;
+    juce::Rectangle<int> transportDeckBounds_;
+    int transportDeckDividerY_ = -1;
+    juce::Rectangle<int> transportTrayBounds_;
     juce::Rectangle<int> nowNextBannerBounds_;
     NowNextBannerInfo nowNextBanner_;
+    juce::Rectangle<int> fadersAndMetersBounds_;
     std::vector<juce::Rectangle<int>> faderStripBounds_;
     MacSleepAssertion sleepAssertion_;
     uint64_t lastWaveformVersion_ = 0;
@@ -245,6 +283,8 @@ private:
     bool lastPausedState_ = false;
 
     void refreshAvailableChannels(int numChannels);
+    void syncPlaybackModeBoxOptions(bool hasArrangement, bool arrangementHasTracks);
+    bool isEffectiveClickOnlyMode() const;
     bool isUsingTracks() const;
     void rebuildTrackStrips();
     void updateTrackStripsEnabled();
@@ -265,7 +305,8 @@ private:
     void refreshStaticTransportTooltips();
     void updateSubdivisionFaderVisibility();
     void updateLiveChordPanelSection();
-    void layoutTrackStrips(int viewportWidth, int viewportHeight);
+    void refreshNowNextBanner();
+    void layoutTrackStrips(int viewportWidth, int viewportHeight, int stripGap, int targetStripW, int extraPxCount);
     void timerCallback() override;
 };
 

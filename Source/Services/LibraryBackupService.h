@@ -19,18 +19,18 @@ class LibraryBackupService {
 public:
     using ProgressCallback = std::function<void(const std::string& status)>;
 
-    // Exports tracks_library.sqlite3, manifest.json, and all uploaded_tracks files
+    // Exports song_library.sqlite3, manifest.json, audio_tracks, and chord_sheets
     // into a single compressed ZIP archive at outputZipPath.
     static BackupResult exportBackup(DatabaseService& db,
                                      const std::string& outputZipPath,
-                                     const std::filesystem::path& uploadedTracksRoot,
+                                     const std::filesystem::path& audioTracksRoot,
                                      ProgressCallback onProgress = nullptr);
 
-    // Extracts a compressed backup ZIP archive, replaces the local library database
-    // and uploaded_tracks directory atomically, and remaps track paths to uploadedTracksRoot.
+    // Extracts a compressed backup ZIP archive (supports MDinabox, StageMD, and legacy Tracks archives),
+    // replaces the local library database and audio_tracks directory atomically, and normalizes track paths.
     static BackupResult importBackup(DatabaseService& db,
                                      const std::string& inputZipPath,
-                                     const std::filesystem::path& uploadedTracksRoot,
+                                     const std::filesystem::path& audioTracksRoot,
                                      std::function<void()> onBeforeReplace = nullptr,
                                      ProgressCallback onProgress = nullptr);
 };

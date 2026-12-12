@@ -107,7 +107,7 @@ inline const std::array<ControlActionMeta, static_cast<size_t>(ControlAction::Co
         { ControlAction::TempoDown,           "tempo_down",      "Tempo -1 BPM",             "", "Transport & Arrangement", false, false },
         { ControlAction::KeyUp,               "key_up",          "Key +1 Semitone",          "", "Transport & Arrangement", false, false },
         { ControlAction::KeyDown,             "key_down",        "Key -1 Semitone",          "", "Transport & Arrangement", false, false },
-        { ControlAction::ToggleJustClick,     "toggle_click_only","Toggle Just Click / Tracks","", "Transport & Arrangement", false, false },
+        { ControlAction::ToggleJustClick,     "toggle_click_only","Toggle Click Loop",        "", "Transport & Arrangement", false, false },
         { ControlAction::ToggleEighths,       "toggle_eighths",  "Toggle 8th Click",         "", "Transport & Arrangement", false, false },
         { ControlAction::ToggleSixteenths,    "toggle_sixteenths","Toggle 16th Click",       "", "Transport & Arrangement", false, false },
         { ControlAction::CancelQueuedJump,    "cancel_jump",     "Cancel Queued Jump",       "", "Transport & Arrangement", false, false },

@@ -233,7 +233,7 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
 
     const bool isExpanded = (bounds.getWidth() >= 300.0f && bounds.getHeight() >= 68.0f);
     const float padX = isExpanded ? 12.0f : 8.0f;
-    const float padY = isExpanded ? 8.0f : 6.0f;
+    const float padY = isExpanded ? 6.0f : 6.0f;
     const float contentX = bounds.getX() + padX;
     const float contentY = bounds.getY() + padY;
     const float contentW = std::max(1.0f, bounds.getWidth() - padX * 2.0f);
@@ -328,9 +328,14 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
                          juce::String(targetSec.name).toUpperCase();
             statusCol = AppTheme::warningAmber;
         } else if (inPrependedCountIn) {
-            if (!waveformMode && clickRestartQueued_) {
-                statusText = "RESTARTING - COUNT-IN BAR " + juce::String(std::min(2, barIndex + 1)) + "/2";
-                statusCol = queuedAccent;
+            if (!waveformMode) {
+                if (clickRestartQueued_) {
+                    statusText = "RESTARTING - COUNT-IN";
+                    statusCol = queuedAccent;
+                } else {
+                    statusText = isPaused_ ? "PAUSED - COUNT-IN" : "COUNT-IN";
+                    statusCol = AppTheme::warningAmber;
+                }
             } else {
                 statusText = (isPaused_ ? "PAUSED - COUNT-IN " : "COUNT-IN - BAR ") +
                              juce::String(std::min(2, barIndex + 1)) + "/2";
@@ -356,10 +361,9 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
             } else {
                 const bool restartingBar = clickRestartQueued_;
                 const bool endingBar = !restartingBar && !clickLoopEnabled_;
-                statusText = (isPaused_ ? "PAUSED - BAR "
-                                        : (restartingBar ? "RESTARTING - BAR "
-                                                         : (endingBar ? "ENDING - BAR " : "BAR "))) +
-                             juce::String(songBarNum);
+                statusText = isPaused_ ? "PAUSED"
+                                       : (restartingBar ? "RESTARTING"
+                                                        : (endingBar ? "ENDING" : "CLICK LOOP"));
                 statusCol = isPaused_ ? AppTheme::warningAmber
                                       : (restartingBar ? queuedAccent
                                                        : (endingBar ? AppTheme::warningAmber : AppTheme::accentGreen));
@@ -377,42 +381,42 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
         }
     }
 
-    const float statusH = isExpanded ? 15.0f : 12.0f;
-    g.setFont(juce::Font(isExpanded ? 11.5f : 9.5f, juce::Font::bold));
+    const float statusH = isExpanded ? 0.0f : 12.0f;
     const bool showBadge = hasValidQueuedSec || (!hasActivePosition && hasValidStartSec);
-    if (showBadge && !isExpanded) {
-        const auto& targetSec = sections_[static_cast<size_t>(hasValidQueuedSec ? queuedSectionIndex_ : selectedStartSectionIndex_)];
-        g.setColour(queuedAccent);
-        juce::String prefix = hasValidQueuedSec ? "NEXT: " : "START: ";
-        g.drawText(prefix + juce::String(targetSec.name).toUpperCase(),
-                   contentX, contentY, contentW, statusH, juce::Justification::centred, true);
-    } else {
-        g.setColour(statusCol);
-        g.drawText(statusText, contentX, contentY, contentW, statusH,
-                   isExpanded ? juce::Justification::centredLeft : juce::Justification::centred, true);
-
-        if (showBadge && isExpanded) {
+    if (!isExpanded) {
+        g.setFont(juce::Font(9.5f, juce::Font::bold));
+        if (showBadge) {
             const auto& targetSec = sections_[static_cast<size_t>(hasValidQueuedSec ? queuedSectionIndex_ : selectedStartSectionIndex_)];
-            const bool isRepeat = hasValidQueuedSec && (queuedSectionIndex_ == activeSectionIdx);
-            juce::String prefix = hasValidQueuedSec
-                                      ? (isRepeat ? (targetSec.isPreSongSection() ? "LOOP: " : "REPEAT: ") : "NEXT: ")
-                                      : "START AT: ";
-            juce::String badgeText = prefix + juce::String(targetSec.name).toUpperCase();
-            juce::Font badgeFont(10.5f, juce::Font::bold);
-            g.setFont(badgeFont);
-            const float textW = badgeFont.getStringWidthFloat(badgeText);
-            const float badgeW = std::min(contentW * 0.45f, textW + 14.0f);
-            juce::Rectangle<float> badgeRect(contentX + contentW - badgeW, contentY - 1.0f, badgeW, statusH + 2.0f);
-            g.setColour(queuedAccent.withAlpha(0.18f));
-            g.fillRoundedRectangle(badgeRect, 3.5f);
-            g.setColour(queuedAccent.withAlpha(0.85f));
-            g.drawRoundedRectangle(badgeRect, 3.5f, 1.0f);
-            g.setColour(queuedAccent.brighter(0.25f));
-            g.drawText(badgeText, badgeRect.reduced(5.0f, 0.0f), juce::Justification::centred, true);
+            g.setColour(queuedAccent);
+            juce::String prefix = hasValidQueuedSec ? "NEXT: " : "START: ";
+            g.drawText(prefix + juce::String(targetSec.name).toUpperCase(),
+                       contentX, contentY, contentW, statusH, juce::Justification::centred, true);
+        } else {
+            g.setColour(statusCol);
+            g.drawText(statusText, contentX, contentY, contentW, statusH,
+                       juce::Justification::centred, true);
         }
+    } else if (showBadge) {
+        const auto& targetSec = sections_[static_cast<size_t>(hasValidQueuedSec ? queuedSectionIndex_ : selectedStartSectionIndex_)];
+        const bool isRepeat = hasValidQueuedSec && (queuedSectionIndex_ == activeSectionIdx);
+        juce::String prefix = hasValidQueuedSec
+                                  ? (isRepeat ? (targetSec.isPreSongSection() ? "LOOP: " : "REPEAT: ") : "NEXT: ")
+                                  : "START AT: ";
+        juce::String badgeText = prefix + juce::String(targetSec.name).toUpperCase();
+        juce::Font badgeFont(9.5f, juce::Font::bold);
+        g.setFont(badgeFont);
+        const float textW = badgeFont.getStringWidthFloat(badgeText);
+        const float badgeW = std::min(contentW * 0.45f, textW + 12.0f);
+        juce::Rectangle<float> badgeRect(contentX + contentW - badgeW, contentY - 1.0f, badgeW, 14.0f);
+        g.setColour(queuedAccent.withAlpha(0.18f));
+        g.fillRoundedRectangle(badgeRect, 3.5f);
+        g.setColour(queuedAccent.withAlpha(0.85f));
+        g.drawRoundedRectangle(badgeRect, 3.5f, 1.0f);
+        g.setColour(queuedAccent.brighter(0.25f));
+        g.drawText(badgeText, badgeRect.reduced(5.0f, 0.0f), juce::Justification::centred, true);
     }
 
-    const float trackY = contentY + statusH + (isExpanded ? 16.0f : 5.0f);
+    const float trackY = contentY + (isExpanded ? 15.0f : (statusH + 5.0f));
     const float trackH = std::max(14.0f, contentY + contentH - trackY);
     const juce::Rectangle<float> trackRect(contentX, trackY, contentW, trackH);
 
@@ -473,7 +477,7 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
 
         // Section headers above track in expanded mode
         if (isExpanded) {
-            const float secLabelY = contentY + statusH + 2.0f;
+            const float secLabelY = contentY;
             const float secLabelH = 12.0f;
             g.setFont(juce::Font(9.5f, juce::Font::bold));
 
@@ -823,7 +827,7 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
     const float barW = contentW / 3.0f;
 
     if (isExpanded) {
-        const float secLabelY = contentY + statusH + 2.0f;
+        const float secLabelY = contentY;
         const float secLabelH = 12.0f;
         g.setFont(juce::Font(9.5f, juce::Font::bold));
 

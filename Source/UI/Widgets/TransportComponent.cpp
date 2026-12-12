@@ -60,7 +60,6 @@ std::vector<juce::String> computeShortTrackLabels(const std::vector<SongTrack>& 
 }
 
 constexpr int kStereoChannelItemBaseId = 1000;
-constexpr int kJustClickComboId = 100000;
 
 void populateChannelCombo(juce::ComboBox& box, int numChannels) {
     int count = std::max(1, numChannels);
@@ -154,10 +153,11 @@ public:
           onSoloToggled_(std::move(onSoloToggled)) {
         nameLabel_.setText(shortName, juce::dontSendNotification);
         nameLabel_.setTooltip(fullName);
-        nameLabel_.setFont(juce::Font(11.0f, juce::Font::bold));
+        nameLabel_.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::bold)));
         nameLabel_.setColour(juce::Label::textColourId, AppTheme::textLight);
         nameLabel_.setJustificationType(juce::Justification::centred);
-        nameLabel_.setMinimumHorizontalScale(0.7f);
+        nameLabel_.setBorderSize(juce::BorderSize<int>(0, 1, 0, 1));
+        nameLabel_.setMinimumHorizontalScale(1.0f);
         addAndMakeVisible(nameLabel_);
 
         muteButton_.setWantsKeyboardFocus(false);
@@ -177,6 +177,7 @@ public:
         channelBox_.getProperties().set("hideDropdownArrow", true);
         channelBox_.setJustificationType(juce::Justification::centred);
         channelBox_.onChange = [this]() {
+            channelBox_.resized();
             int id = channelBox_.getSelectedId();
             if (id >= kStereoChannelItemBaseId) {
                 int ch = id - kStereoChannelItemBaseId;
@@ -235,17 +236,26 @@ public:
     }
 
     void resized() override {
-        auto inner = getLocalBounds().reduced(4, 8);
-        nameLabel_.setBounds(inner.removeFromTop(18));
-        inner.removeFromTop(6);
-        channelBox_.setBounds(inner.removeFromBottom(22));
-        inner.removeFromBottom(4);
-        auto msRow = inner.removeFromBottom(20);
+        auto inner = getLocalBounds().reduced(3, 4);
+        auto nameArea = inner.removeFromTop(16);
+        nameLabel_.setBounds(nameArea);
+        {
+            const float widthCap = std::clamp(8.5f + (static_cast<float>(getWidth()) - 44.0f) * 0.10f, 8.5f, 11.5f);
+            nameLabel_.setFont(AppTheme::fitFontToWidth(nameLabel_.getText(),
+                                                        static_cast<float>(std::max(1, nameArea.getWidth() - 2)),
+                                                        widthCap,
+                                                        7.5f,
+                                                        true));
+        }
+        inner.removeFromTop(3);
+        channelBox_.setBounds(inner.removeFromBottom(20));
+        inner.removeFromBottom(3);
+        auto msRow = inner.removeFromBottom(18);
         const int halfW = std::max(14, (msRow.getWidth() - 3) / 2);
         muteButton_.setBounds(msRow.removeFromLeft(halfW));
         msRow.removeFromLeft(3);
         soloButton_.setBounds(msRow);
-        inner.removeFromBottom(4);
+        inner.removeFromBottom(3);
         fader_.setBounds(inner);
     }
 
@@ -255,7 +265,7 @@ private:
     juce::TextButton muteButton_{"M"};
     juce::TextButton soloButton_{"S"};
     juce::ComboBox channelBox_;
-    juce::Slider fader_;
+    ConsoleFaderSlider fader_;
     std::function<void(float)> onGainChanged_;
     std::function<void(int, bool)> onChannelChanged_;
     std::function<void()> onMuteToggled_;
@@ -265,11 +275,19 @@ private:
 class TransportComponent::TransportIconButton : public juce::Button {
 public:
     enum class IconType { BackToStart, Previous, SkipBack, Play, Pause, Stop, FadeOut, Repeat, SkipForward, Next };
+    enum class VisualStyle { DockedRect, HeroPlayCircle, StopCircle, FadeCircle, PrimaryCircle, OuterCircle, FadePill, PrimaryPill };
 
     TransportIconButton(const juce::String& name, IconType type, juce::Colour baseColour)
         : juce::Button(name), iconType_(type), baseColour_(baseColour) {
         setTooltip(name);
         setWantsKeyboardFocus(false);
+    }
+
+    void setPillLabel(const juce::String& label) {
+        if (pillLabel_ != label) {
+            pillLabel_ = label;
+            repaint();
+        }
     }
 
     void setIconType(IconType type) {
@@ -293,37 +311,255 @@ public:
         }
     }
 
+    void setVisualStyle(VisualStyle style) {
+        if (visualStyle_ != style) {
+            visualStyle_ = style;
+            repaint();
+        }
+    }
+
     void paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown) override {
-        auto bounds = getLocalBounds().toFloat().reduced(0.5f);
         const bool enabled = isEnabled();
+        auto fullBounds = getLocalBounds().toFloat();
+        juce::Colour iconColour = enabled ? (activeHighlight_ ? juce::Colours::white : AppTheme::textLight)
+                                          : AppTheme::textMuted.withAlpha(0.45f);
+        float iconH = 14.0f;
+        float iconCenterX = fullBounds.getCentreX();
 
-        juce::Colour bg = baseColour_;
-        if (!enabled) {
-            bg = bg.withAlpha(0.45f);
-        } else if (shouldDrawButtonAsDown) {
-            bg = bg.darker(0.18f);
-        } else if (shouldDrawButtonAsHighlighted) {
-            bg = bg.brighter(0.14f);
-        }
+        if (visualStyle_ == VisualStyle::DockedRect) {
+            auto bounds = fullBounds.reduced(0.5f);
 
-        g.setColour(bg);
-        g.fillRoundedRectangle(bounds, 5.0f);
+            juce::Colour bg = baseColour_;
+            if (!enabled) {
+                bg = bg.withAlpha(0.45f);
+            } else if (shouldDrawButtonAsDown) {
+                bg = bg.darker(0.18f);
+            } else if (shouldDrawButtonAsHighlighted) {
+                bg = bg.brighter(0.14f);
+            }
 
-        if (enabled && activeHighlight_) {
-            g.setColour(juce::Colour(0xff38bdf8));
-            g.drawRoundedRectangle(bounds.reduced(0.5f), 5.0f, 1.6f);
+            const float cornerR = (bounds.getHeight() >= 52.0f) ? 8.5f : 5.0f;
+            g.setColour(bg);
+            g.fillRoundedRectangle(bounds, cornerR);
+
+            if (enabled && activeHighlight_) {
+                g.setColour(juce::Colour(0xff38bdf8));
+                g.drawRoundedRectangle(bounds.reduced(0.5f), cornerR, (bounds.getHeight() >= 52.0f) ? 2.2f : 1.6f);
+            } else {
+                g.setColour(enabled ? AppTheme::borderCol.brighter(0.1f) : AppTheme::borderCol.withAlpha(0.45f));
+                g.drawRoundedRectangle(bounds, cornerR, 1.0f);
+            }
+
+            iconH = std::min(28.0f, std::min(bounds.getHeight() * 0.42f, bounds.getWidth() * 0.44f));
+        } else if (visualStyle_ == VisualStyle::FadePill || visualStyle_ == VisualStyle::PrimaryPill) {
+            auto pill = fullBounds.reduced(1.5f);
+            const float cornerR = pill.getHeight() * 0.5f;
+
+            juce::Colour fillCol;
+            juce::Colour borderCol;
+            juce::Colour glyphCol;
+            juce::Colour haloCol;
+            float borderW = 1.15f;
+
+            if (visualStyle_ == VisualStyle::FadePill) {
+                if (enabled && activeHighlight_) {
+                    fillCol = juce::Colour(0xff523714);
+                    borderCol = juce::Colour(0xfff59e0b);
+                    glyphCol = juce::Colours::white;
+                    haloCol = juce::Colour(0xfff59e0b).withAlpha(0.26f);
+                    borderW = 1.75f;
+                } else {
+                    fillCol = juce::Colour(0xff332718);
+                    borderCol = juce::Colour(0xfff59e0b).withAlpha(0.52f);
+                    glyphCol = juce::Colour(0xfffcd34d);
+                }
+            } else {
+                if (enabled && activeHighlight_) {
+                    fillCol = juce::Colour(0xff0284c7);
+                    borderCol = juce::Colour(0xff38bdf8);
+                    glyphCol = juce::Colours::white;
+                    haloCol = juce::Colour(0xff38bdf8).withAlpha(0.28f);
+                    borderW = 1.75f;
+                } else {
+                    fillCol = juce::Colour(0xff282336);
+                    borderCol = juce::Colour(0xff453e5c);
+                    glyphCol = juce::Colour(0xfff4f4f5);
+                }
+            }
+
+            if (!enabled) {
+                fillCol = fillCol.withAlpha(0.42f);
+                borderCol = borderCol.withAlpha(0.35f);
+                glyphCol = AppTheme::textMuted.withAlpha(0.38f);
+            } else if (shouldDrawButtonAsDown) {
+                fillCol = fillCol.darker(0.18f);
+            } else if (shouldDrawButtonAsHighlighted) {
+                fillCol = fillCol.brighter(0.16f);
+                borderCol = borderCol.brighter(0.22f);
+            }
+
+            if (enabled && !haloCol.isTransparent()) {
+                g.setColour(haloCol);
+                g.fillRoundedRectangle(pill.expanded(1.5f), cornerR + 1.5f);
+            }
+
+            g.setColour(fillCol);
+            g.fillRoundedRectangle(pill, cornerR);
+            g.setColour(borderCol);
+            g.drawRoundedRectangle(pill.reduced(0.5f), cornerR, borderW);
+
+            iconColour = glyphCol;
+            iconH = std::min(14.5f, pill.getHeight() * 0.48f);
+
+            if (pillLabel_.isNotEmpty()) {
+                const float padX = 9.0f;
+                const float iconW = iconH * 1.15f;
+                const float gap = 5.5f;
+                const float maxTextW = std::max(18.0f, pill.getWidth() - padX * 2.0f - iconW - gap);
+                const auto font = AppTheme::fitFontToWidth(pillLabel_, maxTextW, 11.5f, 8.5f, true);
+                const float textW = std::min(maxTextW, juce::GlyphArrangement::getStringWidth(font, pillLabel_) + 2.0f);
+                const float groupW = iconW + gap + textW;
+                const float startX = pill.getCentreX() - groupW * 0.5f;
+                iconCenterX = startX + iconW * 0.5f;
+
+                g.setColour(iconColour);
+                g.setFont(font);
+                g.drawText(pillLabel_,
+                           juce::Rectangle<float>(startX + iconW + gap, pill.getY(), textW + 2.0f, pill.getHeight()).toNearestInt(),
+                           juce::Justification::centredLeft,
+                           false);
+            }
         } else {
-            g.setColour(enabled ? AppTheme::borderCol.brighter(0.1f) : AppTheme::borderCol.withAlpha(0.45f));
-            g.drawRoundedRectangle(bounds, 5.0f, 1.0f);
+            const float haloPad = (visualStyle_ == VisualStyle::HeroPlayCircle) ? 3.5f : 2.5f;
+            const float diameter = std::max(12.0f, std::min(fullBounds.getWidth(), fullBounds.getHeight()) - haloPad * 2.0f);
+            auto circle = juce::Rectangle<float>(diameter, diameter).withCentre(fullBounds.getCentre());
+
+            if (visualStyle_ == VisualStyle::HeroPlayCircle) {
+                const bool isPauseIcon = (iconType_ == IconType::Pause);
+                // Soft ambient brand glow halo
+                if (enabled) {
+                    const float glowBoost = isPauseIcon ? 1.25f : 1.0f;
+                    g.setColour(juce::Colour(0xff9d4eff).withAlpha(std::min(0.32f, 0.14f * glowBoost)));
+                    g.fillEllipse(circle.expanded(3.0f));
+                    g.setColour(juce::Colour(0xffec2e8c).withAlpha(std::min(0.22f, 0.10f * glowBoost)));
+                    g.drawEllipse(circle.expanded(1.5f), 1.5f);
+                }
+
+                juce::Colour c1(0xff3b82f6);
+                juce::Colour c2(0xff9d4eff);
+                juce::Colour c3(0xffec2e8c);
+                if (!enabled) {
+                    c1 = c1.withAlpha(0.42f);
+                    c2 = c2.withAlpha(0.42f);
+                    c3 = c3.withAlpha(0.42f);
+                } else if (shouldDrawButtonAsDown) {
+                    c1 = c1.darker(0.18f);
+                    c2 = c2.darker(0.18f);
+                    c3 = c3.darker(0.18f);
+                } else if (shouldDrawButtonAsHighlighted) {
+                    c1 = c1.brighter(0.12f);
+                    c2 = c2.brighter(0.12f);
+                    c3 = c3.brighter(0.12f);
+                }
+
+                juce::ColourGradient grad(c1, circle.getBottomLeft(), c3, circle.getTopRight(), false);
+                grad.addColour(0.50, c2);
+                g.setGradientFill(grad);
+                g.fillEllipse(circle);
+
+                g.setColour(juce::Colours::white.withAlpha(enabled ? (shouldDrawButtonAsHighlighted ? 0.42f : 0.28f) : 0.14f));
+                g.drawEllipse(circle.reduced(0.75f), 1.75f);
+
+                iconColour = enabled ? juce::Colours::white : juce::Colours::white.withAlpha(0.45f);
+                iconH = std::min(28.0f, diameter * 0.40f);
+            } else {
+                juce::Colour fillCol;
+                juce::Colour borderCol;
+                juce::Colour glyphCol;
+                juce::Colour haloCol;
+                float borderW = 1.15f;
+
+                switch (visualStyle_) {
+                    case VisualStyle::StopCircle:
+                        fillCol = juce::Colour(0xff361c22);
+                        borderCol = juce::Colour(0xffef4444).withAlpha(0.55f);
+                        glyphCol = juce::Colour(0xfffca5a5);
+                        break;
+                    case VisualStyle::FadeCircle:
+                        if (enabled && activeHighlight_) {
+                            fillCol = juce::Colour(0xff523714);
+                            borderCol = juce::Colour(0xfff59e0b);
+                            glyphCol = juce::Colours::white;
+                            haloCol = juce::Colour(0xfff59e0b).withAlpha(0.28f);
+                            borderW = 1.9f;
+                        } else {
+                            fillCol = juce::Colour(0xff332718);
+                            borderCol = juce::Colour(0xfff59e0b).withAlpha(0.50f);
+                            glyphCol = juce::Colour(0xfffcd34d);
+                        }
+                        break;
+                    case VisualStyle::OuterCircle:
+                        if (enabled && activeHighlight_) {
+                            fillCol = juce::Colour(0xff133852);
+                            borderCol = juce::Colour(0xff38bdf8);
+                            glyphCol = juce::Colours::white;
+                            haloCol = juce::Colour(0xff38bdf8).withAlpha(0.26f);
+                            borderW = 1.9f;
+                        } else {
+                            fillCol = juce::Colour(0xff221e2d);
+                            borderCol = juce::Colour(0xff38324a);
+                            glyphCol = juce::Colour(0xffd4d4d8);
+                        }
+                        break;
+                    case VisualStyle::PrimaryCircle:
+                    default:
+                        if (enabled && activeHighlight_) {
+                            fillCol = juce::Colour(0xff133852);
+                            borderCol = juce::Colour(0xff38bdf8);
+                            glyphCol = juce::Colours::white;
+                            haloCol = juce::Colour(0xff38bdf8).withAlpha(0.26f);
+                            borderW = 1.9f;
+                        } else {
+                            fillCol = juce::Colour(0xff282336);
+                            borderCol = juce::Colour(0xff453e5c);
+                            glyphCol = juce::Colour(0xfff4f4f5);
+                        }
+                        break;
+                }
+
+                if (!enabled) {
+                    fillCol = fillCol.withAlpha(0.42f);
+                    borderCol = borderCol.withAlpha(0.35f);
+                    glyphCol = AppTheme::textMuted.withAlpha(0.38f);
+                } else if (shouldDrawButtonAsDown) {
+                    fillCol = fillCol.darker(0.20f);
+                } else if (shouldDrawButtonAsHighlighted) {
+                    fillCol = fillCol.brighter(0.18f);
+                    borderCol = borderCol.brighter(0.22f);
+                }
+
+                if (enabled && !haloCol.isTransparent()) {
+                    g.setColour(haloCol);
+                    g.fillEllipse(circle.expanded(2.0f));
+                }
+
+                g.setColour(fillCol);
+                g.fillEllipse(circle);
+
+                g.setColour(borderCol);
+                g.drawEllipse(circle.reduced(0.5f), borderW);
+
+                iconColour = glyphCol;
+                iconH = std::min(22.0f, diameter * 0.37f);
+            }
         }
 
-        const float cx = bounds.getCentreX();
-        const float cy = bounds.getCentreY();
-        const float iconH = std::min(14.0f, bounds.getHeight() * 0.44f);
+        const float cx = iconCenterX;
+        const float cy = fullBounds.getCentreY();
         const float halfH = iconH * 0.5f;
+        const float s = iconH / 14.0f;
 
-        g.setColour(enabled ? (activeHighlight_ ? juce::Colours::white : AppTheme::textLight)
-                            : AppTheme::textMuted.withAlpha(0.45f));
+        g.setColour(iconColour);
 
         switch (iconType_) {
             case IconType::BackToStart: {
@@ -333,7 +569,7 @@ public:
                 const float endAng = juce::MathConstants<float>::pi * 1.32f;    // ~8 o'clock (292 deg sweep)
                 juce::Path arc;
                 arc.addCentredArc(cx, cy, r, r, 0.0f, startAng, endAng, true);
-                g.strokePath(arc, juce::PathStrokeType(1.9f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                g.strokePath(arc, juce::PathStrokeType(1.9f * s, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
                 // Exact counter-clockwise arrowhead at startAng along unit tangent (-cos, -sin) & normal (sin, -cos)
                 const float px = cx + r * std::sin(startAng);
@@ -342,11 +578,11 @@ public:
                 const float ty = -std::sin(startAng);
                 const float nx = std::sin(startAng);
                 const float ny = -std::cos(startAng);
-                const float tipX = px + tx * 1.6f;
-                const float tipY = py + ty * 1.6f;
-                const float baseX = px - tx * 2.8f;
-                const float baseY = py - ty * 2.8f;
-                const float wing = 2.9f;
+                const float tipX = px + tx * (1.6f * s);
+                const float tipY = py + ty * (1.6f * s);
+                const float baseX = px - tx * (2.8f * s);
+                const float baseY = py - ty * (2.8f * s);
+                const float wing = 2.9f * s;
                 juce::Path head;
                 head.addTriangle(tipX, tipY,
                                  baseX + nx * wing, baseY + ny * wing,
@@ -360,36 +596,36 @@ public:
                 const float x1 = x0 + triW;
                 juce::Path p;
                 p.addTriangle(x0, cy - halfH, x0, cy + halfH, x1, cy);
-                g.fillPath(p.createPathWithRoundedCorners(1.5f));
+                g.fillPath(p.createPathWithRoundedCorners(1.5f * s));
                 break;
             }
             case IconType::Pause: {
-                const float barW = 4.0f;
-                const float gap = 4.5f;
-                g.fillRoundedRectangle(cx - gap * 0.5f - barW, cy - halfH, barW, iconH, 1.2f);
-                g.fillRoundedRectangle(cx + gap * 0.5f, cy - halfH, barW, iconH, 1.2f);
+                const float barW = 4.0f * s;
+                const float gap = 4.5f * s;
+                g.fillRoundedRectangle(cx - gap * 0.5f - barW, cy - halfH, barW, iconH, 1.2f * s);
+                g.fillRoundedRectangle(cx + gap * 0.5f, cy - halfH, barW, iconH, 1.2f * s);
                 break;
             }
             case IconType::Stop: {
                 const float sq = iconH * 0.88f;
-                g.fillRoundedRectangle(cx - sq * 0.5f, cy - sq * 0.5f, sq, sq, 2.0f);
+                g.fillRoundedRectangle(cx - sq * 0.5f, cy - sq * 0.5f, sq, sq, 2.0f * s);
                 break;
             }
             case IconType::FadeOut: {
                 // Descending 4-bar fade-out ramp icon (tall left -> short right)
                 const float totalW = iconH * 1.15f;
-                const float gap = 2.0f;
+                const float gap = 2.0f * s;
                 const float barW = (totalW - gap * 3.0f) * 0.25f;
                 const float startX = cx - totalW * 0.5f;
                 const float bottomY = cy + halfH;
                 const float heights[4] = { iconH, iconH * 0.72f, iconH * 0.45f, iconH * 0.20f };
                 for (int i = 0; i < 4; ++i) {
-                    const float h = std::max(2.0f, heights[i]);
+                    const float h = std::max(2.0f * s, heights[i]);
                     g.fillRoundedRectangle(startX + static_cast<float>(i) * (barW + gap),
                                            bottomY - h,
                                            barW,
                                            h,
-                                           1.0f);
+                                           1.0f * s);
                 }
                 break;
             }
@@ -400,85 +636,87 @@ public:
                 const float yBot = cy + halfH * 0.62f;
                 const float xLeft = cx - halfW;
                 const float xRight = cx + halfW;
-                const float r = 3.0f;
-                const float ah = 3.4f;
+                const float r = 3.0f * s;
+                const float ah = 3.4f * s;
 
                 juce::Path topArc;
-                topArc.startNewSubPath(xLeft, cy - 0.5f);
+                topArc.startNewSubPath(xLeft, cy - 0.5f * s);
                 topArc.lineTo(xLeft, yTop + r);
                 topArc.quadraticTo(xLeft, yTop, xLeft + r, yTop);
                 topArc.lineTo(xRight - ah * 0.6f, yTop);
-                g.strokePath(topArc, juce::PathStrokeType(1.85f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                g.strokePath(topArc, juce::PathStrokeType(1.85f * s, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
                 juce::Path topHead;
                 topHead.addTriangle(xRight - ah, yTop - ah * 0.8f,
                                     xRight - ah, yTop + ah * 0.8f,
-                                    xRight + 1.0f, yTop);
+                                    xRight + 1.0f * s, yTop);
                 g.fillPath(topHead);
 
                 juce::Path botArc;
-                botArc.startNewSubPath(xRight, cy + 0.5f);
+                botArc.startNewSubPath(xRight, cy + 0.5f * s);
                 botArc.lineTo(xRight, yBot - r);
                 botArc.quadraticTo(xRight, yBot, xRight - r, yBot);
                 botArc.lineTo(xLeft + ah * 0.6f, yBot);
-                g.strokePath(botArc, juce::PathStrokeType(1.85f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                g.strokePath(botArc, juce::PathStrokeType(1.85f * s, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
                 juce::Path botHead;
                 botHead.addTriangle(xLeft + ah, yBot - ah * 0.8f,
                                     xLeft + ah, yBot + ah * 0.8f,
-                                    xLeft - 1.0f, yBot);
+                                    xLeft - 1.0f * s, yBot);
                 g.fillPath(botHead);
                 break;
             }
             case IconType::Previous: {
-                const float barW = 2.8f;
+                const float barW = 2.8f * s;
                 const float triW = iconH * 0.72f;
-                const float totalW = barW + 1.5f + triW;
+                const float sep = 1.5f * s;
+                const float totalW = barW + sep + triW;
                 const float leftX = cx - totalW * 0.5f;
-                g.fillRoundedRectangle(leftX, cy - halfH, barW, iconH, 1.0f);
-                const float triLeft = leftX + barW + 1.5f;
+                g.fillRoundedRectangle(leftX, cy - halfH, barW, iconH, 1.0f * s);
+                const float triLeft = leftX + barW + sep;
                 juce::Path p;
                 p.addTriangle(triLeft, cy, triLeft + triW, cy - halfH, triLeft + triW, cy + halfH);
-                g.fillPath(p.createPathWithRoundedCorners(1.2f));
+                g.fillPath(p.createPathWithRoundedCorners(1.2f * s));
                 break;
             }
             case IconType::SkipBack: {
                 const float triW = iconH * 0.62f;
-                const float overlap = 1.0f;
+                const float overlap = 1.0f * s;
                 const float totalW = triW * 2.0f - overlap;
                 const float leftX = cx - totalW * 0.5f;
                 juce::Path p1;
                 p1.addTriangle(leftX, cy, leftX + triW, cy - halfH, leftX + triW, cy + halfH);
-                g.fillPath(p1.createPathWithRoundedCorners(1.0f));
+                g.fillPath(p1.createPathWithRoundedCorners(1.0f * s));
                 const float secondX = leftX + triW - overlap;
                 juce::Path p2;
                 p2.addTriangle(secondX, cy, secondX + triW, cy - halfH, secondX + triW, cy + halfH);
-                g.fillPath(p2.createPathWithRoundedCorners(1.0f));
+                g.fillPath(p2.createPathWithRoundedCorners(1.0f * s));
                 break;
             }
             case IconType::SkipForward: {
                 const float triW = iconH * 0.62f;
-                const float overlap = 1.0f;
+                const float overlap = 1.0f * s;
                 const float totalW = triW * 2.0f - overlap;
                 const float leftX = cx - totalW * 0.5f;
                 juce::Path p1;
                 p1.addTriangle(leftX, cy - halfH, leftX, cy + halfH, leftX + triW, cy);
-                g.fillPath(p1.createPathWithRoundedCorners(1.0f));
+                g.fillPath(p1.createPathWithRoundedCorners(1.0f * s));
                 const float secondX = leftX + triW - overlap;
                 juce::Path p2;
                 p2.addTriangle(secondX, cy - halfH, secondX, cy + halfH, secondX + triW, cy);
-                g.fillPath(p2.createPathWithRoundedCorners(1.0f));
+                g.fillPath(p2.createPathWithRoundedCorners(1.0f * s));
                 break;
             }
             case IconType::Next: {
-                const float barW = 2.8f;
+                const float barW = 2.8f * s;
                 const float triW = iconH * 0.72f;
-                const float totalW = triW + 1.5f + barW;
+                const float sep = 1.5f * s;
+                const float totalW = triW + sep + barW;
                 const float leftX = cx - totalW * 0.5f;
                 juce::Path p;
                 p.addTriangle(leftX, cy - halfH, leftX, cy + halfH, leftX + triW, cy);
-                g.fillPath(p.createPathWithRoundedCorners(1.2f));
-                g.fillRoundedRectangle(leftX + triW + 1.5f, cy - halfH, barW, iconH, 1.0f);
+                g.fillPath(p.createPathWithRoundedCorners(1.2f * s));
+                g.fillRoundedRectangle(leftX + triW + sep, cy - halfH, barW, iconH, 1.0f * s);
                 break;
             }
         }
@@ -488,6 +726,8 @@ private:
     IconType iconType_;
     juce::Colour baseColour_;
     bool activeHighlight_ = false;
+    VisualStyle visualStyle_ = VisualStyle::DockedRect;
+    juce::String pillLabel_;
 };
 
 class TransportComponent::CrossfadeBarsStepper : public juce::Component,
@@ -810,6 +1050,7 @@ TransportComponent::TransportComponent(AudioEngine& audioEngine)
 
     // Fade-Out Stop button (smooth 4-second raised-cosine fade-out; click again for immediate stop)
     fadeOutButton_ = std::make_unique<TransportIconButton>("Fade Out & Stop (4s)", TransportIconButton::IconType::FadeOut, AppTheme::bgPanel);
+    fadeOutButton_->setPillLabel("Fade Out");
     fadeOutButton_->setEnabled(false);
     fadeOutButton_->onClick = [this]() {
         audioEngine_.fadeOutAndStop(4.0);
@@ -818,6 +1059,7 @@ TransportComponent::TransportComponent(AudioEngine& audioEngine)
 
     // Repeat current section button (with tracks) / Click Loop toggle (without tracks)
     repeatSectionButton_ = std::make_unique<TransportIconButton>("Repeat / Loop", TransportIconButton::IconType::Repeat, AppTheme::bgPanel);
+    repeatSectionButton_->setPillLabel("Loop");
     repeatSectionButton_->setEnabled(false);
     repeatSectionButton_->onClick = [this]() {
         if (audioEngine_.isStructuredTimelineMode()) {
@@ -844,10 +1086,10 @@ TransportComponent::TransportComponent(AudioEngine& audioEngine)
     };
     addChildComponent(nextSongButton_.get());
 
-    // Song end transition dropdown (shown to the right of play controls in ExpandedPanel / Open Set view)
-    transitionHeadingLabel_.setFont(juce::Font(10.5f, juce::Font::bold));
-    transitionHeadingLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
-    transitionHeadingLabel_.setJustificationType(juce::Justification::bottomLeft);
+    // Song end transition dropdown (shown in Tier 2 of right Transport Deck in ExpandedPanel)
+    transitionHeadingLabel_.setFont(juce::Font(juce::FontOptions(9.5f, juce::Font::bold)));
+    transitionHeadingLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted.brighter(0.18f));
+    transitionHeadingLabel_.setJustificationType(juce::Justification::centredRight);
     transitionHeadingLabel_.setBorderSize(juce::BorderSize<int>(0));
     addChildComponent(transitionHeadingLabel_);
 
@@ -1002,32 +1244,23 @@ TransportComponent::TransportComponent(AudioEngine& audioEngine)
     addAndMakeVisible(timeSigBox_);
 
     audioEngine_.setUseTracks(false);
-    arrangementBox_.setTextWhenNothingSelected("Just click");
-    arrangementBox_.setTextWhenNoChoicesAvailable("Just click");
-    arrangementBox_.addItem("Just click", kJustClickComboId);
-    arrangementBox_.setSelectedId(kJustClickComboId, juce::dontSendNotification);
+    audioEngine_.setClickLoopMode(true);
+    arrangementBox_.setTextWhenNothingSelected("No arrangement");
+    arrangementBox_.setTextWhenNoChoicesAvailable("No arrangement");
+    arrangementBox_.setTooltip("Arrangement - selects sections (for cues & timed autoscroll), optional audio stems, tempo, key, and time signature");
+    arrangementBox_.setEnabled(false);
     arrangementBox_.onChange = [this]() {
-        const int selId = arrangementBox_.getSelectedId();
-        if (selId == kJustClickComboId) {
-            justClickSelected_ = true;
-            activeArrangementId_ = std::nullopt;
-            audioEngine_.setUseTracks(false);
-            if (onArrangementChanged) {
-                onArrangementChanged(std::nullopt);
-            } else {
-                applyActiveModeSettings();
-                updateTrackStripsEnabled();
-                resized();
-                repaint();
-            }
-            return;
-        }
-        const int idx = selId - 1;
+        const int idx = arrangementBox_.getSelectedId() - 1;
         if (idx >= 0 && idx < static_cast<int>(currentArrangements_.size())) {
-            justClickSelected_ = false;
             const auto& arr = currentArrangements_[static_cast<size_t>(idx)];
             activeArrangementId_ = arr.id;
-            audioEngine_.setUseTracks(!arr.tracks.empty());
+            const bool arrHasTracks = !arr.tracks.empty();
+            if (selectedPlaybackMode_ == PlaybackMode::Tracks && !arrHasTracks) {
+                selectedPlaybackMode_ = PlaybackMode::JustGuide;
+            }
+            syncPlaybackModeBoxOptions(true, arrHasTracks);
+            audioEngine_.setClickLoopMode(selectedPlaybackMode_ == PlaybackMode::ClickLoop);
+            audioEngine_.setUseTracks(selectedPlaybackMode_ == PlaybackMode::Tracks && arrHasTracks);
             if (arr.id.has_value() && onArrangementChanged) {
                 onArrangementChanged(arr.id);
             } else {
@@ -1039,6 +1272,64 @@ TransportComponent::TransportComponent(AudioEngine& audioEngine)
         }
     };
     addAndMakeVisible(arrangementBox_);
+
+    playbackModeBox_.addItem("Click Loop", 1);
+    playbackModeBox_.addItem("Guide", 2);
+    playbackModeBox_.addItem("Tracks", 3);
+    playbackModeBox_.setWantsKeyboardFocus(false);
+    playbackModeBox_.setTooltip("Playback Mode - Click Loop (continuous click only), Guide (uses arrangement cues without loading audio files), or Tracks (full backing stems & cues)");
+    syncPlaybackModeBoxOptions(false, false);
+    playbackModeBox_.onChange = [this]() {
+        const int selId = playbackModeBox_.getSelectedId();
+        PlaybackMode requested = PlaybackMode::ClickLoop;
+        if (selId == 2) requested = PlaybackMode::JustGuide;
+        else if (selId == 3) requested = PlaybackMode::Tracks;
+
+        bool activeArrHasTracks = false;
+        if (activeArrangementId_.has_value()) {
+            for (const auto& arr : currentArrangements_) {
+                if (arr.id.has_value() && *arr.id == *activeArrangementId_) {
+                    activeArrHasTracks = !arr.tracks.empty();
+                    break;
+                }
+            }
+        }
+        if (currentArrangements_.empty()) {
+            requested = PlaybackMode::ClickLoop;
+        } else if (requested == PlaybackMode::Tracks && !activeArrHasTracks) {
+            requested = PlaybackMode::JustGuide;
+        }
+        selectedPlaybackMode_ = requested;
+        syncPlaybackModeBoxOptions(!currentArrangements_.empty(), activeArrHasTracks);
+
+        audioEngine_.setClickLoopMode(selectedPlaybackMode_ == PlaybackMode::ClickLoop);
+        audioEngine_.setUseTracks(selectedPlaybackMode_ == PlaybackMode::Tracks && activeArrHasTracks);
+        if (onPlaybackModeChanged) {
+            onPlaybackModeChanged(selectedPlaybackMode_);
+        } else {
+            applyActiveModeSettings();
+            updateTrackStripsEnabled();
+            resized();
+            repaint();
+        }
+    };
+    addAndMakeVisible(playbackModeBox_);
+
+    chordSheetBox_.setWantsKeyboardFocus(false);
+    chordSheetBox_.setTextWhenNothingSelected("No chord sheet");
+    chordSheetBox_.setTextWhenNoChoicesAvailable("No chord sheet");
+    chordSheetBox_.setTooltip("Chord Sheet - choose which ChordPro chart to display and print for this song (independent of arrangement)");
+    chordSheetBox_.onChange = [this]() {
+        const int idx = chordSheetBox_.getSelectedId() - 1;
+        if (idx >= 0 && idx < static_cast<int>(currentChordSheets_.size())) {
+            const auto& sheet = currentChordSheets_[static_cast<size_t>(idx)];
+            activeChordSheetId_ = sheet.id;
+            if (onChordSheetChanged) {
+                onChordSheetChanged(sheet.id);
+            }
+        }
+    };
+    addChildComponent(chordSheetBox_);
 
     accentToggle_.setToggleState(true, juce::dontSendNotification);
     accentToggle_.setTooltip("Accent the downbeat at the start of each bar (uncheck for even clicks on every beat)");
@@ -1155,6 +1446,7 @@ TransportComponent::TransportComponent(AudioEngine& audioEngine)
     clickChannelBox_.setJustificationType(juce::Justification::centred);
     clickChannelBox_.setSelectedId(std::clamp(audioEngine_.getClickChannel() + 1, 1, lastDeviceChannelCount_), juce::dontSendNotification);
     clickChannelBox_.onChange = [this]() {
+        clickChannelBox_.resized();
         int ch = std::max(0, clickChannelBox_.getSelectedId() - 1);
         audioEngine_.setClickChannel(ch);
         if (onClickChannelChanged) onClickChannelChanged(ch);
@@ -1166,6 +1458,7 @@ TransportComponent::TransportComponent(AudioEngine& audioEngine)
     guideChannelBox_.setJustificationType(juce::Justification::centred);
     guideChannelBox_.setSelectedId(std::clamp(audioEngine_.getGuideChannel() + 1, 1, lastDeviceChannelCount_), juce::dontSendNotification);
     guideChannelBox_.onChange = [this]() {
+        guideChannelBox_.resized();
         int ch = std::max(0, guideChannelBox_.getSelectedId() - 1);
         audioEngine_.setGuideChannel(ch);
         if (onGuideChannelChanged) onGuideChannelChanged(ch);
@@ -1187,6 +1480,11 @@ TransportComponent::TransportComponent(AudioEngine& audioEngine)
     liveChordPanel_.onDisplayModeChanged = [this](LiveChordDisplayMode mode) {
         if (onLiveChordDisplayModeChanged) {
             onLiveChordDisplayModeChanged(mode);
+        }
+    };
+    liveChordPanel_.onDisplayedSectionChanged = [this]() {
+        if (layoutMode_ == LayoutMode::ExpandedPanel && audioEngine_.isClickLoopMode()) {
+            refreshNowNextBanner();
         }
     };
     addChildComponent(liveChordPanel_);
@@ -1213,6 +1511,9 @@ void TransportComponent::setSongInfo(const std::string& title,
                                      const std::string& timeSignature) {
     songTitleLabel_.setText(title.empty() ? "No Song Selected" : title, juce::dontSendNotification);
     songArtistLabel_.setText(artist.empty() ? "-" : artist, juce::dontSendNotification);
+    if (layoutMode_ == LayoutMode::ExpandedPanel) {
+        resized();
+    }
 
     currentTempo_ = std::clamp(tempo > 0 ? tempo : 120, 20, 300);
     currentKey_ = key.empty() ? "C" : key;
@@ -1257,8 +1558,35 @@ int TransportComponent::getActiveOriginalTrackTempo() const {
     return std::clamp(clickOnlyTempo_ > 0 ? clickOnlyTempo_ : 120, 20, 300);
 }
 
+void TransportComponent::syncPlaybackModeBoxOptions(bool hasArrangement, bool arrangementHasTracks) {
+    playbackModeBox_.setItemEnabled(1, true);
+    playbackModeBox_.setItemEnabled(2, hasArrangement);
+    playbackModeBox_.setItemEnabled(3, hasArrangement && arrangementHasTracks);
+    playbackModeBox_.setEnabled(hasArrangement);
+
+    int targetId = 1;
+    if (hasArrangement) {
+        if (selectedPlaybackMode_ == PlaybackMode::Tracks && arrangementHasTracks) {
+            targetId = 3;
+        } else if (selectedPlaybackMode_ == PlaybackMode::JustGuide ||
+                   (selectedPlaybackMode_ == PlaybackMode::Tracks && !arrangementHasTracks)) {
+            targetId = 2;
+        }
+    }
+    playbackModeBox_.setSelectedId(targetId, juce::dontSendNotification);
+}
+
+bool TransportComponent::isPlaybackModeItemEnabled(PlaybackMode mode) const {
+    const int itemId = (mode == PlaybackMode::Tracks) ? 3 : ((mode == PlaybackMode::JustGuide) ? 2 : 1);
+    return playbackModeBox_.isItemEnabled(itemId);
+}
+
+bool TransportComponent::isEffectiveClickOnlyMode() const {
+    return selectedPlaybackMode_ == PlaybackMode::ClickLoop || currentArrangements_.empty();
+}
+
 bool TransportComponent::isUsingTracks() const {
-    if (justClickSelected_) return false;
+    if (selectedPlaybackMode_ != PlaybackMode::Tracks || currentArrangements_.empty()) return false;
     return !currentTracks_.empty() || audioEngine_.hasLoadedTracks();
 }
 
@@ -1359,13 +1687,22 @@ void TransportComponent::nudgeKey(int deltaSemitones) {
 }
 
 void TransportComponent::toggleJustClickMode() {
-    if (justClickSelected_) {
-        if (!currentArrangements_.empty()) {
-            arrangementBox_.setSelectedId(1, juce::sendNotificationSync);
-        }
-    } else {
-        arrangementBox_.setSelectedId(kJustClickComboId, juce::sendNotificationSync);
+    if (currentArrangements_.empty()) {
+        return;
     }
+    bool activeArrHasTracks = false;
+    if (activeArrangementId_.has_value()) {
+        for (const auto& arr : currentArrangements_) {
+            if (arr.id.has_value() && *arr.id == *activeArrangementId_) {
+                activeArrHasTracks = !arr.tracks.empty();
+                break;
+            }
+        }
+    }
+    const int nextId = (selectedPlaybackMode_ == PlaybackMode::ClickLoop)
+                           ? (activeArrHasTracks ? 3 : 2)
+                           : 1;
+    playbackModeBox_.setSelectedId(nextId, juce::sendNotificationSync);
 }
 
 void TransportComponent::toggleEighthsClick() {
@@ -1526,7 +1863,7 @@ void TransportComponent::applyActiveModeSettings() {
     updateSongParamEditorsEnabled();
 
     const SongArrangement* selectedArr = nullptr;
-    if (!justClickSelected_ && !currentArrangements_.empty()) {
+    if (!currentArrangements_.empty()) {
         if (activeArrangementId_.has_value()) {
             for (const auto& arr : currentArrangements_) {
                 if (arr.id.has_value() && *arr.id == *activeArrangementId_) {
@@ -1537,8 +1874,8 @@ void TransportComponent::applyActiveModeSettings() {
         }
         if (!selectedArr) selectedArr = &currentArrangements_.front();
     }
-    const bool isTracklessArrangement = (selectedArr != nullptr && selectedArr->tracks.empty());
-    const SongArrangement* activeArr = (usingTracks || isTracklessArrangement) ? selectedArr : nullptr;
+    const bool isTracklessOrClickLoop = (selectedArr != nullptr && (selectedPlaybackMode_ != PlaybackMode::Tracks || selectedArr->tracks.empty()));
+    const SongArrangement* activeArr = (usingTracks || isTracklessOrClickLoop) ? selectedArr : nullptr;
 
     std::string trackSourceKey;
     if (usingTracks) {
@@ -1559,7 +1896,7 @@ void TransportComponent::applyActiveModeSettings() {
                           ? clampTrackTempoForUi(arrangementTargetTempo_, origTempo)
                           : origTempo;
         arrangementTargetTempo_ = targetTempo;
-    } else if (isTracklessArrangement) {
+    } else if (isTracklessOrClickLoop) {
         const int origTempo = (activeArr->tempo > 0) ? activeArr->tempo : clickOnlyTempo_;
         audioEngine_.setOriginalTrackTempo(origTempo);
         targetTempo = (arrangementTargetTempo_ > 0)
@@ -1626,7 +1963,7 @@ void TransportComponent::applyActiveModeSettings() {
 
 void TransportComponent::syncArrangements(const std::vector<SongArrangement>& arrangements,
                                           std::optional<int64_t> activeArrangementId,
-                                          bool justClickMode,
+                                          PlaybackMode playbackMode,
                                           int clickOnlyTempo,
                                           const std::string& clickOnlyKey,
                                           const std::string& clickOnlyTimeSig,
@@ -1657,27 +1994,37 @@ void TransportComponent::syncArrangements(const std::vector<SongArrangement>& ar
             selectedIdx = static_cast<int>(i);
         }
     }
-    if (!currentArrangements_.empty()) {
-        arrangementBox_.addSeparator();
-    }
-    arrangementBox_.addItem("Just click", kJustClickComboId);
 
-    if (justClickMode || currentArrangements_.empty()) {
-        justClickSelected_ = true;
+    if (currentArrangements_.empty()) {
+        arrangementBox_.setEnabled(false);
+        arrangementBox_.setSelectedId(0, juce::dontSendNotification);
         activeArrangementId_ = std::nullopt;
-        arrangementBox_.setSelectedId(kJustClickComboId, juce::dontSendNotification);
+        selectedPlaybackMode_ = PlaybackMode::ClickLoop;
+        syncPlaybackModeBoxOptions(false, false);
+        audioEngine_.setClickLoopMode(true);
         audioEngine_.setUseTracks(false);
     } else {
-        justClickSelected_ = false;
+        arrangementBox_.setEnabled(true);
         arrangementBox_.setSelectedId(selectedIdx + 1, juce::dontSendNotification);
-        if (!activeArrangementId_.has_value()) {
-            activeArrangementId_ = currentArrangements_[static_cast<size_t>(selectedIdx)].id;
-        }
-        audioEngine_.setUseTracks(!currentArrangements_[static_cast<size_t>(selectedIdx)].tracks.empty());
+        const auto& selArr = currentArrangements_[static_cast<size_t>(selectedIdx)];
+        activeArrangementId_ = selArr.id;
+        const bool arrHasTracks = !selArr.tracks.empty();
+        selectedPlaybackMode_ = (playbackMode == PlaybackMode::Tracks && !arrHasTracks)
+                                    ? PlaybackMode::JustGuide
+                                    : playbackMode;
+        syncPlaybackModeBoxOptions(true, arrHasTracks);
+        audioEngine_.setClickLoopMode(selectedPlaybackMode_ == PlaybackMode::ClickLoop);
+        audioEngine_.setUseTracks(selectedPlaybackMode_ == PlaybackMode::Tracks && arrHasTracks);
     }
 
+    lastSectionLeadingCount_ = audioEngine_.hasLeadingCountSection();
+    lastSectionClickLoopMode_ = audioEngine_.isClickLoopMode();
+    currentSectionSpans_ = lastSectionClickLoopMode_
+                               ? buildClickLoopSectionSpans(currentSections_)
+                               : buildSectionSpans(currentSections_, lastSectionLeadingCount_);
     applyActiveModeSettings();
     updateTrackStripsEnabled();
+    updateLiveChordPanelSection();
     resized();
     repaint();
 }
@@ -1729,18 +2076,8 @@ void TransportComponent::notifyClickSubdivisionsChanged() {
     const float g8 = sliderDbToLinear(static_cast<float>(eighthClickSlider_.getValue()));
     const float g16 = sliderDbToLinear(static_cast<float>(sixteenthClickSlider_.getValue()));
 
-    const bool usingTracks = isUsingTracks();
-    bool activeArrIsTrackless = false;
-    if (!justClickSelected_ && activeArrangementId_.has_value()) {
-        for (const auto& arr : currentArrangements_) {
-            if (arr.id.has_value() && *arr.id == *activeArrangementId_) {
-                activeArrIsTrackless = arr.tracks.empty();
-                break;
-            }
-        }
-    }
     std::optional<int64_t> targetArrId;
-    if (!justClickSelected_ && (usingTracks || activeArrIsTrackless) && activeArrangementId_.has_value()) {
+    if (activeArrangementId_.has_value()) {
         targetArrId = activeArrangementId_;
         for (auto& arr : currentArrangements_) {
             if (arr.id.has_value() && *arr.id == *targetArrId) {
@@ -1788,7 +2125,10 @@ void TransportComponent::syncTracksAvailability(std::optional<int64_t> songId,
                                                 const std::vector<SongSection>& sections) {
     currentSections_ = sections;
     lastSectionLeadingCount_ = audioEngine_.hasLeadingCountSection();
-    currentSectionSpans_ = buildSectionSpans(currentSections_, lastSectionLeadingCount_);
+    lastSectionClickLoopMode_ = audioEngine_.isClickLoopMode();
+    currentSectionSpans_ = lastSectionClickLoopMode_
+                               ? buildClickLoopSectionSpans(currentSections_)
+                               : buildSectionSpans(currentSections_, lastSectionLeadingCount_);
     beatPlayhead_.setSections(sections);
     std::vector<std::string> newPaths;
     newPaths.reserve(tracks.size());
@@ -1803,10 +2143,7 @@ void TransportComponent::syncTracksAvailability(std::optional<int64_t> songId,
     if (!hasTracks) {
         audioEngine_.setUseTracks(false);
     } else {
-        if (isNewSong || !lastHadTracks_) {
-            justClickSelected_ = false;
-        }
-        audioEngine_.setUseTracks(!justClickSelected_);
+        audioEngine_.setUseTracks(selectedPlaybackMode_ == PlaybackMode::Tracks);
     }
 
     lastSongId_ = songId;
@@ -1839,7 +2176,9 @@ void TransportComponent::syncTracksAvailability(std::optional<int64_t> songId,
     updateLiveChordPanelSection();
 }
 
-void TransportComponent::syncChordSheet(std::optional<int64_t> /*songId*/, const std::string& chordSheetPath) {
+void TransportComponent::syncChordSheet(std::optional<int64_t> /*songId*/,
+                                        const std::string& chordSheetPath,
+                                        const std::string& chordFlow) {
     if (chordSheetPath.empty()) {
         liveChordPanel_.clearChordSheet();
         if (lyricsToggleTab_) lyricsToggleTab_->setHasChordSheet(false);
@@ -1853,10 +2192,47 @@ void TransportComponent::syncChordSheet(std::optional<int64_t> /*songId*/, const
         return;
     }
 
-    liveChordPanel_.setChordProText(*textOpt, currentKey_);
+    liveChordPanel_.setChordProText(*textOpt, currentKey_, chordFlow);
     liveChordPanel_.setTargetKey(currentKey_);
     if (lyricsToggleTab_) lyricsToggleTab_->setHasChordSheet(liveChordPanel_.hasChordSheet());
     updateLiveChordPanelSection();
+}
+
+void TransportComponent::syncChordSheetOptions(const std::vector<SongChordSheet>& chordSheets,
+                                               std::optional<int64_t> activeChordSheetId) {
+    currentChordSheets_ = chordSheets;
+    activeChordSheetId_ = activeChordSheetId;
+    chordSheetBox_.clear(juce::dontSendNotification);
+
+    int selectedIdx = 0;
+    const std::string fallbackTitle = songTitleLabel_.getText().toStdString();
+    for (size_t i = 0; i < currentChordSheets_.size(); ++i) {
+        const auto& cs = currentChordSheets_[i];
+        const std::string label = cs.toDisplayLabel(
+            !fallbackTitle.empty() ? fallbackTitle : ChordProService::deriveChordSheetName(cs.filePath));
+        chordSheetBox_.addItem(juce::String::fromUTF8(label.c_str()), static_cast<int>(i + 1));
+        if (activeChordSheetId_.has_value() && cs.id.has_value() && *cs.id == *activeChordSheetId_) {
+            selectedIdx = static_cast<int>(i);
+        }
+    }
+
+    if (!currentChordSheets_.empty()) {
+        chordSheetBox_.setSelectedId(selectedIdx + 1, juce::dontSendNotification);
+        if (!activeChordSheetId_.has_value()) {
+            activeChordSheetId_ = currentChordSheets_[static_cast<size_t>(selectedIdx)].id;
+        }
+    } else {
+        chordSheetBox_.setSelectedId(0, juce::dontSendNotification);
+        activeChordSheetId_ = std::nullopt;
+    }
+
+    resized();
+    repaint();
+}
+
+void TransportComponent::selectChordSheetOptionByIndex(int index) {
+    if (index < 0 || index >= static_cast<int>(currentChordSheets_.size())) return;
+    chordSheetBox_.setSelectedId(index + 1, juce::sendNotificationSync);
 }
 
 void TransportComponent::setLiveChordDisplayMode(LiveChordDisplayMode mode) {
@@ -1865,6 +2241,23 @@ void TransportComponent::setLiveChordDisplayMode(LiveChordDisplayMode mode) {
 
 void TransportComponent::setClickScrollDurationSeconds(int seconds) {
     liveChordPanel_.setClickScrollDurationSeconds(seconds);
+}
+
+juce::Rectangle<int> TransportComponent::getLiveSongSettingsBounds() const {
+    juce::Rectangle<int> combined;
+    for (const auto& box : settingGroupBoxes_) {
+        combined = combined.isEmpty() ? box.bounds : combined.getUnion(box.bounds);
+    }
+    return combined;
+}
+
+juce::Rectangle<int> TransportComponent::getLyricsPulloutBounds() const {
+    juce::Rectangle<int> tabBounds = lyricsToggleTab_ ? lyricsToggleTab_->getBounds() : juce::Rectangle<int>{};
+    if (lyricsPanelExpanded_) {
+        return tabBounds.isEmpty() ? liveChordPanel_.getBounds()
+                                   : tabBounds.getUnion(liveChordPanel_.getBounds());
+    }
+    return tabBounds;
 }
 
 void TransportComponent::setLyricsPanelExpanded(bool expanded, bool notify) {
@@ -1882,18 +2275,107 @@ void TransportComponent::setLyricsPanelExpanded(bool expanded, bool notify) {
 }
 
 void TransportComponent::updateLiveChordPanelSection() {
-    const bool showWaveform = audioEngine_.isStructuredTimelineMode();
-    const bool hasStructured = showWaveform && !currentSectionSpans_.empty();
+    const bool hasTimedSections = !currentSectionSpans_.empty();
 
+    liveChordPanel_.setClickLoopMode(audioEngine_.isClickLoopMode());
     liveChordPanel_.setPlaybackMeterContext(currentTempo_,
                                             audioEngine_.getBeatsPerBar(),
                                             audioEngine_.isCompoundMeter());
-    liveChordPanel_.setTimelineSpans(currentSectionSpans_, hasStructured);
+    liveChordPanel_.setTimelineSpans(currentSectionSpans_, hasTimedSections);
     liveChordPanel_.updatePlaybackPosition(audioEngine_.getTotalBarsElapsed(),
                                            audioEngine_.isPlaying(),
                                            audioEngine_.getSelectedStartSectionIndex(),
                                            audioEngine_.isInSectionStartCountIn(),
                                            audioEngine_.getQueuedSectionIndex());
+    if (layoutMode_ == LayoutMode::ExpandedPanel) {
+        refreshNowNextBanner();
+    }
+}
+
+void TransportComponent::refreshNowNextBanner() {
+    const bool playing = audioEngine_.isPlaying();
+    const bool paused = audioEngine_.isPaused();
+    const bool showWaveform = audioEngine_.isStructuredTimelineMode();
+    const bool clickLoopMode = audioEngine_.isClickLoopMode();
+    const int curBar = audioEngine_.getCurrentBar();
+    const int trackBarCount = audioEngine_.getTrackBarCount();
+    const int queuedSec = audioEngine_.getQueuedSectionIndex();
+    const int selectedStartSec = audioEngine_.getSelectedStartSectionIndex();
+    const bool inSectionStartCountIn = audioEngine_.isInSectionStartCountIn();
+    const bool fadingOut = audioEngine_.isFadingOut();
+    const bool clickLoopOn = audioEngine_.isClickLoopEnabled();
+    const bool clickRestartQueued = audioEngine_.isClickRestartQueued();
+
+    NowNextBannerInfo updatedBanner;
+    if (clickLoopMode) {
+        // On a Click Loop, never count bar numbers or show song sections — just show Count In and Loop state.
+        updatedBanner.isCountIn = playing && curBar < 2;
+        updatedBanner.nowSubtext = (playing && paused) ? "Paused" : "";
+        updatedBanner.nextSectionBars = 0;
+        updatedBanner.nextCountdown.clear();
+
+        if (!playing) {
+            updatedBanner.nowLabel = "Click Loop";
+            updatedBanner.nextLabel = clickLoopOn ? "LOOP ACTIVE" : "1-BAR CLICK (NO LOOP)";
+            updatedBanner.nextKind = NowNextBannerInfo::NextKind::Idle;
+        } else if (curBar < 2) {
+            updatedBanner.nowLabel = "Count In";
+            if (fadingOut) {
+                updatedBanner.nextLabel = "FADING OUT";
+                updatedBanner.nextKind = NowNextBannerInfo::NextKind::Warning;
+            } else {
+                updatedBanner.nextLabel = "NEXT: Click Loop";
+                updatedBanner.nextKind = NowNextBannerInfo::NextKind::Normal;
+            }
+        } else {
+            updatedBanner.nowLabel = paused ? "Paused" : "Click Loop";
+            if (fadingOut) {
+                updatedBanner.nextLabel = "FADING OUT";
+                updatedBanner.nextKind = NowNextBannerInfo::NextKind::Warning;
+            } else if (clickRestartQueued) {
+                updatedBanner.nextLabel = "RESTART COUNT";
+                updatedBanner.nextKind = NowNextBannerInfo::NextKind::Repeat;
+                updatedBanner.isUrgent = true;
+            } else if (!clickLoopOn) {
+                updatedBanner.nextLabel = "STOPPING";
+                updatedBanner.nextKind = NowNextBannerInfo::NextKind::Warning;
+                updatedBanner.isUrgent = true;
+            } else {
+                updatedBanner.nextLabel = "LOOPING";
+                updatedBanner.nextKind = NowNextBannerInfo::NextKind::Normal;
+            }
+        }
+    } else {
+        updatedBanner = computeNowNextBanner(currentSectionSpans_,
+                                             showWaveform,
+                                             playing,
+                                             paused,
+                                             curBar,
+                                             trackBarCount,
+                                             queuedSec,
+                                             selectedStartSec,
+                                             inSectionStartCountIn,
+                                             fadingOut,
+                                             clickLoopOn,
+                                             clickRestartQueued,
+                                             audioEngine_.getTransitionMode(),
+                                             audioEngine_.hasNextSong());
+    }
+
+    const bool bannerChanged = (updatedBanner.nowLabel != nowNextBanner_.nowLabel) ||
+                               (updatedBanner.nowSubtext != nowNextBanner_.nowSubtext) ||
+                               (updatedBanner.nextLabel != nowNextBanner_.nextLabel) ||
+                               (updatedBanner.nextCountdown != nowNextBanner_.nextCountdown) ||
+                               (updatedBanner.nextSectionBars != nowNextBanner_.nextSectionBars) ||
+                               (updatedBanner.nextKind != nowNextBanner_.nextKind) ||
+                               (updatedBanner.isCountIn != nowNextBanner_.isCountIn) ||
+                               (updatedBanner.isUrgent != nowNextBanner_.isUrgent);
+    if (bannerChanged) {
+        nowNextBanner_ = std::move(updatedBanner);
+        if (!nowNextBannerBounds_.isEmpty()) {
+            repaint(nowNextBannerBounds_);
+        }
+    }
 }
 
 void TransportComponent::rebuildTrackStrips() {
@@ -2079,27 +2561,34 @@ void TransportComponent::updateTrackStripsEnabled() {
     }
 }
 
-void TransportComponent::layoutTrackStrips(int viewportWidth, int viewportHeight) {
+void TransportComponent::layoutTrackStrips(int viewportWidth,
+                                           int viewportHeight,
+                                           int stripGap,
+                                           int targetStripW,
+                                           int extraPxCount) {
     if (!trackStripsContainer_ || trackStrips_.empty()) return;
 
-    const int gap = 4;
+    const int gap = std::max(2, stripGap);
     const int count = static_cast<int>(trackStrips_.size());
-    const int minStripW = 62;
-    const int maxStripW = 84;
-
-    int fittedW = (viewportWidth - gap * (count - 1)) / count;
-    bool needsScroll = (fittedW < minStripW);
-    int stripW = needsScroll ? minStripW : std::min(maxStripW, fittedW);
-    int contentW = std::max(viewportWidth, count * stripW + gap * (count - 1));
-    int stripH = needsScroll ? std::max(40, viewportHeight - trackStripsViewport_.getScrollBarThickness() - 2)
-                             : viewportHeight;
+    const int minStripW = 48;
+    const int baseStripW = std::max(minStripW, targetStripW);
+    const int totalRequiredW = count * baseStripW + std::max(0, extraPxCount) + gap * (count - 1);
+    const bool needsScroll = (totalRequiredW > viewportWidth + 1);
+    const int contentW = needsScroll ? totalRequiredW : viewportWidth;
+    const int stripH = needsScroll
+                           ? std::max(40, viewportHeight - trackStripsViewport_.getScrollBarThickness() - 2)
+                           : viewportHeight;
 
     trackStripsContainer_->setSize(contentW, stripH);
 
     int x = 0;
-    for (auto& strip : trackStrips_) {
-        strip->setBounds(x, 0, stripW, stripH);
-        x += stripW + gap;
+    for (int i = 0; i < count; ++i) {
+        int w = baseStripW + (!needsScroll && i < extraPxCount ? 1 : 0);
+        if (!needsScroll && i == count - 1) {
+            w = std::max(minStripW, contentW - x);
+        }
+        trackStrips_[static_cast<size_t>(i)]->setBounds(x, 0, w, stripH);
+        x += w + gap;
     }
 }
 
@@ -2135,7 +2624,7 @@ void TransportComponent::setPlayingState(bool isPlaying, bool isPaused) {
     lastPausedState_ = isPaused;
 
     if (isPlaying && !isPaused) {
-        sleepAssertion_.setActive(true, "Tracks Live Audio Playback");
+        sleepAssertion_.setActive(true, "MDinabox Live Audio Playback");
         playPauseButton_->setIconType(TransportIconButton::IconType::Pause);
         playPauseButton_->setBaseColour(AppTheme::warningAmber);
         playPauseButton_->setTooltip(withShortcutHint("Pause", ControlAction::PlayPause));
@@ -2230,15 +2719,19 @@ void TransportComponent::timerCallback() {
     }
 
     bool showWaveform = audioEngine_.isStructuredTimelineMode();
+    const bool clickLoopMode = audioEngine_.isClickLoopMode();
     double totalBarsElapsed = audioEngine_.getTotalBarsElapsed();
     bool leadingCount = audioEngine_.hasLeadingCountSection();
     int queuedSec = audioEngine_.getQueuedSectionIndex();
     int selectedStartSec = audioEngine_.getSelectedStartSectionIndex();
     bool inSectionStartCountIn = audioEngine_.isInSectionStartCountIn();
 
-    if (leadingCount != lastSectionLeadingCount_) {
+    if (leadingCount != lastSectionLeadingCount_ || clickLoopMode != lastSectionClickLoopMode_) {
         lastSectionLeadingCount_ = leadingCount;
-        currentSectionSpans_ = buildSectionSpans(currentSections_, leadingCount);
+        lastSectionClickLoopMode_ = clickLoopMode;
+        currentSectionSpans_ = clickLoopMode
+                                   ? buildClickLoopSectionSpans(currentSections_)
+                                   : buildSectionSpans(currentSections_, leadingCount);
     }
 
     bool canSkipBack = false;
@@ -2277,7 +2770,7 @@ void TransportComponent::timerCallback() {
     const bool clickRestartQueued = audioEngine_.isClickRestartQueued();
     const bool fadingOut = audioEngine_.isFadingOut();
     if (backToStartButton_) {
-        const bool shouldShowBackToStart = (layoutMode_ == LayoutMode::ExpandedPanel) && justClickSelected_;
+        const bool shouldShowBackToStart = (layoutMode_ == LayoutMode::ExpandedPanel) && isEffectiveClickOnlyMode();
         if (backToStartButton_->isVisible() != shouldShowBackToStart) {
             resized();
         }
@@ -2337,35 +2830,8 @@ void TransportComponent::timerCallback() {
     }
 
     if (layoutMode_ == LayoutMode::ExpandedPanel) {
-        auto updatedBanner = computeNowNextBanner(currentSectionSpans_,
-                                                  showWaveform,
-                                                  playing,
-                                                  paused,
-                                                  curBar,
-                                                  trackBarCount,
-                                                  queuedSec,
-                                                  selectedStartSec,
-                                                  inSectionStartCountIn,
-                                                  fadingOut,
-                                                  clickLoopOn,
-                                                  clickRestartQueued,
-                                                  audioEngine_.getTransitionMode(),
-                                                  audioEngine_.hasNextSong());
-        const bool bannerChanged = (updatedBanner.nowLabel != nowNextBanner_.nowLabel) ||
-                                   (updatedBanner.nowSubtext != nowNextBanner_.nowSubtext) ||
-                                   (updatedBanner.nextLabel != nowNextBanner_.nextLabel) ||
-                                   (updatedBanner.nextCountdown != nowNextBanner_.nextCountdown) ||
-                                   (updatedBanner.nextSectionBars != nowNextBanner_.nextSectionBars) ||
-                                   (updatedBanner.nextKind != nowNextBanner_.nextKind) ||
-                                   (updatedBanner.isCountIn != nowNextBanner_.isCountIn) ||
-                                   (updatedBanner.isUrgent != nowNextBanner_.isUrgent);
-        if (bannerChanged) {
-            nowNextBanner_ = std::move(updatedBanner);
-            if (!nowNextBannerBounds_.isEmpty()) {
-                repaint(nowNextBannerBounds_);
-            }
-        }
         updateLiveChordPanelSection();
+        refreshNowNextBanner();
     }
 
     beatPlayhead_.updatePlayhead(totalBarsElapsed,
@@ -2411,8 +2877,12 @@ void TransportComponent::setLayoutMode(LayoutMode mode) {
 
     const bool expanded = (layoutMode_ == LayoutMode::ExpandedPanel);
 
-    songTitleLabel_.setFont(juce::Font(expanded ? 19.0f : 15.0f, juce::Font::bold));
-    songArtistLabel_.setFont(juce::Font(expanded ? 13.0f : 12.0f, juce::Font::plain));
+    songTitleLabel_.setFont(juce::Font(juce::FontOptions(expanded ? 26.0f : 15.0f, juce::Font::bold)));
+    songArtistLabel_.setFont(juce::Font(juce::FontOptions(expanded ? 14.5f : 12.0f, juce::Font::plain)));
+    songTitleLabel_.setJustificationType(expanded ? juce::Justification::bottomLeft : juce::Justification::centredLeft);
+    songArtistLabel_.setJustificationType(expanded ? juce::Justification::bottomLeft : juce::Justification::centredLeft);
+    songTitleLabel_.setBorderSize(expanded ? juce::BorderSize<int>(0, 0, 0, 0) : juce::BorderSize<int>(1, 5, 1, 5));
+    songArtistLabel_.setBorderSize(expanded ? juce::BorderSize<int>(0, 0, 2, 0) : juce::BorderSize<int>(1, 5, 1, 5));
 
     auto configureFader = [expanded](juce::Slider& s, juce::Label& l) {
         if (expanded) {
@@ -2633,6 +3103,52 @@ void TransportComponent::paint(juce::Graphics& g) {
         g.setColour(AppTheme::borderCol.interpolatedWith(AppTheme::tabLiveAccent, 0.28f));
         g.drawRoundedRectangle(panelBounds, 6.0f, 1.0f);
 
+        for (const auto& box : settingGroupBoxes_) {
+            if (box.bounds.isEmpty()) continue;
+            auto r = box.bounds.toFloat().reduced(0.5f);
+            g.setColour(AppTheme::bgPanel.withAlpha(0.78f));
+            g.fillRoundedRectangle(r, 5.0f);
+            g.setColour(AppTheme::borderCol.withAlpha(0.88f));
+            g.drawRoundedRectangle(r, 5.0f, 1.0f);
+
+            g.setFont(juce::FontOptions(9.5f, juce::Font::bold));
+            g.setColour(AppTheme::textMuted.brighter(0.18f));
+            g.drawText(box.title,
+                       box.bounds.getX() + 7,
+                       box.bounds.getY() + 4,
+                       box.bounds.getWidth() - 14,
+                       11,
+                       juce::Justification::centredLeft,
+                       true);
+        }
+
+        if (!transportDeckBounds_.isEmpty()) {
+            auto deck = transportDeckBounds_.toFloat().reduced(0.5f);
+            g.setColour(juce::Colour(0xff1a1524).withAlpha(0.78f));
+            g.fillRoundedRectangle(deck, 6.0f);
+            g.setColour(juce::Colour(0xff362f4a));
+            g.drawRoundedRectangle(deck, 6.0f, 1.0f);
+
+            if (transportDeckDividerY_ > transportDeckBounds_.getY() &&
+                transportDeckDividerY_ < transportDeckBounds_.getBottom()) {
+                g.setColour(juce::Colour(0xff2d263d));
+                g.drawLine(deck.getX() + 10.0f,
+                           static_cast<float>(transportDeckDividerY_) + 0.5f,
+                           deck.getRight() - 10.0f,
+                           static_cast<float>(transportDeckDividerY_) + 0.5f,
+                           1.0f);
+            }
+        }
+
+        if (!transportTrayBounds_.isEmpty()) {
+            auto tray = transportTrayBounds_.toFloat().reduced(0.5f);
+            const float pillR = tray.getHeight() * 0.5f;
+            g.setColour(juce::Colour(0xff13101a));
+            g.fillRoundedRectangle(tray, pillR);
+            g.setColour(juce::Colour(0xff3a334d));
+            g.drawRoundedRectangle(tray, pillR, 1.0f);
+        }
+
         paintNowNextBanner(g, nowNextBannerBounds_);
 
         for (const auto& strip : faderStripBounds_) {
@@ -2654,67 +3170,217 @@ void TransportComponent::paint(juce::Graphics& g) {
 
 void TransportComponent::resized() {
     if (layoutMode_ == LayoutMode::ExpandedPanel) {
-        auto area = getLocalBounds().reduced(16);
+        auto area = getLocalBounds().reduced(8, 6);
 
-        // Top row: Song title, artist, Reset + Save buttons (top right), and editable BPM/Key/Time Signature + click/track toggles
+        // Top row: Clean full-width Song title + artist on one line
         dockedHeaderLabel_.setVisible(false);
-        auto headerRow = area.removeFromTop(74);
-        auto titleBlock = headerRow.removeFromTop(42);
-        resetToDefaultsButton_.setVisible(true);
-        saveToLibraryButton_.setVisible(true);
-        const int saveBtnW = std::min(168, std::max(120, titleBlock.getWidth() / 4));
-        const int resetBtnW = std::min(126, std::max(96, titleBlock.getWidth() / 5));
-        auto saveBtnArea = titleBlock.removeFromRight(saveBtnW);
-        saveToLibraryButton_.setBounds(saveBtnArea.withHeight(28));
-        titleBlock.removeFromRight(6);
-        auto resetBtnArea = titleBlock.removeFromRight(resetBtnW);
-        resetToDefaultsButton_.setBounds(resetBtnArea.withHeight(28));
-        titleBlock.removeFromRight(10);
-        songTitleLabel_.setBounds(titleBlock.removeFromTop(24));
-        songArtistLabel_.setBounds(titleBlock.removeFromTop(18));
-        headerRow.removeFromTop(8);
-        auto badgeRow = headerRow.removeFromTop(24);
+        auto titleBlock = area.removeFromTop(32);
+
+        const juce::String artistText = songArtistLabel_.getText().trim();
+        const bool hasArtist = artistText.isNotEmpty() && artistText != "-";
+        songArtistLabel_.setVisible(hasArtist);
+        if (hasArtist) {
+            const int desiredTitleW = static_cast<int>(std::ceil(
+                juce::GlyphArrangement::getStringWidth(songTitleLabel_.getFont(), songTitleLabel_.getText()))) + 6;
+            const int maxTitleW = std::max(120, titleBlock.getWidth() - 90);
+            const int titleW = std::min(titleBlock.getWidth(), std::min(desiredTitleW, maxTitleW));
+            songTitleLabel_.setBounds(titleBlock.removeFromLeft(titleW));
+            titleBlock.removeFromLeft(std::min(10, titleBlock.getWidth()));
+            songArtistLabel_.setBounds(titleBlock);
+        } else {
+            songTitleLabel_.setBounds(titleBlock);
+        }
+        area.removeFromTop(6);
+
+        // Split Control Band (156px tall = 3 x 48px setting rows + 2 x 6px gaps):
+        // Left Half:  Row 1 [TEMPO] [KEY] [TIME SIGNATURE]
+        //             Row 2 [ARRANGEMENT & CLICK TYPE] [CLICK SOUNDS]
+        //             Row 3 [CHORD SHEET]              [LIVE EDITS]
+        // Right Half: 2-Tier Big-Button Transport Deck (Core Studio Pill Bar top, Fade Out / Loop / AT END bottom)
+        constexpr int kBoxH = 48;
+        constexpr int kRowGap = 6;
+        constexpr int kSplitBandH = kBoxH * 3 + kRowGap * 2; // 156px
+        auto splitBand = area.removeFromTop(kSplitBandH);
+
+        const int halfGap = 10;
+        const int leftW = (splitBand.getWidth() - halfGap) / 2;
+        auto leftCol = splitBand.removeFromLeft(leftW);
+        splitBand.removeFromLeft(halfGap);
+        auto rightCol = splitBand;
+
+        settingGroupBoxes_.clear();
+
         tempoDownButton_.setVisible(true);
         tempoUpButton_.setVisible(true);
         tapTempoButton_.setVisible(true);
-        tempoDownButton_.setBounds(badgeRow.removeFromLeft(22));
-        badgeRow.removeFromLeft(2);
-        tempoEditor_.setBounds(badgeRow.removeFromLeft(46));
-        badgeRow.removeFromLeft(2);
-        tempoUpButton_.setBounds(badgeRow.removeFromLeft(22));
-        badgeRow.removeFromLeft(4);
-        bpmSuffixLabel_.setBounds(badgeRow.removeFromLeft(30));
-        badgeRow.removeFromLeft(4);
-        tapTempoButton_.setBounds(badgeRow.removeFromLeft(38));
-        badgeRow.removeFromLeft(10);
-        keyPrefixLabel_.setVisible(true);
-        keyPrefixLabel_.setBounds(badgeRow.removeFromLeft(30));
-        badgeRow.removeFromLeft(4);
-        keyBox_.setBounds(badgeRow.removeFromLeft(68));
-        badgeRow.removeFromLeft(8);
-        timeSigBox_.setBounds(badgeRow.removeFromLeft(66));
-        badgeRow.removeFromLeft(10);
+        keyPrefixLabel_.setVisible(false);
         arrangementBox_.setVisible(true);
-        arrangementBox_.setBounds(badgeRow.removeFromLeft(148));
-        badgeRow.removeFromLeft(8);
-        accentToggle_.setBounds(badgeRow.removeFromLeft(68));
-        badgeRow.removeFromLeft(4);
-        eighthsToggle_.setBounds(badgeRow.removeFromLeft(58));
-        badgeRow.removeFromLeft(4);
-        sixteenthsToggle_.setBounds(badgeRow.removeFromLeft(64));
+        playbackModeBox_.setVisible(true);
+        chordSheetBox_.setVisible(true);
+        chordSheetBox_.setEnabled(currentChordSheets_.size() > 1);
+        resetToDefaultsButton_.setVisible(true);
+        saveToLibraryButton_.setVisible(true);
 
-        area.removeFromTop(8);
+        auto controlRowOf = [](juce::Rectangle<int> boxBounds) {
+            // 4px top + 11px title + 3px gap = 18px header; 24px control height; 6px bottom = 48px total
+            return juce::Rectangle<int>(boxBounds.getX() + 7,
+                                        boxBounds.getY() + 18,
+                                        std::max(0, boxBounds.getWidth() - 14),
+                                        24);
+        };
 
-        // Transport controls row: [Back to Start (Just click)] | Previous Song | Skip Back | Play/Pause | Stop | Fade Out | Repeat Section | Skip Forward | Next Song   [At end: Dropdown] [Bars]
-        auto transportRow = area.removeFromTop(42);
-        const bool showBackToStart = justClickSelected_;
-        if (backToStartButton_) backToStartButton_->setVisible(showBackToStart);
+        // --- LEFT HALF ROW 1: [TEMPO] [KEY] [TIME SIGNATURE] ---
+        {
+            auto row1 = leftCol.removeFromTop(kBoxH);
+            const int g1 = 6;
+            const int avail1 = std::max(0, row1.getWidth() - g1 * 2);
+            int tempoBoxW = std::clamp(static_cast<int>(std::round(avail1 * 0.49f)), 176, 268);
+            int keyBoxW = std::clamp(static_cast<int>(std::round(avail1 * 0.22f)), 68, 124);
+            int timeSigBoxW = std::max(80, avail1 - tempoBoxW - keyBoxW);
+            if (tempoBoxW + keyBoxW + timeSigBoxW > avail1) {
+                const int excess = (tempoBoxW + keyBoxW + timeSigBoxW) - avail1;
+                tempoBoxW = std::max(152, tempoBoxW - excess);
+                timeSigBoxW = std::max(72, avail1 - tempoBoxW - keyBoxW);
+            }
+
+            // 1. TEMPO
+            {
+                auto box = row1.removeFromLeft(tempoBoxW);
+                settingGroupBoxes_.push_back({ "TEMPO", box });
+                auto r = controlRowOf(box);
+                tempoDownButton_.setBounds(r.removeFromLeft(22));
+                r.removeFromLeft(2);
+                tempoEditor_.setBounds(r.removeFromLeft(44));
+                r.removeFromLeft(2);
+                tempoUpButton_.setBounds(r.removeFromLeft(22));
+                r.removeFromLeft(4);
+                bpmSuffixLabel_.setBounds(r.removeFromLeft(28));
+                r.removeFromLeft(5);
+                tapTempoButton_.setBounds(r.removeFromLeft(std::max(34, r.getWidth())));
+            }
+            row1.removeFromLeft(g1);
+
+            // 2. KEY
+            {
+                auto box = row1.removeFromLeft(keyBoxW);
+                settingGroupBoxes_.push_back({ "KEY", box });
+                keyBox_.setBounds(controlRowOf(box));
+            }
+            row1.removeFromLeft(g1);
+
+            // 3. TIME SIGNATURE
+            {
+                auto box = row1;
+                settingGroupBoxes_.push_back({ "TIME SIGNATURE", box });
+                timeSigBox_.setBounds(controlRowOf(box));
+            }
+        }
+        leftCol.removeFromTop(kRowGap);
+
+        // Shared 2-column split for Row 2 and Row 3 so:
+        //   CHORD SHEET aligns directly below ARRANGEMENT & CLICK TYPE
+        //   LIVE EDITS aligns directly below CLICK SOUNDS
+        const int g23 = 6;
+        const int avail23 = std::max(0, leftCol.getWidth() - g23);
+        const int colRightW = std::clamp(static_cast<int>(std::round(avail23 * 0.42f)), 184, 240);
+        const int colLeftW = std::max(140, avail23 - colRightW);
+
+        // --- LEFT HALF ROW 2: [ARRANGEMENT] [USING] [CLICK SOUNDS] ---
+        {
+            auto row2 = leftCol.removeFromTop(kBoxH);
+            auto leftPair = row2.removeFromLeft(colLeftW);
+
+            const int modeBoxW = std::clamp(leftPair.getWidth() * 38 / 100, 104, 122);
+            const int arrBoxW = std::max(68, leftPair.getWidth() - g23 - modeBoxW);
+
+            // 4a. ARRANGEMENT
+            {
+                auto box = leftPair.removeFromLeft(arrBoxW);
+                settingGroupBoxes_.push_back({ "ARRANGEMENT", box });
+                arrangementBox_.setBounds(controlRowOf(box));
+            }
+            leftPair.removeFromLeft(g23);
+
+            // 4b. USING
+            {
+                auto box = leftPair;
+                settingGroupBoxes_.push_back({ "USING", box });
+                playbackModeBox_.setBounds(controlRowOf(box));
+            }
+            row2.removeFromLeft(g23);
+
+            // 5. CLICK SOUNDS
+            {
+                auto box = row2;
+                settingGroupBoxes_.push_back({ "CLICK SOUNDS", box });
+                auto r = controlRowOf(box);
+                const int toggleGap = 3;
+                const int innerW = std::max(0, r.getWidth() - toggleGap * 2);
+                const int accW = std::clamp(innerW * 36 / 100, 56, 72);
+                const int eighthW = std::clamp(innerW * 31 / 100, 48, 64);
+                accentToggle_.setBounds(r.removeFromLeft(accW));
+                r.removeFromLeft(toggleGap);
+                eighthsToggle_.setBounds(r.removeFromLeft(eighthW));
+                r.removeFromLeft(toggleGap);
+                sixteenthsToggle_.setBounds(r);
+            }
+        }
+        leftCol.removeFromTop(kRowGap);
+
+        // --- LEFT HALF ROW 3: [CHORD SHEET] [LIVE EDITS] ---
+        {
+            auto row3 = leftCol.removeFromTop(kBoxH);
+
+            // 6. CHORD SHEET
+            {
+                auto box = row3.removeFromLeft(colLeftW);
+                settingGroupBoxes_.push_back({ "CHORD SHEET", box });
+                chordSheetBox_.setBounds(controlRowOf(box));
+            }
+            row3.removeFromLeft(g23);
+
+            // 7. LIVE EDITS (Reset + Save to Library)
+            {
+                auto box = row3;
+                settingGroupBoxes_.push_back({ "LIVE EDITS", box });
+                auto r = controlRowOf(box);
+                const int btnGap = 5;
+                const int resetW = std::clamp((r.getWidth() - btnGap) * 37 / 100, 56, 86);
+                resetToDefaultsButton_.setBounds(r.removeFromLeft(resetW));
+                r.removeFromLeft(btnGap);
+                saveToLibraryButton_.setBounds(r);
+            }
+        }
+
+        // --- RIGHT HALF: 2-Tier Big-Button Transport Deck ---
+        const auto prevDeckBounds = transportDeckBounds_;
+        const int prevDeckDividerY = transportDeckDividerY_;
+        const auto prevTrayBounds = transportTrayBounds_;
+
+        transportDeckBounds_ = rightCol;
+        auto deckInner = rightCol.reduced(10, 7);
+
+        const bool showBackToStart = isEffectiveClickOnlyMode();
+        if (backToStartButton_) {
+            backToStartButton_->setVisible(showBackToStart);
+            backToStartButton_->setVisualStyle(TransportIconButton::VisualStyle::OuterCircle);
+        }
         prevSongButton_->setVisible(true);
+        prevSongButton_->setVisualStyle(TransportIconButton::VisualStyle::OuterCircle);
         skipBackButton_->setVisible(true);
-        fadeOutButton_->setVisible(true);
-        repeatSectionButton_->setVisible(true);
+        skipBackButton_->setVisualStyle(TransportIconButton::VisualStyle::PrimaryCircle);
+        playPauseButton_->setVisualStyle(TransportIconButton::VisualStyle::HeroPlayCircle);
+        stopButton_->setVisible(true);
+        stopButton_->setVisualStyle(TransportIconButton::VisualStyle::StopCircle);
         skipForwardButton_->setVisible(true);
+        skipForwardButton_->setVisualStyle(TransportIconButton::VisualStyle::PrimaryCircle);
         nextSongButton_->setVisible(true);
+        nextSongButton_->setVisualStyle(TransportIconButton::VisualStyle::OuterCircle);
+        fadeOutButton_->setVisible(true);
+        fadeOutButton_->setVisualStyle(TransportIconButton::VisualStyle::FadePill);
+        repeatSectionButton_->setVisible(true);
+        repeatSectionButton_->setVisualStyle(TransportIconButton::VisualStyle::PrimaryPill);
+
         transitionHeadingLabel_.setVisible(true);
         transitionBox_.setVisible(true);
 
@@ -2722,73 +3388,127 @@ void TransportComponent::resized() {
         if (crossfadeBarsStepper_) crossfadeBarsStepper_->setVisible(showCrossfadeInput);
         crossfadeBarsLabel_.setVisible(showCrossfadeInput);
 
-        const int btnGap = 6;
-        const int iconBtnW = 42;
-        const int playW = 56;
-        const int iconBtnCount = showBackToStart ? 8 : 7;
-        const int totalBtnW = iconBtnW * iconBtnCount + playW + btnGap * iconBtnCount;
-        const int xfInputW = showCrossfadeInput ? (4 + 42 + 4 + 30) : 0; // gap + stepper + gap + "bars"
-        const int maxRightBlockW = std::max(140, transportRow.getWidth() - totalBtnW - 12);
-        const int dropdownW = showCrossfadeInput
-                                  ? std::clamp(maxRightBlockW - xfInputW, 92, 118)
-                                  : std::clamp(maxRightBlockW, 136, 178);
-        const int totalRightW = dropdownW + xfInputW;
+        // Tier 2 (bottom bar inside deck): [Fade Out] [Loop]   ...   AT END [Dropdown] [Bars]
+        auto tier2Row = deckInner.removeFromBottom(30);
+        deckInner.removeFromBottom(6);
+        transportDeckDividerY_ = deckInner.getBottom();
+        deckInner.removeFromBottom(6);
 
-        const int rightX = transportRow.getRight() - totalRightW;
-        transitionHeadingLabel_.setBounds(rightX + 1, transportRow.getY(), dropdownW, 13);
-        auto rightBlock = juce::Rectangle<int>(rightX,
-                                               transportRow.getBottom() - 28,
-                                               totalRightW,
-                                               28);
-        transitionBox_.setBounds(rightBlock.removeFromLeft(dropdownW));
-        if (showCrossfadeInput) {
-            rightBlock.removeFromLeft(4);
-            if (crossfadeBarsStepper_) crossfadeBarsStepper_->setBounds(rightBlock.removeFromLeft(42));
-            rightBlock.removeFromLeft(4);
-            crossfadeBarsLabel_.setBounds(rightBlock);
+        {
+            const int pillGap = 6;
+            const int fadeW = std::clamp(tier2Row.getWidth() * 21 / 100, 82, 102);
+            const int loopW = std::clamp(tier2Row.getWidth() * 16 / 100, 68, 84);
+            fadeOutButton_->setBounds(tier2Row.removeFromLeft(fadeW));
+            tier2Row.removeFromLeft(pillGap);
+            repeatSectionButton_->setBounds(tier2Row.removeFromLeft(loopW));
+            tier2Row.removeFromLeft(8);
+
+            const int xfInputW = showCrossfadeInput ? (4 + 40 + 4 + 28) : 0;
+            const int headingW = 42;
+            const int headingGap = 6;
+            const int maxDropdownW = std::max(72, tier2Row.getWidth() - headingW - headingGap - xfInputW);
+            const int dropdownW = std::min(maxDropdownW, showCrossfadeInput ? 104 : 152);
+            const int totalRightW = headingW + headingGap + dropdownW + xfInputW;
+
+            auto rightGroup = tier2Row.removeFromRight(std::min(tier2Row.getWidth(), totalRightW));
+            transitionHeadingLabel_.setBounds(rightGroup.removeFromLeft(headingW));
+            rightGroup.removeFromLeft(headingGap);
+            auto comboSlot = rightGroup.removeFromLeft(std::min(rightGroup.getWidth(), dropdownW));
+            transitionBox_.setBounds(comboSlot.withSizeKeepingCentre(comboSlot.getWidth(), 26));
+            if (showCrossfadeInput) {
+                rightGroup.removeFromLeft(4);
+                auto stepSlot = rightGroup.removeFromLeft(std::min(rightGroup.getWidth(), 40));
+                if (crossfadeBarsStepper_) crossfadeBarsStepper_->setBounds(stepSlot.withSizeKeepingCentre(stepSlot.getWidth(), 26));
+                rightGroup.removeFromLeft(4);
+                crossfadeBarsLabel_.setBounds(rightGroup);
+            }
         }
 
-        const int rightEdgeForBtns = transportRow.getRight() - totalRightW - 12;
-        const int centeredX = transportRow.getX() + (transportRow.getWidth() - totalBtnW) / 2;
-        const int maxBtnX = rightEdgeForBtns - totalBtnW;
-        const int btnX = std::max(transportRow.getX(), std::min(centeredX, maxBtnX));
-        const int availBtnW = std::min(totalBtnW, std::max(0, rightEdgeForBtns - btnX));
-        auto btnGroup = juce::Rectangle<int>(btnX, transportRow.getBottom() - 36, availBtnW, 36);
+        // Tier 1 (upper ~100px inside deck): Full-size Core Studio Pill Bar
+        // [Back to Start (Click Loop)] | Prev Song | Prev Section | Play/Pause (Hero) | Stop | Next Section | Next Song
+        const int availForTray = std::max(240, deckInner.getWidth());
+        const float idealHeroD = 72.0f;
+        const float idealMedD = 54.0f;
+        const float idealOuterD = 48.0f;
+        const float idealGap = 10.0f;
+        const float idealPadX = 14.0f;
+        const float idealPadY = 6.0f;
+
+        const int outerCount = showBackToStart ? 3 : 2;
+        const int medCount = 3; // skipBack, stop, skipForward
+        const int gapCount = showBackToStart ? 6 : 5;
+        const float idealTrayW = idealPadX * 2.0f + idealHeroD + idealMedD * medCount + idealOuterD * outerCount
+                                 + idealGap * gapCount;
+        const float idealTrayH = idealHeroD + idealPadY * 2.0f;
+        const float scaleW = (idealTrayW > static_cast<float>(availForTray))
+                                 ? static_cast<float>(availForTray) / idealTrayW
+                                 : 1.0f;
+        const float scaleH = (idealTrayH > static_cast<float>(deckInner.getHeight()))
+                                 ? static_cast<float>(deckInner.getHeight()) / idealTrayH
+                                 : 1.0f;
+        const float scale = std::max(0.55f, std::min(scaleW, scaleH));
+
+        const int heroCircleD = std::max(44, static_cast<int>(std::round(idealHeroD * scale)));
+        const int medCircleD = std::max(34, static_cast<int>(std::round(idealMedD * scale)));
+        const int outerCircleD = std::max(30, static_cast<int>(std::round(idealOuterD * scale)));
+        const int btnGap = std::max(5, static_cast<int>(std::round(idealGap * scale)));
+        const int trayPadX = std::max(8, static_cast<int>(std::round(idealPadX * scale)));
+        const int trayPadY = std::max(4, static_cast<int>(std::round(idealPadY * scale)));
+
+        const int trayW = trayPadX * 2 + heroCircleD + medCircleD * medCount + outerCircleD * outerCount
+                          + btnGap * gapCount;
+        const int trayH = std::min(deckInner.getHeight(), heroCircleD + trayPadY * 2);
+
+        transportTrayBounds_ = deckInner.withSizeKeepingCentre(std::min(trayW, deckInner.getWidth()), trayH);
+
+        const int centreY = transportTrayBounds_.getCentreY();
+        int cursorX = transportTrayBounds_.getX() + trayPadX;
+
+        // Place each circular button with exact visual diameter (expanding component bounds by haloPad so glows never clip)
+        auto placeCircleBtn = [&](TransportIconButton* btn, int visualD, int haloPad) {
+            if (!btn) return;
+            const int compD = visualD + haloPad * 2;
+            const int cx = cursorX + visualD / 2;
+            btn->setBounds(cx - compD / 2, centreY - compD / 2, compD, compD);
+            cursorX += visualD;
+        };
+
         if (showBackToStart && backToStartButton_) {
-            backToStartButton_->setBounds(btnGroup.removeFromLeft(iconBtnW));
-            btnGroup.removeFromLeft(btnGap);
+            placeCircleBtn(backToStartButton_.get(), outerCircleD, 3);
+            cursorX += btnGap;
         }
-        prevSongButton_->setBounds(btnGroup.removeFromLeft(iconBtnW));
-        btnGroup.removeFromLeft(btnGap);
-        skipBackButton_->setBounds(btnGroup.removeFromLeft(iconBtnW));
-        btnGroup.removeFromLeft(btnGap);
-        playPauseButton_->setBounds(btnGroup.removeFromLeft(playW));
-        btnGroup.removeFromLeft(btnGap);
-        stopButton_->setBounds(btnGroup.removeFromLeft(iconBtnW));
-        btnGroup.removeFromLeft(btnGap);
-        fadeOutButton_->setBounds(btnGroup.removeFromLeft(iconBtnW));
-        btnGroup.removeFromLeft(btnGap);
-        repeatSectionButton_->setBounds(btnGroup.removeFromLeft(iconBtnW));
-        btnGroup.removeFromLeft(btnGap);
-        skipForwardButton_->setBounds(btnGroup.removeFromLeft(iconBtnW));
-        btnGroup.removeFromLeft(btnGap);
-        nextSongButton_->setBounds(btnGroup);
+        placeCircleBtn(prevSongButton_.get(), outerCircleD, 3);
+        cursorX += btnGap;
+        placeCircleBtn(skipBackButton_.get(), medCircleD, 3);
+        cursorX += btnGap;
+        placeCircleBtn(playPauseButton_.get(), heroCircleD, 4);
+        cursorX += btnGap;
+        placeCircleBtn(stopButton_.get(), medCircleD, 3);
+        cursorX += btnGap;
+        placeCircleBtn(skipForwardButton_.get(), medCircleD, 3);
+        cursorX += btnGap;
+        placeCircleBtn(nextSongButton_.get(), outerCircleD, 3);
 
-        area.removeFromTop(10);
+        if (prevDeckBounds != transportDeckBounds_ || prevDeckDividerY != transportDeckDividerY_ ||
+            prevTrayBounds != transportTrayBounds_) {
+            repaint();
+        }
 
-        // Stage "Now & Next" Glanceable Section Banner
-        nowNextBannerBounds_ = area.removeFromTop(48);
         area.removeFromTop(8);
 
-        // Middle row: Full-width Beat Playhead / Summed Tracks Waveform
-        int playheadH = std::clamp(area.getHeight() / 3, 88, 128);
+        // Stage "Now & Next" Glanceable Section Banner
+        nowNextBannerBounds_ = area.removeFromTop(44);
+        area.removeFromTop(6);
+
+        // Middle row: Beat Playhead / Summed Tracks Waveform (expanded into reclaimed border space)
+        int playheadH = std::clamp(static_cast<int>(area.getHeight() * 0.30f), 108, 152);
         beatPlayhead_.setBounds(area.removeFromTop(playheadH));
 
-        area.removeFromTop(anySoloActive_ ? 8 : 12);
+        area.removeFromTop(anySoloActive_ ? 6 : 8);
         clearSoloBannerButton_.setVisible(anySoloActive_);
         if (anySoloActive_) {
             clearSoloBannerButton_.setBounds(area.removeFromTop(24));
-            area.removeFromTop(8);
+            area.removeFromTop(6);
         }
 
         // Bottom area: Vertical Mixer Faders + Output Peak Meters on the left,
@@ -2816,22 +3536,33 @@ void TransportComponent::resized() {
                                   juce::TextButton* muteBtn,
                                   juce::TextButton* soloBtn,
                                   juce::Slider& slider) {
-            auto inner = strip.reduced(3, 6);
-            lbl.setBounds(inner.removeFromTop(18));
-            inner.removeFromTop(4);
-            auto chArea = inner.removeFromBottom(22);
+            auto inner = strip.reduced(3, 4);
+            auto lblArea = inner.removeFromTop(16);
+            lbl.setBounds(lblArea);
+            lbl.setBorderSize(juce::BorderSize<int>(0, 1, 0, 1));
+            lbl.setMinimumHorizontalScale(1.0f);
+            {
+                const float widthCap = std::clamp(8.5f + (static_cast<float>(strip.getWidth()) - 44.0f) * 0.10f, 8.5f, 11.5f);
+                lbl.setFont(AppTheme::fitFontToWidth(lbl.getText(),
+                                                     static_cast<float>(std::max(1, lblArea.getWidth() - 2)),
+                                                     widthCap,
+                                                     7.5f,
+                                                     true));
+            }
+            inner.removeFromTop(3);
+            auto chArea = inner.removeFromBottom(20);
             if (chBox != nullptr) {
                 chBox->setBounds(chArea);
             }
-            inner.removeFromBottom(4);
-            auto msRow = inner.removeFromBottom(20);
+            inner.removeFromBottom(3);
+            auto msRow = inner.removeFromBottom(18);
             if (muteBtn != nullptr && soloBtn != nullptr) {
                 const int halfW = std::max(14, (msRow.getWidth() - 3) / 2);
                 muteBtn->setBounds(msRow.removeFromLeft(halfW));
                 msRow.removeFromLeft(3);
                 soloBtn->setBounds(msRow);
             }
-            inner.removeFromBottom(4);
+            inner.removeFromBottom(3);
             slider.setBounds(inner);
         };
 
@@ -2869,16 +3600,9 @@ void TransportComponent::resized() {
         if (lyricsPanelExpanded_) {
             const int panelGap = 8;
             const int tabW = 24;
-            int leftBlockW = 0;
-            if (!hasTrackStrips) {
-                const int desiredStripW = 62;
-                const int desiredMixerW = fixedCount * desiredStripW + stripGap * (fixedCount - 1);
-                const int maxLeftW = std::max(210, totalW - panelGap - tabW - 260);
-                leftBlockW = std::clamp(desiredMixerW + meterGap + meterWidth, 210, std::max(210, std::min(maxLeftW, totalW / 2)));
-            } else {
-                const int desiredChordW = std::clamp(static_cast<int>(totalW * 0.40f), 260, 540);
-                leftBlockW = std::max(260, totalW - desiredChordW - tabW - panelGap);
-            }
+            const int maxChordW = static_cast<int>(std::round(getWidth() * 0.40f));
+            const int chordW = std::clamp(maxChordW, 0, std::max(0, totalW - panelGap - tabW - 180));
+            const int leftBlockW = std::max(0, totalW - panelGap - tabW - chordW);
 
             leftBlock = area.removeFromLeft(std::min(leftBlockW, totalW));
             area.removeFromLeft(std::min(panelGap, area.getWidth()));
@@ -2900,6 +3624,7 @@ void TransportComponent::resized() {
             leftBlock = area.withTrimmedRight(rightTrim);
         }
 
+        fadersAndMetersBounds_ = leftBlock;
         auto meterArea = leftBlock.removeFromRight(std::min(meterWidth, std::max(44, leftBlock.getWidth() / 3)));
         outputMeter_.setBounds(meterArea);
         leftBlock.removeFromRight(std::min(meterGap, leftBlock.getWidth()));
@@ -2908,23 +3633,28 @@ void TransportComponent::resized() {
         faderStripBounds_.clear();
         faderStripBounds_.reserve(fixedStrips.size());
 
+        const int trackCount = hasTrackStrips ? static_cast<int>(trackStrips_.size()) : 0;
+        const int totalStrips = std::max(1, fixedCount + trackCount);
+        const int availForStrips = std::max(0, mixerArea.getWidth() - stripGap * (totalStrips - 1));
+        const int minStripW = hasTrackStrips ? 48 : 36;
+        const int evenW = availForStrips / totalStrips;
+        const bool needsScroll = hasTrackStrips && (evenW < minStripW);
+        const int equalStripW = needsScroll ? minStripW : std::max(minStripW, evenW);
+        const int remainderPx = needsScroll ? 0 : std::max(0, availForStrips - equalStripW * totalStrips);
+
         if (!hasTrackStrips) {
-            int stripW = std::max(36, (mixerArea.getWidth() - stripGap * (fixedCount - 1)) / fixedCount);
             for (int i = 0; i < fixedCount; ++i) {
-                auto rect = (i == fixedCount - 1) ? mixerArea : mixerArea.removeFromLeft(stripW);
+                const int w = equalStripW + (i < remainderPx ? 1 : 0);
+                auto rect = (i == fixedCount - 1) ? mixerArea : mixerArea.removeFromLeft(w);
                 if (i < fixedCount - 1) mixerArea.removeFromLeft(stripGap);
                 faderStripBounds_.push_back(rect);
                 const auto& def = fixedStrips[static_cast<size_t>(i)];
                 layoutBaseStrip(rect, *def.label, def.chBox, def.muteBtn, def.soloBtn, *def.slider);
             }
         } else {
-            const int totalStrips = fixedCount + static_cast<int>(trackStrips_.size());
-            const int evenW = (mixerArea.getWidth() - stripGap * (totalStrips - 1)) / totalStrips;
-            const int maxBaseStripW = lyricsPanelExpanded_ ? 68 : 78;
-            const int baseStripW = std::clamp(evenW, 54, maxBaseStripW);
-
             for (int i = 0; i < fixedCount; ++i) {
-                auto rect = mixerArea.removeFromLeft(baseStripW);
+                const int w = equalStripW + (i < remainderPx ? 1 : 0);
+                auto rect = mixerArea.removeFromLeft(w);
                 mixerArea.removeFromLeft(stripGap);
                 faderStripBounds_.push_back(rect);
                 const auto& def = fixedStrips[static_cast<size_t>(i)];
@@ -2932,12 +3662,30 @@ void TransportComponent::resized() {
             }
 
             trackStripsViewport_.setBounds(mixerArea);
-            layoutTrackStrips(mixerArea.getWidth(), mixerArea.getHeight());
+            layoutTrackStrips(mixerArea.getWidth(),
+                              mixerArea.getHeight(),
+                              stripGap,
+                              equalStripW,
+                              std::max(0, remainderPx - fixedCount));
         }
         return;
     }
 
+    settingGroupBoxes_.clear();
+    transportDeckBounds_ = {};
+    transportDeckDividerY_ = -1;
+    transportTrayBounds_ = {};
     nowNextBannerBounds_ = {};
+    fadersAndMetersBounds_ = {};
+    if (backToStartButton_) backToStartButton_->setVisualStyle(TransportIconButton::VisualStyle::DockedRect);
+    prevSongButton_->setVisualStyle(TransportIconButton::VisualStyle::DockedRect);
+    skipBackButton_->setVisualStyle(TransportIconButton::VisualStyle::DockedRect);
+    playPauseButton_->setVisualStyle(TransportIconButton::VisualStyle::DockedRect);
+    stopButton_->setVisualStyle(TransportIconButton::VisualStyle::DockedRect);
+    fadeOutButton_->setVisualStyle(TransportIconButton::VisualStyle::DockedRect);
+    repeatSectionButton_->setVisualStyle(TransportIconButton::VisualStyle::DockedRect);
+    skipForwardButton_->setVisualStyle(TransportIconButton::VisualStyle::DockedRect);
+    nextSongButton_->setVisualStyle(TransportIconButton::VisualStyle::DockedRect);
     clearSoloBannerButton_.setVisible(false);
     liveChordPanel_.setVisible(false);
     if (lyricsToggleTab_) lyricsToggleTab_->setVisible(false);
@@ -2960,6 +3708,8 @@ void TransportComponent::resized() {
     repeatSectionButton_->setVisible(true);
     skipForwardButton_->setVisible(true);
     arrangementBox_.setVisible(true);
+    playbackModeBox_.setVisible(false);
+    chordSheetBox_.setVisible(false);
     clickChannelBox_.setVisible(false);
     clickMuteButton_.setVisible(false);
     clickSoloButton_.setVisible(false);
@@ -2994,6 +3744,7 @@ void TransportComponent::resized() {
     area.removeFromLeft(8);
 
     // Song info column
+    songArtistLabel_.setVisible(true);
     auto infoArea = area.removeFromLeft(444);
     songTitleLabel_.setBounds(infoArea.removeFromTop(20));
     songArtistLabel_.setBounds(infoArea.removeFromTop(15));

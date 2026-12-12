@@ -19,6 +19,7 @@
 #include <mutex>
 #include <condition_variable>
 #include <deque>
+#include <set>
 #include <thread>
 #include <unordered_map>
 #include <optional>
@@ -88,14 +89,30 @@ public:
     };
     static std::vector<AnnouncementVoiceOption> getAvailableAnnouncementVoices();
     static bool isNeuralTtsAvailable();
+    static std::string formatKeyForSpeech(const std::string& key);
+    static std::string formatSongAnnouncement(const std::string& songTitle, const std::string& key);
     void setAnnouncementVoice(const std::string& voiceId);
     std::string getAnnouncementVoice() const;
     void speakGuideText(const std::string& text);
     void stopGuideAnnouncement();
 
-    // Click & guide asset packs (supports WAV, MP3, M4A)
+    // Click & guide asset packs (Kokoro neural guide voices: 1+ preloaded, others cached on demand)
+    struct GuideVoiceOption {
+        std::string id;
+        std::string displayName;
+        bool isPreloaded = false;
+        bool isCached = false;
+    };
     std::vector<std::string> getAvailableClickPacks() const;
     std::vector<std::string> getAvailableVoicePacks() const;
+    std::vector<GuideVoiceOption> getAvailableGuideVoices() const;
+    bool isGuideVoicePreloaded(const std::string& voiceId) const;
+    std::string getDefaultPreloadedGuideVoice() const;
+    void preloadGuideVoice(const std::string& voiceId,
+                           std::function<void(int, int, const std::string&)> onProgress = nullptr,
+                           std::function<void(bool, const std::string&)> onFinished = nullptr);
+    bool isPreloadingGuideVoice() const { return guideVoicePreloading_.load(std::memory_order_relaxed); }
+    void testGuideVoice(const std::string& voiceId);
     std::string getActiveClickPack() const;
     std::string getActiveVoicePack() const;
     bool selectClickPack(const std::string& packName);
@@ -117,12 +134,20 @@ public:
     bool getUseTracks() const { return useTracks_.load(std::memory_order_relaxed); }
     bool hasLoadedTracks() const { return hasTracks_.load(std::memory_order_relaxed); }
     // True when playing a structured arrangement timeline (backing tracks enabled, OR trackless arrangement with sections)
+    void setClickLoopMode(bool enabled);
+    bool isClickLoopMode() const { return clickLoopMode_.load(std::memory_order_relaxed); }
     bool isStructuredTimelineMode() const {
+        if (clickLoopMode_.load(std::memory_order_relaxed)) {
+            return false;
+        }
         const bool hasT = hasTracks_.load(std::memory_order_relaxed);
         return hasT ? useTracks_.load(std::memory_order_relaxed)
                     : (sectionTotalBars_.load(std::memory_order_relaxed) > 0);
     }
     bool shouldApplyTempoMap() const {
+        if (clickLoopMode_.load(std::memory_order_relaxed)) {
+            return false;
+        }
         return hasTracks_.load(std::memory_order_relaxed) ? useTracks_.load(std::memory_order_relaxed) : true;
     }
 
@@ -277,6 +302,7 @@ private:
     std::atomic<bool> isLoadingTracks_{false};
     std::atomic<bool> useTracks_{true};
     std::atomic<bool> hasTracks_{false};
+    std::atomic<bool> clickLoopMode_{false};
     std::atomic<bool> hasLeadingCountSection_{false};
     std::atomic<int> sectionTotalBars_{0};
     std::atomic<int> sectionCountAtomic_{0};
@@ -292,7 +318,8 @@ private:
     std::atomic<bool> preserveCrossfadeOnNextLoad_{false};
     std::atomic<int64_t> maxSongLengthFramesAtomic_{0};
     std::atomic<float> masterGain_{1.0f};
-    std::atomic<float> guideGainAtomic_{1.0f};
+    static constexpr float kGuideGainBoost = 2.0f; // +6 dB overall Guide channel boost (cues + announcements)
+    std::atomic<float> guideGainAtomic_{kGuideGainBoost};
     std::atomic<int> pitchSemitones_{0};
     std::atomic<int> originalTrackTempo_{120};
     std::atomic<double> cachedTrackDurationBars_{0.0};
@@ -366,16 +393,39 @@ private:
         std::string text;
         int sampleRate = 44100;
     };
+    struct GuideCueSynthJob {
+        std::string voiceId;
+        std::string outWavPath;
+        std::string spokenText;
+        std::string mode;        // "count" or "cue"
+        std::string targetKey;   // count word ("one".."twelve") or normalized section key
+        bool isCount = false;
+    };
+    struct GuideVoicePreloadJob {
+        std::string voiceId;
+        std::vector<GuideCueSynthJob> items;
+        size_t nextIndex = 0;
+        int succeeded = 0;
+        int failed = 0;
+        std::function<void(int, int, const std::string&)> onProgress;
+        std::function<void(bool, const std::string&)> onFinished;
+    };
     mutable std::mutex ttsMutex_;
     std::condition_variable ttsCv_;
     bool ttsShuttingDown_ = false;
     std::string announcementVoice_ = "af_heart";
     std::optional<PendingTtsJob> pendingTtsJob_;
+    std::deque<GuideCueSynthJob> guideCueQueue_;
+    std::set<std::string> queuedGuideCuePaths_;
+    std::optional<GuideVoicePreloadJob> activePreloadJob_;
+    std::atomic<bool> guideVoicePreloading_{false};
     std::unordered_map<std::string, std::shared_ptr<const juce::AudioBuffer<float>>> ttsCache_;
     std::deque<std::string> ttsCacheOrder_;
     std::thread ttsThread_;
 
     void ttsWorkerLoop();
+    void enqueueGuideCueSynth(const GuideCueSynthJob& job);
+    void onGuideCueSynthesized(const GuideCueSynthJob& job);
     std::shared_ptr<const juce::AudioBuffer<float>> loadAndNormalizeGuideWav(const std::string& wavPath, int targetSampleRate) const;
     std::shared_ptr<const juce::AudioBuffer<float>> synthesizeSystemTtsMonoBuffer(const std::string& text, int sampleRate) const;
 

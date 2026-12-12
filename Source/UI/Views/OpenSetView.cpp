@@ -1,6 +1,6 @@
 #include "OpenSetView.h"
 #include "../../Common/AppTheme.h"
-#include "../Widgets/CalendarPopupComponent.h"
+#include "../../Services/ChordProService.h"
 #include "../Widgets/SetlistPrintDialogComponent.h"
 #include "../Widgets/TimePopupComponent.h"
 #include <algorithm>
@@ -119,6 +119,83 @@ private:
             repaint();
         }
     }
+};
+
+class OpenSetView::RowRemoveOverlay : public juce::Component {
+public:
+    explicit RowRemoveOverlay(OpenSetView& owner) : owner_(owner) {
+        removeButton_.onClick = [this]() {
+            const int row = rowIndex_;
+            juce::Component::SafePointer<OpenSetView> safeOwner(&owner_);
+            juce::MessageManager::callAsync([safeOwner, row]() {
+                if (safeOwner != nullptr) {
+                    safeOwner->removeEntryAt(row);
+                }
+            });
+        };
+        addAndMakeVisible(removeButton_);
+    }
+
+    void setRowIndex(int rowIndex) {
+        rowIndex_ = rowIndex;
+    }
+
+    bool hitTest(int x, int y) override {
+        return removeButton_.getBounds().expanded(2).contains(x, y);
+    }
+
+    void resized() override {
+        constexpr int kBtnW = 18;
+        constexpr int kRightGap = 5;
+        constexpr int kTopGap = 6;
+        constexpr int kBottomGap = 7; // leaves matching 6px gap above the 1px bottom row divider
+        const int x = std::max(0, getWidth() - kBtnW - kRightGap);
+        const int h = std::max(18, getHeight() - kTopGap - kBottomGap);
+        removeButton_.setBounds(x, kTopGap, kBtnW, h);
+    }
+
+private:
+    class RemoveXButton : public juce::Button {
+    public:
+        RemoveXButton() : juce::Button("Remove song from set") {
+            setWantsKeyboardFocus(false);
+            setTooltip("Remove song from set");
+            setMouseCursor(juce::MouseCursor::PointingHandCursor);
+        }
+
+        void paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown) override {
+            auto bounds = getLocalBounds().toFloat().reduced(0.5f);
+            juce::Colour bg = AppTheme::dangerRed.withAlpha(0.06f);
+            juce::Colour border = AppTheme::borderCol.interpolatedWith(AppTheme::dangerRed, 0.22f);
+            juce::Colour xCol = AppTheme::textMuted.interpolatedWith(AppTheme::dangerRed, 0.40f);
+
+            if (shouldDrawButtonAsDown) {
+                bg = AppTheme::dangerRed.darker(0.18f);
+                border = AppTheme::dangerRed;
+                xCol = juce::Colours::white;
+            } else if (shouldDrawButtonAsHighlighted) {
+                bg = AppTheme::dangerRed.withAlpha(0.72f);
+                border = AppTheme::dangerRed;
+                xCol = juce::Colours::white;
+            }
+
+            g.setColour(bg);
+            g.fillRoundedRectangle(bounds, 3.5f);
+            g.setColour(border);
+            g.drawRoundedRectangle(bounds, 3.5f, 1.0f);
+
+            const float cx = bounds.getCentreX();
+            const float cy = bounds.getCentreY();
+            const float r = 3.5f;
+            g.setColour(xCol);
+            g.drawLine(cx - r, cy - r, cx + r, cy + r, 1.6f);
+            g.drawLine(cx + r, cy - r, cx - r, cy + r, 1.6f);
+        }
+    };
+
+    OpenSetView& owner_;
+    int rowIndex_ = -1;
+    RemoveXButton removeButton_;
 };
 
 class OpenSetView::SongFilterEditor : public juce::TextEditor {
@@ -258,6 +335,118 @@ private:
     int highlightedRow_ = -1;
 };
 
+namespace {
+
+juce::String formatSetDateTimeDisplay(const std::string& setDate, const std::string& setTime) {
+    juce::String d = juce::String(setDate).trim();
+    juce::String t = juce::String(setTime).trim();
+    if (d.isNotEmpty() && t.isNotEmpty()) {
+        return d + " " + t;
+    }
+    return d.isNotEmpty() ? d : t;
+}
+
+std::pair<std::string, std::string> parseSetDateTimeDisplay(const juce::String& raw) {
+    juce::String s = raw.trim();
+    if (s.isEmpty()) {
+        return { "", "" };
+    }
+
+    const int firstSpace = s.indexOfChar(' ');
+    const juce::String firstToken = (firstSpace >= 0) ? s.substring(0, firstSpace).trim() : s;
+    const juce::String remainder = (firstSpace >= 0) ? s.substring(firstSpace + 1).trim() : juce::String();
+
+    auto dashParts = juce::StringArray::fromTokens(firstToken, "-", "");
+    auto slashParts = juce::StringArray::fromTokens(firstToken, "/", "");
+    const bool looksLikeDate = (dashParts.size() == 3 && dashParts[0].getIntValue() >= 1970) ||
+                               (slashParts.size() == 3 && slashParts[0].getIntValue() > 0);
+    if (looksLikeDate) {
+        return { firstToken.toStdString(), remainder.toStdString() };
+    }
+
+    const juce::String lower = s.toLowerCase();
+    if (lower.contains(":") || lower.contains("am") || lower.contains("pm")) {
+        return { "", s.toStdString() };
+    }
+
+    return { s.toStdString(), "" };
+}
+
+} // namespace
+
+class OpenSetView::CalendarIconButton : public juce::Button {
+public:
+    CalendarIconButton() : juce::Button("Pick date & time") {
+        setWantsKeyboardFocus(false);
+        setTooltip("Pick date & time");
+        setMouseCursor(juce::MouseCursor::PointingHandCursor);
+    }
+
+    void paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown) override {
+        auto bounds = getLocalBounds().toFloat().reduced(0.5f);
+        const bool enabled = isEnabled();
+
+        juce::Colour bg = AppTheme::bgInput;
+        if (!enabled) {
+            bg = bg.withAlpha(0.45f);
+        } else if (shouldDrawButtonAsDown) {
+            bg = bg.darker(0.18f);
+        } else if (shouldDrawButtonAsHighlighted) {
+            bg = bg.brighter(0.16f);
+        }
+
+        g.setColour(bg);
+        g.fillRoundedRectangle(bounds, 4.0f);
+        g.setColour(enabled ? (shouldDrawButtonAsHighlighted ? AppTheme::primaryBlue.withAlpha(0.75f) : AppTheme::borderCol)
+                            : AppTheme::borderCol.withAlpha(0.45f));
+        g.drawRoundedRectangle(bounds, 4.0f, 1.0f);
+
+        // Centered vector calendar glyph
+        const float cx = bounds.getCentreX();
+        const float cy = bounds.getCentreY() + 0.5f;
+        const float iconW = 13.0f;
+        const float iconH = 11.5f;
+        juce::Rectangle<float> cal(cx - iconW * 0.5f, cy - iconH * 0.5f, iconW, iconH);
+
+        const juce::Colour strokeCol = enabled
+                                           ? (shouldDrawButtonAsHighlighted ? juce::Colours::white : AppTheme::textLight)
+                                           : AppTheme::textMuted.withAlpha(0.45f);
+
+        // Top calendar header bar
+        {
+            juce::Graphics::ScopedSaveState state(g);
+            juce::Path clip;
+            clip.addRoundedRectangle(cal, 1.8f);
+            g.reduceClipRegion(clip);
+            g.setColour(enabled ? AppTheme::primaryBlue.withAlpha(shouldDrawButtonAsHighlighted ? 0.95f : 0.78f)
+                                : AppTheme::textMuted.withAlpha(0.25f));
+            g.fillRect(cal.getX(), cal.getY(), cal.getWidth(), 3.6f);
+        }
+
+        // Calendar frame outline
+        g.setColour(strokeCol);
+        g.drawRoundedRectangle(cal, 1.8f, 1.2f);
+
+        // Two binder rings at top
+        const float ringY0 = cal.getY() - 2.0f;
+        const float ringY1 = cal.getY() + 1.2f;
+        g.drawLine(cal.getX() + 3.4f, ringY0, cal.getX() + 3.4f, ringY1, 1.4f);
+        g.drawLine(cal.getRight() - 3.4f, ringY0, cal.getRight() - 3.4f, ringY1, 1.4f);
+
+        // Mini 3x2 day dots
+        g.setColour(strokeCol.withAlpha(0.85f));
+        const float gridTop = cal.getY() + 5.2f;
+        const float dotSize = 1.6f;
+        for (int r = 0; r < 2; ++r) {
+            for (int c = 0; c < 3; ++c) {
+                const float dx = cal.getX() + 2.6f + static_cast<float>(c) * 3.1f;
+                const float dy = gridTop + static_cast<float>(r) * 2.7f;
+                g.fillRect(dx, dy, dotSize, dotSize);
+            }
+        }
+    }
+};
+
 class OpenSetView::SetlistPickerLookAndFeel : public AppTheme {
 public:
     void setSubtitles(std::vector<juce::String> subtitles) {
@@ -358,29 +547,20 @@ OpenSetView::OpenSetView(DatabaseService& db, AudioEngine& audioEngine)
     };
     addAndMakeVisible(setPicker_);
 
-    auto setupSetDateTime = [this](juce::Label& lbl, juce::TextEditor& ed, const juce::String& placeholder) {
-        lbl.setFont(juce::Font(12.0f, juce::Font::bold));
-        lbl.setColour(juce::Label::textColourId, AppTheme::textLight);
-        lbl.setJustificationType(juce::Justification::centredLeft);
-        lbl.setBorderSize(juce::BorderSize<int>(0, 0, 0, 4));
-        addAndMakeVisible(lbl);
+    timeLabel_.setFont(juce::Font(juce::FontOptions(12.0f, juce::Font::bold)));
+    timeLabel_.setColour(juce::Label::textColourId, AppTheme::textLight);
+    timeLabel_.setJustificationType(juce::Justification::centredLeft);
+    timeLabel_.setBorderSize(juce::BorderSize<int>(0, 0, 0, 4));
+    addAndMakeVisible(timeLabel_);
 
-        ed.setJustification(juce::Justification::centredLeft);
-        ed.setTextToShowWhenEmpty(placeholder, AppTheme::textMuted.withAlpha(0.5f));
-        ed.onTextChange = [this]() { saveCurrentSetlist(); };
-        addAndMakeVisible(ed);
-    };
+    dateTimeEditor_.setJustification(juce::Justification::centredLeft);
+    dateTimeEditor_.setTextToShowWhenEmpty("YYYY-MM-DD HH:MM AM", AppTheme::textMuted.withAlpha(0.5f));
+    dateTimeEditor_.onTextChange = [this]() { saveCurrentSetlist(); };
+    addAndMakeVisible(dateTimeEditor_);
 
-    setupSetDateTime(dateLabel_, dateEditor_, "YYYY-MM-DD");
-    setupSetDateTime(timeLabel_, timeEditor_, "HH:MM AM");
-
-    datePickerButton_.setColour(juce::TextButton::buttonColourId, AppTheme::bgInput);
-    datePickerButton_.onClick = [this]() { showCalendarPopup(); };
-    addAndMakeVisible(datePickerButton_);
-
-    timePickerButton_.setColour(juce::TextButton::buttonColourId, AppTheme::bgInput);
-    timePickerButton_.onClick = [this]() { showTimePopup(); };
-    addAndMakeVisible(timePickerButton_);
+    dateTimePickerButton_ = std::make_unique<CalendarIconButton>();
+    dateTimePickerButton_->onClick = [this]() { showTimePopup(); };
+    addAndMakeVisible(dateTimePickerButton_.get());
 
     newSetButton_.setColour(juce::TextButton::buttonColourId, AppTheme::primaryBlue);
     newSetButton_.setTooltip("Create a new empty setlist");
@@ -443,43 +623,11 @@ OpenSetView::OpenSetView(DatabaseService& db, AudioEngine& audioEngine)
     printSetButton_.onClick = [this]() { openPrintableSetDialog(); };
     addAndMakeVisible(printSetButton_);
 
-    // Set entries listbox (supports drag-and-drop reordering)
+    // Set entries listbox (supports drag-and-drop reordering & per-row remove button)
     entryListBox_ = std::make_unique<DraggableSetlistListBox>(*this);
     entryListBox_->setModel(this);
     entryListBox_->setRowHeight(52);
     addAndMakeVisible(entryListBox_.get());
-
-    // Reorder & remove buttons
-    moveUpButton_.onClick = [this]() {
-        if (selectedEntryIndex_ > 0) {
-            reorderEntry(selectedEntryIndex_, selectedEntryIndex_ - 1);
-        }
-    };
-    addAndMakeVisible(moveUpButton_);
-
-    moveDownButton_.onClick = [this]() {
-        if (currentSetlist_ && selectedEntryIndex_ >= 0 &&
-            selectedEntryIndex_ < static_cast<int>(currentSetlist_->entries.size()) - 1) {
-            reorderEntry(selectedEntryIndex_, selectedEntryIndex_ + 1);
-        }
-    };
-    addAndMakeVisible(moveDownButton_);
-
-    removeSongButton_.setColour(juce::TextButton::buttonColourId, AppTheme::dangerRed);
-    removeSongButton_.onClick = [this]() {
-        if (!currentSetlist_ || selectedEntryIndex_ < 0 ||
-            selectedEntryIndex_ >= static_cast<int>(currentSetlist_->entries.size())) return;
-        currentSetlist_->entries.erase(currentSetlist_->entries.begin() + selectedEntryIndex_);
-        for (size_t i = 0; i < currentSetlist_->entries.size(); ++i) {
-            currentSetlist_->entries[i].orderIndex = static_cast<int>(i);
-        }
-        selectedEntryIndex_ = -1;
-        entryListBox_->updateContent();
-        saveCurrentSetlist();
-        printSetButton_.setEnabled(currentSetlist_.has_value() && !currentSetlist_->entries.empty());
-        notifySongNavigationState();
-    };
-    addAndMakeVisible(removeSongButton_);
 
     // Filterable Add Song dropdown (type to filter, click or press Enter to add immediately)
     addSongFilterEditor_ = std::make_unique<SongFilterEditor>();
@@ -675,14 +823,18 @@ void OpenSetView::addSongToCurrentSet(int64_t songId) {
 
 Song OpenSetView::buildEffectiveSongForEntry(const SetlistEntry& entry) const {
     Song effectiveSong = entry.song.value_or(Song{});
-    effectiveSong.justClickMode = entry.justClick;
+    const PlaybackMode effMode = entry.getEffectivePlaybackMode();
+    effectiveSong.playbackMode = effMode;
+    effectiveSong.justClickMode = (effMode == PlaybackMode::ClickLoop);
+    effectiveSong.activeChordSheetId = entry.chordSheetId;
+    effectiveSong.chordSheetPath = entry.getEffectiveChordSheetPath();
     const auto* arr = entry.getSelectedArrangement();
     if (arr != nullptr) {
         effectiveSong.activeArrangementId = arr->id;
-        const bool hasArrTracks = !arr->tracks.empty();
+        const bool loadAudioTracks = (effMode == PlaybackMode::Tracks && !arr->tracks.empty());
         int baseTempo = (arr->tempo > 0) ? arr->tempo : effectiveSong.tempo;
         if (entry.overrideTempo.has_value() && *entry.overrideTempo > 0) {
-            effectiveSong.tempo = hasArrTracks
+            effectiveSong.tempo = loadAudioTracks
                                       ? clampTrackTempoForUi(*entry.overrideTempo, baseTempo)
                                       : std::clamp(*entry.overrideTempo, 20, 300);
         } else {
@@ -691,7 +843,7 @@ Song OpenSetView::buildEffectiveSongForEntry(const SetlistEntry& entry) const {
         std::string baseKey = arr->key.empty() ? effectiveSong.key : arr->key;
         effectiveSong.key = (entry.overrideKey.has_value() && !entry.overrideKey->empty()) ? *entry.overrideKey : baseKey;
         std::string baseSig = arr->timeSignature.empty() ? effectiveSong.timeSignature : arr->timeSignature;
-        effectiveSong.timeSignature = (!hasArrTracks && entry.overrideTimeSignature.has_value() && !entry.overrideTimeSignature->empty())
+        effectiveSong.timeSignature = (!loadAudioTracks && entry.overrideTimeSignature.has_value() && !entry.overrideTimeSignature->empty())
                                           ? *entry.overrideTimeSignature
                                           : baseSig;
         effectiveSong.clickAccent = arr->clickAccent;
@@ -699,13 +851,28 @@ Song OpenSetView::buildEffectiveSongForEntry(const SetlistEntry& entry) const {
         effectiveSong.clickSixteenths = arr->clickSixteenths;
         effectiveSong.clickEighthsGain = arr->clickEighthsGain;
         effectiveSong.clickSixteenthsGain = arr->clickSixteenthsGain;
-        effectiveSong.tracks = arr->tracks;
         effectiveSong.sections = arr->sections;
-        effectiveSong.tempoPoints = arr->tempoPoints;
-        effectiveSong.audioAnchorSeconds = arr->audioAnchorSeconds;
-        effectiveSong.audioAnchorBar = arr->audioAnchorBar;
+        effectiveSong.activeChordFlow = arr->getEffectiveChordFlow();
+        if (loadAudioTracks) {
+            effectiveSong.tracks = arr->tracks;
+            effectiveSong.tempoPoints = arr->tempoPoints;
+            effectiveSong.audioAnchorSeconds = arr->audioAnchorSeconds;
+            effectiveSong.audioAnchorBar = arr->audioAnchorBar;
+        } else if (effMode == PlaybackMode::JustGuide) {
+            // Just Guide uses arrangement sections & tempo map without loading any audio files
+            effectiveSong.tracks.clear();
+            effectiveSong.tempoPoints = arr->tempoPoints;
+            effectiveSong.audioAnchorSeconds = 0.0;
+            effectiveSong.audioAnchorBar = 1;
+        } else {
+            effectiveSong.tracks.clear();
+            effectiveSong.tempoPoints.clear();
+            effectiveSong.audioAnchorSeconds = 0.0;
+            effectiveSong.audioAnchorBar = 1;
+        }
     } else {
         effectiveSong.activeArrangementId = std::nullopt;
+        effectiveSong.activeChordFlow.clear();
         effectiveSong.tempo = entry.overrideTempo.value_or(effectiveSong.tempo);
         effectiveSong.key = entry.overrideKey.value_or(effectiveSong.key);
         effectiveSong.timeSignature = entry.overrideTimeSignature.value_or(effectiveSong.timeSignature);
@@ -744,7 +911,7 @@ void OpenSetView::preloadCurrentSetlist() {
         for (int idx : candidateIndices) {
             if (idx < 0 || idx >= n) continue;
             const auto& entry = currentSetlist_->entries[static_cast<size_t>(idx)];
-            if (!entry.song.has_value() || entry.justClick) continue;
+            if (!entry.song.has_value() || entry.getEffectivePlaybackMode() != PlaybackMode::Tracks) continue;
 
             Song eff = buildEffectiveSongForEntry(entry);
             if (!eff.tracks.empty()) {
@@ -817,8 +984,7 @@ void OpenSetView::refreshSetlists() {
         currentSetlist_ = std::nullopt;
         selectedEntryIndex_ = -1;
         setPicker_.setText("", juce::dontSendNotification);
-        dateEditor_.setText("", false);
-        timeEditor_.setText("", false);
+        dateTimeEditor_.setText("", false);
         entryListBox_->updateContent();
         if (onCurrentSetlistNameChanged) {
             onCurrentSetlistNameChanged("");
@@ -901,8 +1067,7 @@ void OpenSetView::selectSetlist(int64_t setId) {
 }
 
 void OpenSetView::loadSetlistToUI(const Setlist& setlist, bool preserveSelection) {
-    dateEditor_.setText(setlist.setDate, false);
-    timeEditor_.setText(setlist.setTime, false);
+    dateTimeEditor_.setText(formatSetDateTimeDisplay(setlist.setDate, setlist.setTime), false);
 
     if (!preserveSelection || selectedEntryIndex_ >= static_cast<int>(setlist.entries.size())) {
         selectedEntryIndex_ = -1;
@@ -936,8 +1101,9 @@ void OpenSetView::saveCurrentSetlist() {
 
     currentSetlist_->name = setPicker_.getText().trim().toStdString();
     if (currentSetlist_->name.empty()) currentSetlist_->name = "Untitled Set";
-    currentSetlist_->setDate = dateEditor_.getText().toStdString();
-    currentSetlist_->setTime = timeEditor_.getText().toStdString();
+    auto [parsedDate, parsedTime] = parseSetDateTimeDisplay(dateTimeEditor_.getText());
+    currentSetlist_->setDate = std::move(parsedDate);
+    currentSetlist_->setTime = std::move(parsedTime);
 
     Setlist saved = db_.saveSetlist(*currentSetlist_);
     currentSetlist_ = saved;
@@ -1001,17 +1167,25 @@ void OpenSetView::paintListBoxItem(int rowNumber, juce::Graphics& g, int width, 
     g.drawText(juce::String(rowNumber + 1) + ".", 11, 4, 18, 16, juce::Justification::centredLeft);
 
     const int contentX = 29;
-    const int contentW = std::max(0, width - contentX - 6);
+    const int contentW = std::max(0, width - contentX - 28);
 
-    // Title (wraps cleanly across up to 2 lines; show [Just click] or arrangement name when relevant + non-default transition tag)
+    // Title (wraps cleanly across up to 2 lines; show arrangement name / mode tag when relevant + non-default transition tag)
     juce::String titleDisplay = songTitle;
     if (entry.song.has_value() && !entry.song->arrangements.empty()) {
-        if (entry.justClick) {
-            titleDisplay += "  [Just click]";
-        } else if (entry.song->arrangements.size() > 1) {
-            if (const auto* arr = entry.getSelectedArrangement(); arr != nullptr && !arr->name.empty()) {
-                titleDisplay += "  [" + juce::String(arr->name) + "]";
-            }
+        const auto* arr = entry.getSelectedArrangement();
+        const bool showArrName = (entry.song->arrangements.size() > 1 && arr != nullptr && !arr->name.empty());
+        const PlaybackMode effMode = entry.getEffectivePlaybackMode();
+        const bool showJustGuideTag = (effMode == PlaybackMode::JustGuide && arr != nullptr && !arr->tracks.empty());
+        if (effMode == PlaybackMode::ClickLoop && showArrName) {
+            titleDisplay += "  [" + juce::String(arr->name) + " - Click Loop]";
+        } else if (effMode == PlaybackMode::ClickLoop) {
+            titleDisplay += "  [Click Loop]";
+        } else if (showJustGuideTag && showArrName) {
+            titleDisplay += "  [" + juce::String(arr->name) + " - Guide]";
+        } else if (showJustGuideTag) {
+            titleDisplay += "  [Guide]";
+        } else if (showArrName) {
+            titleDisplay += "  [" + juce::String(arr->name) + "]";
         }
     }
     juce::String transBadge;
@@ -1070,6 +1244,56 @@ void OpenSetView::paintListBoxItem(int rowNumber, juce::Graphics& g, int width, 
     g.drawHorizontalLine(height - 1, 0.0f, static_cast<float>(width));
 }
 
+juce::Component* OpenSetView::refreshComponentForRow(int rowNumber,
+                                                     bool /*isRowSelected*/,
+                                                     juce::Component* existingComponentToUpdate) {
+    if (rowNumber < 0 || rowNumber >= getNumRows()) {
+        delete existingComponentToUpdate;
+        return nullptr;
+    }
+
+    auto* overlay = dynamic_cast<RowRemoveOverlay*>(existingComponentToUpdate);
+    if (overlay == nullptr) {
+        delete existingComponentToUpdate;
+        overlay = new RowRemoveOverlay(*this);
+    }
+    overlay->setRowIndex(rowNumber);
+    return overlay;
+}
+
+void OpenSetView::removeEntryAt(int rowIndex) {
+    if (!currentSetlist_ || rowIndex < 0 ||
+        rowIndex >= static_cast<int>(currentSetlist_->entries.size())) {
+        return;
+    }
+
+    const bool removedSelected = (rowIndex == selectedEntryIndex_);
+    const int prevSelected = selectedEntryIndex_;
+
+    currentSetlist_->entries.erase(currentSetlist_->entries.begin() + rowIndex);
+    for (size_t i = 0; i < currentSetlist_->entries.size(); ++i) {
+        currentSetlist_->entries[i].orderIndex = static_cast<int>(i);
+    }
+
+    if (removedSelected) {
+        selectedEntryIndex_ = -1;
+    } else if (prevSelected > rowIndex) {
+        selectedEntryIndex_ = prevSelected - 1;
+    }
+
+    entryListBox_->updateContent();
+    if (selectedEntryIndex_ >= 0 && selectedEntryIndex_ < static_cast<int>(currentSetlist_->entries.size())) {
+        entryListBox_->selectRow(selectedEntryIndex_, false, false);
+    } else {
+        entryListBox_->deselectAllRows();
+    }
+    entryListBox_->repaint();
+
+    saveCurrentSetlist();
+    printSetButton_.setEnabled(currentSetlist_.has_value() && !currentSetlist_->entries.empty());
+    notifySongNavigationState();
+}
+
 void OpenSetView::selectedRowsChanged(int lastRowSelected) {
     selectedEntryIndex_ = lastRowSelected;
     notifySongNavigationState();
@@ -1089,12 +1313,14 @@ void OpenSetView::selectArrangementForCurrentSong(std::optional<int64_t> arrange
         selectedEntryIndex_ >= static_cast<int>(currentSetlist_->entries.size()))
         return;
 
+    if (!arrangementId.has_value()) {
+        setClickLoopForCurrentSong(true);
+        return;
+    }
+
     auto& entry = currentSetlist_->entries[static_cast<size_t>(selectedEntryIndex_)];
-    const bool selectJustClick = !arrangementId.has_value();
-    if (selectJustClick) {
-        if (entry.justClick) return;
-    } else {
-        if (!entry.justClick && entry.arrangementId.has_value() && *entry.arrangementId == *arrangementId) return;
+    if (entry.arrangementId.has_value() && *entry.arrangementId == *arrangementId) {
+        return;
     }
 
     const bool wasPlaying = audioEngine_.isPlaying() && !audioEngine_.isPaused();
@@ -1102,12 +1328,7 @@ void OpenSetView::selectArrangementForCurrentSong(std::optional<int64_t> arrange
         audioEngine_.stop();
     }
 
-    if (selectJustClick) {
-        entry.justClick = true;
-    } else {
-        entry.justClick = false;
-        entry.arrangementId = *arrangementId;
-    }
+    entry.arrangementId = *arrangementId;
     entry.overrideTempo = std::nullopt;
     entry.overrideKey = std::nullopt;
     entry.overrideTimeSignature = std::nullopt;
@@ -1122,6 +1343,75 @@ void OpenSetView::selectArrangementForCurrentSong(std::optional<int64_t> arrange
             audioEngine_.play();
         }
     }
+}
+
+void OpenSetView::setPlaybackModeForCurrentSong(PlaybackMode mode) {
+    if (!currentSetlist_ || selectedEntryIndex_ < 0 ||
+        selectedEntryIndex_ >= static_cast<int>(currentSetlist_->entries.size()))
+        return;
+
+    auto& entry = currentSetlist_->entries[static_cast<size_t>(selectedEntryIndex_)];
+    const auto* arr = entry.getSelectedArrangement();
+    PlaybackMode resolvedMode = mode;
+    if (arr == nullptr) {
+        resolvedMode = PlaybackMode::ClickLoop;
+    } else if (resolvedMode == PlaybackMode::Tracks && arr->tracks.empty()) {
+        resolvedMode = PlaybackMode::JustGuide;
+    }
+
+    if (entry.getEffectivePlaybackMode() == resolvedMode &&
+        entry.getRequestedPlaybackMode() == resolvedMode) {
+        return;
+    }
+
+    const bool wasPlaying = audioEngine_.isPlaying() && !audioEngine_.isPaused();
+    if (audioEngine_.isPlaying()) {
+        audioEngine_.stop();
+    }
+
+    entry.setPlaybackMode(resolvedMode);
+    saveCurrentSetlist();
+    entryListBox_->repaintRow(selectedEntryIndex_);
+    notifySaveLibraryState();
+
+    if (entry.song.has_value() && onSongSelectedForPlayback) {
+        onSongSelectedForPlayback(buildEffectiveSongForEntry(entry));
+        preloadCurrentSetlist();
+        if (wasPlaying) {
+            audioEngine_.play();
+        }
+    }
+}
+
+void OpenSetView::setClickLoopForCurrentSong(bool clickLoop) {
+    setPlaybackModeForCurrentSong(clickLoop ? PlaybackMode::ClickLoop : PlaybackMode::Tracks);
+}
+
+void OpenSetView::selectChordSheetForCurrentSong(std::optional<int64_t> chordSheetId) {
+    if (!currentSetlist_ || selectedEntryIndex_ < 0 ||
+        selectedEntryIndex_ >= static_cast<int>(currentSetlist_->entries.size())) {
+        return;
+    }
+
+    auto& entry = currentSetlist_->entries[static_cast<size_t>(selectedEntryIndex_)];
+    if (entry.chordSheetId == chordSheetId) {
+        return;
+    }
+
+    entry.chordSheetId = chordSheetId;
+    saveCurrentSetlist();
+
+    if (entry.song.has_value() && onChordSheetSelectedForCurrentSong) {
+        onChordSheetSelectedForCurrentSong(buildEffectiveSongForEntry(entry));
+    }
+}
+
+std::optional<int64_t> OpenSetView::getSelectedChordSheetIdForCurrentSong() const {
+    if (!currentSetlist_ || selectedEntryIndex_ < 0 ||
+        selectedEntryIndex_ >= static_cast<int>(currentSetlist_->entries.size())) {
+        return std::nullopt;
+    }
+    return currentSetlist_->entries[static_cast<size_t>(selectedEntryIndex_)].chordSheetId;
 }
 
 bool OpenSetView::canSelectPreviousSong() const {
@@ -1170,6 +1460,20 @@ std::vector<StageSetlistItemSnapshot> OpenSetView::getCurrentSetlistItemsSnapsho
         snap.tempo = e.getEffectiveTempo();
         snap.key = e.getEffectiveKey();
         snap.timeSignature = e.getEffectiveTimeSignature();
+        if (e.song.has_value()) {
+            const std::string effChartPath = e.getEffectiveChordSheetPath();
+            if (!effChartPath.empty()) {
+                if (auto txt = ChordProService::readChordSheetText(effChartPath); txt.has_value()) {
+                    snap.rawChordProText = std::move(*txt);
+                }
+            }
+            if (const auto* arr = e.getSelectedArrangement(); arr != nullptr) {
+                snap.chordFlow = arr->getEffectiveChordFlow();
+            }
+            const auto effPrint = e.getEffectivePrintSettings();
+            snap.printColumns = effPrint.columns;
+            snap.printCapoFret = effPrint.capoFret;
+        }
         items.push_back(std::move(snap));
     }
     return items;
@@ -1357,6 +1661,17 @@ bool OpenSetView::saveCurrentSongChangesToLibrary() {
         }
     } else {
         db_.updateSongBaseParams(entry.songId, effTempo, effKey, effSig);
+        if (entry.song.has_value() && entry.song->tempo != effTempo) {
+            if (!entry.song->chordSheets.empty()) {
+                for (const auto& cs : entry.song->chordSheets) {
+                    if (!cs.filePath.empty()) {
+                        ChordProService::updateChordSheetTempo(cs.filePath, effTempo);
+                    }
+                }
+            } else if (!entry.song->chordSheetPath.empty()) {
+                ChordProService::updateChordSheetTempo(entry.song->chordSheetPath, effTempo);
+            }
+        }
         for (auto& e : currentSetlist_->entries) {
             if (e.songId == entry.songId && e.song.has_value()) {
                 e.song->tempo = effTempo;
@@ -1454,13 +1769,28 @@ void OpenSetView::syncTrackMuted(int64_t trackId, bool muted) {
 
 void OpenSetView::paint(juce::Graphics& g) {
     AppTheme::paintTintedPageBackground(g, getLocalBounds(), AppTheme::pageBgLive, AppTheme::tabLiveAccent);
-    g.setColour(AppTheme::borderCol.interpolatedWith(AppTheme::tabLiveAccent, 0.22f));
-    const int setlistWidth = std::max(195, getWidth() / 5);
-    g.drawVerticalLine(16 + setlistWidth + 8, 0.0f, static_cast<float>(getHeight()));
-    if (setHeaderBottomY_ > 0) {
-        g.setColour(AppTheme::borderCol.interpolatedWith(AppTheme::tabLiveAccent, 0.22f).withAlpha(0.75f));
-        g.drawHorizontalLine(setHeaderBottomY_, 16.0f, static_cast<float>(16 + setlistWidth));
-    }
+
+    auto paintSidebarCard = [&](const juce::Rectangle<int>& bounds, const juce::String& title) {
+        if (bounds.isEmpty()) return;
+        auto r = bounds.toFloat().reduced(0.5f);
+        g.setColour(AppTheme::bgPanel.withAlpha(0.68f));
+        g.fillRoundedRectangle(r, 6.0f);
+        g.setColour(AppTheme::borderCol.interpolatedWith(AppTheme::tabLiveAccent, 0.28f));
+        g.drawRoundedRectangle(r, 6.0f, 1.0f);
+
+        g.setFont(juce::FontOptions(19.0f, juce::Font::bold));
+        g.setColour(AppTheme::textMuted.brighter(0.18f));
+        g.drawText(title,
+                   bounds.getX() + 8,
+                   bounds.getY() + 6,
+                   std::max(0, bounds.getWidth() - 16),
+                   22,
+                   juce::Justification::centred,
+                   true);
+    };
+
+    paintSidebarCard(setControlsCardBounds_, "SET");
+    paintSidebarCard(songsCardBounds_, "SONGS");
 }
 
 void OpenSetView::mouseDown(const juce::MouseEvent&) {
@@ -1468,41 +1798,40 @@ void OpenSetView::mouseDown(const juce::MouseEvent&) {
 }
 
 void OpenSetView::resized() {
-    auto area = getLocalBounds().reduced(16);
-
-    // Left Area: Set controls + Setlist songs (20% of window width)
+    // Left Area: Set controls card + Songs card (20% of window width, aligned flush with right panel)
     const int setlistWidth = std::max(195, getWidth() / 5);
-    auto leftArea = area.removeFromLeft(setlistWidth);
-    area.removeFromLeft(16);
+    auto leftArea = juce::Rectangle<int>(8, 4, setlistWidth, std::max(0, getHeight() - 8));
 
-    // Compact Set Controls block at top of left sidebar
-    const int labelW = 52;
-    const int pickBtnW = 44;
+    // Top Card: "Set" (Setlist picker -> Print Chord Sheets)
+    const int labelW = 50;
+    const int pickBtnW = 28;
     const int rowGap = 6;
+    const int cardPadX = 8;
+    const int cardHeaderTop = 34; // 6px top + 22px title + 6px gap
+    const int cardPadBottom = 8;
+    const int setCardH = cardHeaderTop + 28 + rowGap + 26 + rowGap + 26 + rowGap + 26 + cardPadBottom;
+    setControlsCardBounds_ = leftArea.removeFromTop(setCardH);
+    auto setInner = setControlsCardBounds_.reduced(cardPadX, 0)
+                                          .withTrimmedTop(cardHeaderTop)
+                                          .withTrimmedBottom(cardPadBottom);
 
-    auto setRow = leftArea.removeFromTop(28);
+    auto setRow = setInner.removeFromTop(28);
     setSelectLabel_.setBounds(setRow.removeFromLeft(labelW));
     setPicker_.setBounds(setRow);
 
-    leftArea.removeFromTop(rowGap);
+    setInner.removeFromTop(rowGap);
 
-    auto dateRow = leftArea.removeFromTop(26);
-    dateLabel_.setBounds(dateRow.removeFromLeft(labelW));
-    datePickerButton_.setBounds(dateRow.removeFromRight(pickBtnW));
-    dateRow.removeFromRight(4);
-    dateEditor_.setBounds(dateRow);
-
-    leftArea.removeFromTop(rowGap);
-
-    auto timeRow = leftArea.removeFromTop(26);
+    auto timeRow = setInner.removeFromTop(26);
     timeLabel_.setBounds(timeRow.removeFromLeft(labelW));
-    timePickerButton_.setBounds(timeRow.removeFromRight(pickBtnW));
-    timeRow.removeFromRight(4);
-    timeEditor_.setBounds(timeRow);
+    if (dateTimePickerButton_) {
+        dateTimePickerButton_->setBounds(timeRow.removeFromRight(pickBtnW));
+        timeRow.removeFromRight(4);
+    }
+    dateTimeEditor_.setBounds(timeRow);
 
-    leftArea.removeFromTop(rowGap);
+    setInner.removeFromTop(rowGap);
 
-    auto setBtnRow = leftArea.removeFromTop(26);
+    auto setBtnRow = setInner.removeFromTop(26);
     const int setBtnGap = 5;
     const int availSetBtnW = std::max(0, setBtnRow.getWidth() - setBtnGap * 2);
     const int newW = availSetBtnW / 3;
@@ -1513,16 +1842,18 @@ void OpenSetView::resized() {
     setBtnRow.removeFromLeft(setBtnGap);
     deleteSetButton_.setBounds(setBtnRow);
 
-    leftArea.removeFromTop(rowGap);
-    printSetButton_.setBounds(leftArea.removeFromTop(26));
+    setInner.removeFromTop(rowGap);
+    printSetButton_.setBounds(setInner.removeFromTop(26));
 
-    leftArea.removeFromTop(14);
-    setHeaderBottomY_ = leftArea.getY() - 7;
+    leftArea.removeFromTop(8);
 
-    // Controls below the setlist
-    auto bottomControls = leftArea.removeFromBottom(68);
+    // Bottom Card: "SONGS" (Song list + Add song bar)
+    songsCardBounds_ = leftArea;
+    auto songsInner = songsCardBounds_.reduced(cardPadX, 0)
+                                      .withTrimmedTop(cardHeaderTop)
+                                      .withTrimmedBottom(cardPadBottom);
 
-    auto addSongBar = bottomControls.removeFromTop(28);
+    auto addSongBar = songsInner.removeFromBottom(28);
     addSongBarBounds_ = addSongBar;
     auto toggleBounds = addSongBar.removeFromRight(26);
     addSongBar.removeFromRight(2);
@@ -1532,42 +1863,25 @@ void OpenSetView::resized() {
         positionAddSongDropdown();
     }
 
-    bottomControls.removeFromTop(8);
+    songsInner.removeFromBottom(8);
+    entryListBox_->setBounds(songsInner);
 
-    auto actionButtons = bottomControls.removeFromTop(28);
-    const int btnGap = 6;
-    const int availW = std::max(0, actionButtons.getWidth() - btnGap * 2);
-    const int upW = static_cast<int>(availW * 0.31f);
-    const int downW = static_cast<int>(availW * 0.36f);
-    moveUpButton_.setBounds(actionButtons.removeFromLeft(upW));
-    actionButtons.removeFromLeft(btnGap);
-    moveDownButton_.setBounds(actionButtons.removeFromLeft(downW));
-    actionButtons.removeFromLeft(btnGap);
-    removeSongButton_.setBounds(actionButtons);
-
-    leftArea.removeFromBottom(10);
-    entryListBox_->setBounds(leftArea);
-
-    // Right Area: Full-height playback & mixer panel
-    transportArea_ = area;
-}
-
-void OpenSetView::showCalendarPopup() {
-    auto cal = std::make_unique<CalendarPopupComponent>(dateEditor_.getText());
-    cal->onDateSelected = [this](const juce::String& selectedDate) {
-        dateEditor_.setText(selectedDate, false);
-        saveCurrentSetlist();
-    };
-    juce::CallOutBox::launchAsynchronously(std::move(cal), dateEditor_.getScreenBounds(), nullptr);
+    // Right Area: Full-height playback & mixer panel with 8px gap from sidebar cards
+    const int rightX = leftArea.getRight() + 8;
+    transportArea_ = juce::Rectangle<int>(rightX,
+                                          4,
+                                          std::max(0, getWidth() - rightX - 4),
+                                          std::max(0, getHeight() - 8));
 }
 
 void OpenSetView::showTimePopup() {
-    auto timePop = std::make_unique<TimePopupComponent>(timeEditor_.getText());
-    timePop->onTimeSelected = [this](const juce::String& selectedTime) {
-        timeEditor_.setText(selectedTime, false);
+    auto [curDate, curTime] = parseSetDateTimeDisplay(dateTimeEditor_.getText());
+    auto timePop = std::make_unique<TimePopupComponent>(curDate, curTime);
+    timePop->onDateTimeSelected = [this](const juce::String& selectedDate, const juce::String& selectedTime) {
+        dateTimeEditor_.setText(formatSetDateTimeDisplay(selectedDate.toStdString(), selectedTime.toStdString()), false);
         saveCurrentSetlist();
     };
-    juce::CallOutBox::launchAsynchronously(std::move(timePop), timeEditor_.getScreenBounds(), nullptr);
+    juce::CallOutBox::launchAsynchronously(std::move(timePop), dateTimeEditor_.getScreenBounds(), nullptr);
 }
 
 void OpenSetView::openPrintableSetDialog() {
@@ -1597,8 +1911,8 @@ void OpenSetView::openPrintableSetDialog() {
     };
 
     const juce::String windowTitle = setForPrint.name.empty()
-        ? "Printable Set"
-        : ("Printable Set - " + juce::String::fromUTF8(setForPrint.name.c_str()));
+        ? "Print Chord Sheets"
+        : ("Print Chord Sheets - " + juce::String::fromUTF8(setForPrint.name.c_str()));
 
     auto dlg = std::make_unique<SetlistPrintDialogComponent>(setForPrint, db_);
 

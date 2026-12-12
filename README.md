@@ -1,6 +1,6 @@
-# Tracks
+# MDinabox
 
-Tracks is a high-performance, real-time desktop music library, set list manager, multi-channel backing track player, metronome/guide engine, ChordPro chart viewer, and LAN stage display server built with native C++17 and JUCE 8.
+MDinabox is a high-performance, real-time desktop music library, set list manager, multi-channel backing track player, metronome/guide engine, ChordPro chart viewer, and LAN stage display server built with native C++17 and JUCE 8.
 
 ## Features
 
@@ -50,7 +50,7 @@ Tracks is a high-performance, real-time desktop music library, set list manager,
 - **Built-In Help, Interactive Guided Tour & Printable User Guide**:
   - Click the **`?`** button in the top header (or press `F1` / `Cmd+/`) to open the searchable in-app User Guide with your live active Keyboard Shortcuts & MIDI bindings, replay the 8-step interactive Spotlight Guided Tour, or open the print/PDF-ready manual (also available at [docs/USER_GUIDE.md](docs/USER_GUIDE.md) and `/help` on Stage Display).
 - **Self-Contained & Offline**:
-  - Default click/voice audio, Stage Display web app, and icons are embedded into `Tracks.app`, backed by a local WAL-mode SQLite3 database.
+  - Default click/voice audio, Stage Display web app, and icons are embedded into `MDinabox.app`, backed by a local WAL-mode SQLite3 database (`song_library.sqlite3`).
 
 ## Quick Start (macOS)
 
@@ -65,8 +65,8 @@ Tracks is a high-performance, real-time desktop music library, set list manager,
 # Configure with CMake (defaults to Release with -O3 DSP optimizations)
 .venv/bin/cmake -B build -S .
 
-# Build the Tracks application and automated tests
-make -C build Tracks DatabaseTests AudioEngineTests AppIntegrationTests -j 8
+# Build the MDinabox application and automated tests
+make -C build MDinabox DatabaseTests AudioEngineTests AppIntegrationTests -j 8
 
 # Run automated tests
 ./build/DatabaseTests
@@ -74,10 +74,10 @@ make -C build Tracks DatabaseTests AudioEngineTests AppIntegrationTests -j 8
 ./build/AppIntegrationTests
 
 # Sync the Release app bundle to the standard launch/Relaunch path
-rm -rf build/Tracks_artefacts/Tracks.app && cp -R build/Tracks_artefacts/Release/Tracks.app build/Tracks_artefacts/Tracks.app && touch build/Tracks_artefacts/Tracks.app
+rm -rf build/MDinabox_artefacts/MDinabox.app && cp -R build/MDinabox_artefacts/Release/MDinabox.app build/MDinabox_artefacts/MDinabox.app && touch build/MDinabox_artefacts/MDinabox.app
 
-# Launch Tracks
-open build/Tracks_artefacts/Tracks.app
+# Launch MDinabox
+open build/MDinabox_artefacts/MDinabox.app
 ```
 
 ## Project Structure

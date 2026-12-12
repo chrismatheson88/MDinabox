@@ -300,7 +300,8 @@ void SetlistPrintDialogComponent::loadSetlistItems() {
     items_.reserve(setlist_.entries.size());
 
     for (size_t i = 0; i < setlist_.entries.size(); ++i) {
-        SongPrintItem item;
+        items_.emplace_back();
+        auto& item = items_.back();
         item.entry = setlist_.entries[i];
         if (!item.entry.song.has_value()) {
             item.entry.song = db_.loadSong(item.entry.songId);
@@ -314,8 +315,9 @@ void SetlistPrintDialogComponent::loadSetlistItems() {
         item.setEffectiveKey = item.entry.getEffectiveKey();
         if (item.setEffectiveKey.empty()) item.setEffectiveKey = "C";
 
-        if (songOpt.has_value() && !songOpt->chordSheetPath.empty()) {
-            auto textOpt = ChordProService::readChordSheetText(songOpt->chordSheetPath);
+        const std::string effChartPath = item.entry.getEffectiveChordSheetPath();
+        if (!effChartPath.empty()) {
+            auto textOpt = ChordProService::readChordSheetText(effChartPath);
             if (textOpt.has_value() && !textOpt->empty()) {
                 item.document = ChordProParser::parse(*textOpt);
                 item.hasChart = true;
@@ -326,9 +328,10 @@ void SetlistPrintDialogComponent::loadSetlistItems() {
             ? item.document.key
             : item.setEffectiveKey;
         if (item.baseKey.empty()) item.baseKey = "C";
+    }
 
-        rebuildItemLayout(item, static_cast<int>(i));
-        items_.push_back(std::move(item));
+    for (size_t i = 0; i < items_.size(); ++i) {
+        rebuildItemLayout(items_[i], static_cast<int>(i));
     }
 
     // Select first song with a chord sheet (or song 0 if none have charts)
@@ -389,6 +392,17 @@ void SetlistPrintDialogComponent::rebuildItemLayout(SongPrintItem& item, int son
     cfg.capoPreferFlats = capoPreferFlats;
     cfg.printFontPt = item.resolvedFontSizePt;
     cfg.songNumber = songIndex + 1;
+    if (const auto* arr = item.entry.getSelectedArrangement(); arr != nullptr) {
+        cfg.chordFlow = arr->getEffectiveChordFlow();
+    } else if (item.entry.song.has_value()) {
+        for (const auto& candidate : item.entry.song->arrangements) {
+            const std::string effFlow = candidate.getEffectiveChordFlow();
+            if (!effFlow.empty()) {
+                cfg.chordFlow = effFlow;
+                break;
+            }
+        }
+    }
 
     if (eff.columns == 1 || eff.columns == 2) {
         item.resolvedTwoColumns = (eff.columns == 2);
@@ -943,8 +957,8 @@ void SetlistPrintDialogComponent::paint(juce::Graphics& g) {
     const int totalPages = getTotalPacketPageCount();
 
     const juce::String setTitle = setlist_.name.empty()
-        ? "Printable Set"
-        : ("Printable Set - " + juce::String::fromUTF8(setlist_.name.c_str()));
+        ? "Print Chord Sheets"
+        : ("Print Chord Sheets - " + juce::String::fromUTF8(setlist_.name.c_str()));
 
     juce::String sub;
     if (!setlist_.setDate.empty()) sub += juce::String::fromUTF8(setlist_.setDate.c_str());
@@ -1031,9 +1045,9 @@ void SetlistPrintDialogComponent::resized() {
     capoCombo_.setBounds(row1.removeFromLeft(std::min(156, std::max(96, row1.getWidth()))));
 
     // Row 2: A- / A+ / 2 Columns / Fit 1 Page / Song Page Badge on left; Selected Song Status on right
-    fontDownBtn_.setBounds(row2.removeFromLeft(30));
-    row2.removeFromLeft(3);
-    fontUpBtn_.setBounds(row2.removeFromLeft(30));
+    fontDownBtn_.setBounds(row2.removeFromLeft(40));
+    row2.removeFromLeft(4);
+    fontUpBtn_.setBounds(row2.removeFromLeft(40));
     row2.removeFromLeft(10);
     twoColToggle_.setBounds(row2.removeFromLeft(94));
     row2.removeFromLeft(8);

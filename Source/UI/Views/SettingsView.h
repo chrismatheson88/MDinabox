@@ -17,12 +17,21 @@ namespace tracks {
 
 class SettingsView : public juce::Component {
 public:
+    enum class SettingsTab {
+        Audio = 0,
+        StorageAndBackup = 1,
+        MidiAndShortcuts = 2,
+        StageDisplay = 3
+    };
+
     SettingsView(DatabaseService& db,
                  AudioEngine& audioEngine,
                  ControlSurfaceService& controlSurface,
                  StageDisplayServer* stageDisplayServer = nullptr);
     ~SettingsView() override;
 
+    void selectTab(SettingsTab tab);
+    SettingsTab getActiveTab() const { return activeTab_; }
     void refreshSettings();
     void refreshMidiDeviceState();
     void refreshStageDisplayStatus();
@@ -37,6 +46,12 @@ public:
     void resized() override;
     void paint(juce::Graphics& g) override;
 
+    // Tour spotlight bounds (in SettingsView local coordinates)
+    juce::Rectangle<int> getSettingsTabsBounds() const {
+        return audioTabButton_.getBounds().getUnion(stageTabButton_.getBounds());
+    }
+    juce::Rectangle<int> getStageDisplayCardBounds() const { return stageDisplayCardBounds_; }
+
 private:
     class MidiMappingRowComponent;
     class StageQrCodeComponent;
@@ -46,9 +61,16 @@ private:
     ControlSurfaceService& controlSurface_;
     StageDisplayServer* stageDisplayServer_ = nullptr;
 
-    juce::Label titleLabel_{{}, "Audio & System Settings"};
+    juce::Label titleLabel_{{}, "Settings"};
+    SettingsTab activeTab_ = SettingsTab::Audio;
+    juce::TextButton audioTabButton_{"Audio"};
+    juce::TextButton storageTabButton_{"Storage & Backup"};
+    juce::TextButton midiTabButton_{"MIDI & Shortcuts"};
+    juce::TextButton stageTabButton_{"Stage Display"};
+    int tabDividerY_ = 0;
 
     // Device
+    juce::Rectangle<int> audioDeviceCardBounds_;
     juce::Label deviceSectionLabel_{{}, "AUDIO OUTPUT DEVICE"};
     juce::Label deviceLabel_{{}, "Output Device:"};
     juce::ComboBox deviceBox_;
@@ -56,13 +78,18 @@ private:
     juce::Label channelCountLabel_;
 
     // Assets
-    juce::Label assetsSectionLabel_{{}, "METRONOME ASSETS"};
+    juce::Rectangle<int> audioAssetsCardBounds_;
+    juce::Label assetsSectionLabel_{{}, "METRONOME & GUIDE"};
 
     juce::Label clickSoundLabel_{{}, "Click Sound:"};
     juce::ComboBox clickSoundBox_;
 
     juce::Label voiceLabel_{{}, "Guide Voice:"};
     juce::ComboBox voiceBox_;
+    juce::TextButton preloadGuideVoiceButton_{"Preload"};
+    juce::TextButton testGuideVoiceButton_{"Test"};
+    juce::Label guideVoiceStatusLabel_;
+    std::vector<AudioEngine::GuideVoiceOption> guideVoiceOptions_;
     juce::ToggleButton announceSongNameToggle_{"Announce song name on Guide channel"};
     juce::Label announceVoiceLabel_{{}, "Song Voice:"};
     juce::ComboBox announceVoiceBox_;
@@ -70,6 +97,7 @@ private:
     std::vector<AudioEngine::AnnouncementVoiceOption> announcementVoiceOptions_;
 
     // Volumes
+    juce::Rectangle<int> audioVolumeCardBounds_;
     juce::Label volumeSectionLabel_{{}, "DEFAULT VOLUMES"};
 
     juce::Label masterVolLabel_{{}, "Master Volume:"};
@@ -90,6 +118,15 @@ private:
     juce::TextButton resetStorageButton_{"Reset Default"};
     juce::TextButton compressWavsButton_{"Compress WAVs to FLAC"};
     juce::Label storageStatusLabel_;
+
+    // Chord Sheets Storage
+    juce::Rectangle<int> chordStorageCardBounds_;
+    juce::Label chordStorageSectionLabel_{{}, "CHORD SHEETS STORAGE"};
+    juce::Label chordStoragePathLabel_;
+    juce::Label chordStorageStatsLabel_;
+    juce::TextButton chooseChordStorageButton_{"Choose Folder..."};
+    juce::TextButton resetChordStorageButton_{"Reset Default"};
+    juce::Label chordStorageStatusLabel_;
 
     // Network Stage Display
     juce::Rectangle<int> stageDisplayCardBounds_;
@@ -145,6 +182,10 @@ private:
     std::atomic<bool> backupBusy_{false};
     std::atomic<bool> storageBusy_{false};
 
+    void updateTabVisibility();
+    void populateGuideVoiceBox(const std::string& preferredVoiceId = "");
+    void updateGuideVoiceStatusUi();
+    void handlePreloadSelectedGuideVoice();
     void populateDevices();
     void populateMidiInputs();
     void populateMidiProfiles();
@@ -156,11 +197,16 @@ private:
     void applySavedChannelRouting();
     void saveSetting(const std::string& key, const std::string& val);
     void refreshStorageInfo();
+    void refreshChordStorageInfo();
     void setFileOperationsBusy(bool busy);
     void handleChooseStorageFolder();
     void handleResetStorageFolder();
     void confirmAndRunStorageMigration(const std::filesystem::path& targetRoot, bool isReset);
     void runStorageMigration(const std::filesystem::path& targetRoot, StorageMigrationMode mode);
+    void handleChooseChordStorageFolder();
+    void handleResetChordStorageFolder();
+    void confirmAndRunChordStorageMigration(const std::filesystem::path& targetRoot, bool isReset);
+    void runChordStorageMigration(const std::filesystem::path& targetRoot, StorageMigrationMode mode);
     void handleCompressWavsToFlac();
     void runCompressWavsToFlac();
     void handleBackupLibrary();

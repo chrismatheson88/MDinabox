@@ -125,6 +125,20 @@ inline std::vector<SectionSpan> buildSectionSpans(const std::vector<SongSection>
     return buildSectionSpans(sections, prepended);
 }
 
+// Builds section spans aligned to Click Loop playback's fixed 2-bar count-in [0, 2).
+// Skips leading Pre Song / Count scaffolding so bar 2 aligns with the first musical section.
+inline std::vector<SectionSpan> buildClickLoopSectionSpans(const std::vector<SongSection>& sections) {
+    size_t idx = 0;
+    while (idx < sections.size() && (sections[idx].isPreSongSection() || sections[idx].isCountSection())) {
+        ++idx;
+    }
+    if (idx >= sections.size()) {
+        return {};
+    }
+    std::vector<SongSection> musical(sections.begin() + static_cast<std::ptrdiff_t>(idx), sections.end());
+    return buildSectionSpans(musical, 2);
+}
+
 inline SectionContext computeSectionContext(const std::vector<SectionSpan>& spans, int currentBar) {
     SectionContext ctx;
     const int n = static_cast<int>(spans.size());
@@ -568,10 +582,12 @@ inline NowNextBannerInfo computeNowNextBanner(const std::vector<SectionSpan>& sp
         return info;
     }
 
-    // Pure click-only mode
+    // Click-only / Click Loop mode (optionally timed to an arrangement's sections for live autoscroll)
     if (!isPlaying) {
-        info.nowLabel = "Click Only";
-        info.nowSubtext = "2-bar count-in";
+        info.nowLabel = (secCount > 0) ? "Click Loop" : "Click Only";
+        info.nowSubtext = (secCount > 0)
+                              ? ("2-bar count-in - " + spans.front().name)
+                              : "2-bar count-in";
         info.nextLabel = clickLoopEnabled ? "LOOP ACTIVE" : "1-BAR CLICK (NO LOOP)";
         info.nextKind = NextKind::Idle;
         return info;
@@ -581,11 +597,65 @@ inline NowNextBannerInfo computeNowNextBanner(const std::vector<SectionSpan>& sp
         info.nowLabel = "Count In";
         info.nowSubtext = "Bar " + std::to_string(currentBar + 1) + " / 2";
         info.isCountIn = true;
-        info.nextLabel = fadingOut ? "FADING OUT" : "NEXT: Click Loop";
-        info.nextCountdown = fadingOut ? "" : formatBarsCountdown(2 - currentBar);
-        info.nextKind = fadingOut ? NextKind::Warning : NextKind::Normal;
+        if (fadingOut) {
+            info.nextLabel = "FADING OUT";
+            info.nextCountdown = "";
+            info.nextKind = NextKind::Warning;
+        } else if (secCount > 0) {
+            info.nextLabel = "NEXT: " + spans.front().name;
+            info.nextSectionBars = std::max(1, spans.front().endBar - spans.front().startBar);
+            info.nextCountdown = formatBarsCountdown(2 - currentBar);
+            info.nextKind = NextKind::Normal;
+        } else {
+            info.nextLabel = "NEXT: Click Loop";
+            info.nextCountdown = formatBarsCountdown(2 - currentBar);
+            info.nextKind = NextKind::Normal;
+        }
         info.isUrgent = (currentBar == 1);
         return info;
+    }
+
+    if (secCount > 0 && currentBar < spans.back().endBar) {
+        const SectionContext ctx = computeSectionContext(spans, currentBar);
+        if (ctx.currentSectionIndex >= 0 && ctx.currentSectionIndex < secCount) {
+            const auto& cur = spans[static_cast<size_t>(ctx.currentSectionIndex)];
+            const int secLen = std::max(1, cur.endBar - cur.startBar);
+            const int barInSec = std::clamp(currentBar - cur.startBar + 1, 1, secLen);
+            const int barsRem = std::max(1, ctx.boundaryBar - currentBar);
+            info.nowLabel = cur.name;
+            info.nowSubtext = isPaused
+                                  ? ("Paused - Bar " + std::to_string(barInSec) + " / " + std::to_string(secLen))
+                                  : ("Bar " + std::to_string(barInSec) + " / " + std::to_string(secLen));
+            info.isCountIn = cur.isCount;
+
+            if (fadingOut) {
+                info.nextLabel = "FADING OUT";
+                info.nextKind = NextKind::Warning;
+            } else if (clickRestartQueued) {
+                info.nextLabel = "RESTART COUNT";
+                info.nextCountdown = "after this bar";
+                info.nextKind = NextKind::Repeat;
+                info.isUrgent = true;
+            } else if (!clickLoopEnabled) {
+                info.nextLabel = "STOPPING";
+                info.nextCountdown = "after this bar";
+                info.nextKind = NextKind::Warning;
+                info.isUrgent = true;
+            } else if (ctx.naturalNextIndex >= 0 && ctx.naturalNextIndex < secCount) {
+                const auto& nextSpan = spans[static_cast<size_t>(ctx.naturalNextIndex)];
+                info.nextLabel = "NEXT: " + nextSpan.name;
+                info.nextSectionBars = std::max(1, nextSpan.endBar - nextSpan.startBar);
+                info.nextCountdown = formatBarsCountdown(barsRem);
+                info.nextKind = NextKind::Normal;
+                info.isUrgent = (barsRem == 1);
+            } else {
+                info.nextLabel = "CLICK LOOP";
+                info.nextCountdown = formatBarsCountdown(barsRem);
+                info.nextKind = NextKind::Normal;
+                info.isUrgent = (barsRem == 1);
+            }
+            return info;
+        }
     }
 
     info.nowLabel = isPaused ? "Paused" : "Click Loop";

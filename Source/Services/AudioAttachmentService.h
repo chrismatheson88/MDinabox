@@ -111,6 +111,7 @@ public:
                                                                    const std::vector<SongTrack>& tracks);
 
     static AudioStorageStats computeStorageStats();
+    static AudioStorageStats computeStorageStats(DatabaseService& db);
     static std::string formatByteSize(uint64_t bytes);
 
     // Converts all existing WAV tracks in the library to lossless FLAC, updates SQLite

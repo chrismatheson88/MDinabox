@@ -65,6 +65,37 @@ class KokoroTtsWorkerTests(unittest.TestCase):
             self.assertAlmostEqual(int(pcm[0]), round(0.5 * 32767), delta=1)
             self.assertEqual(pcm[1], 0)
 
+    def test_extract_cue_before_suffix_slices_exact_boundary(self):
+        sr = 24000
+        # Build a distinctive synthetic cue (300ms chirp 220->520Hz), 60ms pause, and suffix (600ms multi-tone 800/1400/2400Hz)
+        t_cue = np.linspace(0.0, 0.30, int(sr * 0.30), dtype=np.float32)
+        cue = (0.35 * np.sin(2.0 * np.pi * (220.0 + 600.0 * t_cue) * t_cue)).astype(np.float32)
+        gap = np.zeros(int(sr * 0.06), dtype=np.float32)
+        t_suf = np.linspace(0.0, 0.60, int(sr * 0.60), dtype=np.float32)
+        suffix = (
+            0.22 * np.sin(2.0 * np.pi * 880.0 * t_suf)
+            + 0.16 * np.sin(2.0 * np.pi * 1550.0 * t_suf) * (0.5 + 0.5 * np.sin(2.0 * np.pi * 6.0 * t_suf))
+            + 0.12 * np.sin(2.0 * np.pi * 2600.0 * t_suf)
+        ).astype(np.float32)
+
+        full = np.concatenate([cue, gap, suffix])
+        sliced, score = worker.extract_cue_before_suffix(full, suffix, sr)
+        self.assertGreater(score, 0.70)
+        # Should cut cleanly in the pause between 0.28s and 0.37s (preserving full cue, dropping suffix)
+        self.assertGreater(sliced.size, int(sr * 0.28))
+        self.assertLess(sliced.size, int(sr * 0.38))
+
+    def test_trim_and_normalize_cue_strips_leading_silence(self):
+        sr = 24000
+        silence = np.zeros(sr // 5, dtype=np.float32)  # 200 ms leading silence
+        t = np.linspace(0.0, 0.1, sr // 10, dtype=np.float32)
+        tone = 0.25 * np.sin(2.0 * np.pi * 440.0 * t).astype(np.float32)
+        raw = np.concatenate([silence, tone, silence])
+        trimmed = worker.trim_and_normalize_cue(raw, sr)
+        # Should be much shorter than raw (0.5s) and start nearly immediately (~2ms pad)
+        self.assertLess(trimmed.size, int(sr * 0.15))
+        self.assertGreater(float(np.abs(trimmed[:200]).max()), 0.05)
+
     def test_main_line_protocol_with_mocked_kokoro(self):
         created_calls = []
 

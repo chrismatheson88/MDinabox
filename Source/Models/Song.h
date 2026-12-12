@@ -11,6 +11,18 @@
 
 namespace tracks {
 
+enum class PlaybackMode : int {
+    Tracks = 0,
+    ClickLoop = 1,
+    JustGuide = 2
+};
+
+inline PlaybackMode clampPlaybackMode(int raw) {
+    if (raw == static_cast<int>(PlaybackMode::ClickLoop)) return PlaybackMode::ClickLoop;
+    if (raw == static_cast<int>(PlaybackMode::JustGuide)) return PlaybackMode::JustGuide;
+    return PlaybackMode::Tracks;
+}
+
 struct SongPrintSettings {
     int columns = -1;        // -1 = auto (1 col if fits on 1 A4 page, else 2 cols), 1 = 1 col, 2 = 2 cols
     float fontSizePt = 0.0f; // 0.0f = default from viewer font size, else explicit A4 print pt (7.0..15.0)
@@ -91,9 +103,27 @@ struct SongArrangement {
     float clickSixteenthsGain = 1.0f;
     double audioAnchorSeconds = 0.0; // Timestamp in WAV (at original tempo) aligned to audioAnchorBar Beat 1
     int audioAnchorBar = 1;          // 1-indexed musical bar aligned to audioAnchorSeconds
+    bool clickOnly = false;          // Legacy DB column (all arrangements now use unified bar-based sections)
+    std::string chordFlow;           // Legacy DB column (effective chord flow is derived from sections)
     std::vector<SongTrack> tracks;
     std::vector<SongSection> sections;
     std::vector<TempoPoint> tempoPoints;
+
+    // Effective chord sheet section flow for this arrangement:
+    // Derived directly from Sections (excluding Pre Song & Count),
+    // falling back to legacy chordFlow if no sections are defined.
+    std::string getEffectiveChordFlow() const {
+        std::string out;
+        for (const auto& sec : sections) {
+            if (sec.isPreSongSection() || sec.isCountSection() || sec.name.empty()) {
+                continue;
+            }
+            if (!out.empty()) out += ", ";
+            out += sec.name;
+        }
+        if (!out.empty()) return out;
+        return chordFlow;
+    }
 
     std::string toDisplayLabel() const {
         std::ostringstream oss;
@@ -104,6 +134,22 @@ struct SongArrangement {
     }
 };
 
+struct SongChordSheet {
+    std::optional<int64_t> id;
+    std::string name;      // Editable chart title (defaults to song title)
+    std::string version;   // Editable version tag (defaults to "v1", "v2", ...)
+    std::string filePath;  // Portable path relative to chord_sheets/ (e.g. "12_Song/chart.cho")
+    int orderIndex = 0;
+
+    std::string toDisplayLabel(const std::string& fallbackTitle = "") const {
+        const std::string base = !name.empty() ? name : (!fallbackTitle.empty() ? fallbackTitle : "Chart");
+        if (!version.empty()) {
+            return base + " - " + version;
+        }
+        return base;
+    }
+};
+
 struct Song {
     std::optional<int64_t> id;
     std::string title;
@@ -111,7 +157,8 @@ struct Song {
     int tempo = 120;
     std::string key = "C";
     std::string notes;
-    std::string chordSheetPath; // Portable path relative to chord_sheets/ (e.g. "12_Song/chart.cho")
+    std::string chordSheetPath; // Primary / active chord sheet path relative to chord_sheets/ (synced with chordSheets)
+    std::vector<SongChordSheet> chordSheets; // Independent ChordPro sheets attached to this song
     SongPrintSettings printSettings; // Per-song A4 Printable View settings (columns, font size, capo, key)
     std::string timeSignature = "4/4";
     bool clickAccent = true;
@@ -126,10 +173,76 @@ struct Song {
     std::vector<TempoPoint> tempoPoints;
     std::vector<SongArrangement> arrangements;
     std::optional<int64_t> activeArrangementId; // Runtime selection for playback & caching
-    bool justClickMode = false;                 // Runtime flag when "Just click" is chosen in Live/Transport
+    std::optional<int64_t> activeChordSheetId;  // Runtime selection for Live lyrics, Stage Display & printing
+    std::string activeChordFlow;                // Runtime chord sheet flow from selected arrangement
+    bool justClickMode = false;                 // Runtime flag when Click Loop is active
+    PlaybackMode playbackMode = PlaybackMode::Tracks; // Runtime playback mode (Tracks / ClickLoop / JustGuide)
+
+    PlaybackMode getEffectivePlaybackMode() const {
+        if (playbackMode != PlaybackMode::Tracks) return playbackMode;
+        return justClickMode ? PlaybackMode::ClickLoop : PlaybackMode::Tracks;
+    }
 
     void addTrack(const SongTrack& track) {
         tracks.push_back(track);
+    }
+
+    const SongChordSheet* findChordSheet(std::optional<int64_t> sheetId) const {
+        if (chordSheets.empty()) return nullptr;
+        if (sheetId.has_value()) {
+            for (const auto& cs : chordSheets) {
+                if (cs.id.has_value() && *cs.id == *sheetId) {
+                    return &cs;
+                }
+            }
+        }
+        return &chordSheets.front();
+    }
+
+    SongChordSheet* findChordSheet(std::optional<int64_t> sheetId) {
+        if (chordSheets.empty()) return nullptr;
+        if (sheetId.has_value()) {
+            for (auto& cs : chordSheets) {
+                if (cs.id.has_value() && *cs.id == *sheetId) {
+                    return &cs;
+                }
+            }
+        }
+        return &chordSheets.front();
+    }
+
+    std::string getEffectiveChordSheetPath(std::optional<int64_t> sheetId = std::nullopt) const {
+        if (const auto* cs = findChordSheet(sheetId.has_value() ? sheetId : activeChordSheetId);
+            cs != nullptr && !cs->filePath.empty()) {
+            return cs->filePath;
+        }
+        return chordSheetPath;
+    }
+
+    bool hasAnyChordSheet() const {
+        return !chordSheets.empty() || !chordSheetPath.empty();
+    }
+
+    std::string nextDefaultChordSheetVersion() const {
+        int maxV = 0;
+        for (const auto& cs : chordSheets) {
+            if (cs.version.size() >= 2 && (cs.version[0] == 'v' || cs.version[0] == 'V')) {
+                bool allDigits = true;
+                for (size_t i = 1; i < cs.version.size(); ++i) {
+                    if (cs.version[i] < '0' || cs.version[i] > '9') {
+                        allDigits = false;
+                        break;
+                    }
+                }
+                if (allDigits) {
+                    try {
+                        maxV = std::max(maxV, std::stoi(cs.version.substr(1)));
+                    } catch (...) {}
+                }
+            }
+        }
+        const int nextNum = std::max(maxV + 1, static_cast<int>(chordSheets.size()) + 1);
+        return "v" + std::to_string(nextNum);
     }
 
     const SongArrangement* findArrangement(std::optional<int64_t> arrId) const {
