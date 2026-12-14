@@ -13,6 +13,9 @@
 #include <set>
 #include <sstream>
 #include <unordered_set>
+#if JUCE_MAC
+#include <CoreAudio/AudioHardware.h>
+#endif
 #if JUCE_MAC || JUCE_LINUX
 #include <fcntl.h>
 #include <poll.h>
@@ -25,12 +28,32 @@ namespace fs = std::filesystem;
 
 namespace tracks {
 
-AudioEngine::AudioEngine(bool openAudioDevice) {
+#if JUCE_MAC
+namespace {
+
+OSStatus mdinaboxCoreAudioPropertyListener(AudioObjectID /*inObjectID*/,
+                                           UInt32 /*inNumberAddresses*/,
+                                           const AudioObjectPropertyAddress* /*inAddresses*/,
+                                           void* inClientData) {
+    if (auto* engine = static_cast<AudioEngine*>(inClientData)) {
+        engine->triggerAudioDeviceReconcileFromHardware();
+    }
+    return noErr;
+}
+
+} // namespace
+#endif
+
+AudioEngine::AudioEngine(bool openAudioDevice)
+    : openAudioDevice_(openAudioDevice) {
     formatManager_.registerBasicFormats();
 
-    if (openAudioDevice) {
+    if (openAudioDevice_) {
         deviceManager_.initialiseWithDefaultDevices(0, 32);
         deviceManager_.addAudioCallback(this);
+        deviceManager_.addChangeListener(this);
+        installCoreAudioDeviceListeners();
+        reconcileAudioOutputDevice(false);
     }
 
     auto* curDev = openAudioDevice ? deviceManager_.getCurrentAudioDevice() : nullptr;
@@ -55,9 +78,17 @@ AudioEngine::AudioEngine(bool openAudioDevice) {
     loaderThread_ = std::thread([this]() { loaderLoop(); });
     streamerThread_ = std::thread([this]() { streamerLoop(); });
     ttsThread_ = std::thread([this]() { ttsWorkerLoop(); });
+    if (openAudioDevice_) {
+        prewarmGuideText(kGoToClickAnnouncement);
+    }
 }
 
 AudioEngine::~AudioEngine() {
+    if (aliveFlag_) {
+        aliveFlag_->store(false, std::memory_order_release);
+    }
+    removeCoreAudioDeviceListeners();
+    deviceManager_.removeChangeListener(this);
     cancelPendingUpdate();
     {
         std::lock_guard<std::mutex> lock(cacheMutex_);
@@ -100,6 +131,10 @@ void AudioEngine::setTransitionConfig(SongTransitionMode mode, int crossfadeBars
 }
 
 void AudioEngine::handleAsyncUpdate() {
+    if (pendingDeviceReconcile_.exchange(false, std::memory_order_acq_rel)) {
+        reconcileAudioOutputDevice(false);
+        scheduleDelayedDeviceReconcile();
+    }
     if (pendingFadeStopCleanup_.exchange(false, std::memory_order_acq_rel)) {
         bool keepStartPrefetch = false;
         {
@@ -117,6 +152,23 @@ void AudioEngine::handleAsyncUpdate() {
         }
         if (!isPlaying_.load()) {
             notifyStreamer(!keepStartPrefetch);
+        }
+    }
+    if (pendingGoToClickNotify_.exchange(false, std::memory_order_acq_rel)) {
+        int bpm = 120;
+        std::string sig = "4/4";
+        {
+            std::lock_guard<std::mutex> lock(audioMutex_);
+            bpm = revertedClickLoopBpm_;
+            sig = revertedClickLoopTimeSig_;
+            for (auto& t : loadedTracks_) {
+                if (t.stream) t.stream->trimToIntroOnly();
+            }
+            syncActiveStreamsLocked(false);
+        }
+        notifyStreamer(true);
+        if (onRevertedToClickLoop) {
+            onRevertedToClickLoop(bpm, sig);
         }
     }
     const int raw = pendingTransitionTrigger_.exchange(0, std::memory_order_acq_rel);
@@ -910,6 +962,312 @@ juce::AudioBuffer<float> AudioEngine::loadAudioFile(const std::string& filePath)
     return loadAudioFileStatic(filePath);
 }
 
+std::string AudioEngine::resolveOutputDeviceSelection(bool followSystemDefault,
+                                                      const std::string& preferredDeviceName,
+                                                      const std::vector<std::string>& availableOutputDevices,
+                                                      const std::string& systemDefaultDeviceName) {
+    if (availableOutputDevices.empty()) {
+        return {};
+    }
+
+    auto isAvailable = [&](const std::string& name) {
+        return !name.empty() &&
+               std::find(availableOutputDevices.begin(), availableOutputDevices.end(), name) != availableOutputDevices.end();
+    };
+
+    const std::string systemFallback = isAvailable(systemDefaultDeviceName)
+                                           ? systemDefaultDeviceName
+                                           : availableOutputDevices.front();
+
+    if (followSystemDefault || preferredDeviceName.empty() || preferredDeviceName == kSystemDefaultDeviceId) {
+        return systemFallback;
+    }
+
+    if (isAvailable(preferredDeviceName)) {
+        return preferredDeviceName;
+    }
+
+    // Preferred device was disconnected — fall back cleanly to macOS system default output
+    return systemFallback;
+}
+
+void AudioEngine::installCoreAudioDeviceListeners() {
+#if JUCE_MAC
+    if (!openAudioDevice_ || coreAudioListenersInstalled_) return;
+    AudioObjectPropertyAddress devicesAddr {
+        kAudioHardwarePropertyDevices,
+        kAudioObjectPropertyScopeGlobal,
+        static_cast<AudioObjectPropertyElement>(0)
+    };
+    AudioObjectPropertyAddress defaultOutAddr {
+        kAudioHardwarePropertyDefaultOutputDevice,
+        kAudioObjectPropertyScopeGlobal,
+        static_cast<AudioObjectPropertyElement>(0)
+    };
+    AudioObjectAddPropertyListener(kAudioObjectSystemObject, &devicesAddr, mdinaboxCoreAudioPropertyListener, this);
+    AudioObjectAddPropertyListener(kAudioObjectSystemObject, &defaultOutAddr, mdinaboxCoreAudioPropertyListener, this);
+    coreAudioListenersInstalled_ = true;
+#endif
+}
+
+void AudioEngine::removeCoreAudioDeviceListeners() {
+#if JUCE_MAC
+    if (!coreAudioListenersInstalled_) return;
+    AudioObjectPropertyAddress devicesAddr {
+        kAudioHardwarePropertyDevices,
+        kAudioObjectPropertyScopeGlobal,
+        static_cast<AudioObjectPropertyElement>(0)
+    };
+    AudioObjectPropertyAddress defaultOutAddr {
+        kAudioHardwarePropertyDefaultOutputDevice,
+        kAudioObjectPropertyScopeGlobal,
+        static_cast<AudioObjectPropertyElement>(0)
+    };
+    AudioObjectRemovePropertyListener(kAudioObjectSystemObject, &devicesAddr, mdinaboxCoreAudioPropertyListener, this);
+    AudioObjectRemovePropertyListener(kAudioObjectSystemObject, &defaultOutAddr, mdinaboxCoreAudioPropertyListener, this);
+    coreAudioListenersInstalled_ = false;
+#endif
+}
+
+void AudioEngine::triggerAudioDeviceReconcileFromHardware() {
+    if (!openAudioDevice_) return;
+    pendingDeviceReconcile_.store(true, std::memory_order_release);
+    triggerAsyncUpdate();
+}
+
+void AudioEngine::changeListenerCallback(juce::ChangeBroadcaster* source) {
+    if (source != &deviceManager_ || !openAudioDevice_ || reconcilingAudioDevice_) {
+        return;
+    }
+    pendingDeviceReconcile_.store(true, std::memory_order_release);
+    triggerAsyncUpdate();
+}
+
+void AudioEngine::scheduleDelayedDeviceReconcile() {
+    if (!openAudioDevice_) return;
+    if (delayedReconcileScheduled_.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
+    auto alive = aliveFlag_;
+    juce::Timer::callAfterDelay(350, [this, alive]() {
+        if (!alive || !alive->load(std::memory_order_acquire)) return;
+        delayedReconcileScheduled_.store(false, std::memory_order_release);
+        reconcileAudioOutputDevice(false);
+    });
+}
+
+std::string AudioEngine::getSystemDefaultOutputDeviceName() {
+    auto* currentDeviceType = deviceManager_.getCurrentDeviceTypeObject();
+    if (!currentDeviceType) return {};
+    currentDeviceType->scanForDevices();
+    auto deviceNames = currentDeviceType->getDeviceNames(false);
+    const int defIdx = currentDeviceType->getDefaultDeviceIndex(false);
+    if (defIdx >= 0 && defIdx < deviceNames.size()) {
+        return deviceNames[defIdx].toStdString();
+    }
+    return deviceNames.isEmpty() ? std::string{} : deviceNames[0].toStdString();
+}
+
+std::string AudioEngine::getCurrentOutputDeviceName() const {
+    auto* curDev = deviceManager_.getCurrentAudioDevice();
+    if (curDev != nullptr && curDev->isOpen()) {
+        return curDev->getName().toStdString();
+    }
+    return {};
+}
+
+bool AudioEngine::isFollowingSystemDefaultOutput() const {
+    std::lock_guard<std::mutex> lock(deviceStateMutex_);
+    return followSystemDefaultOutput_;
+}
+
+std::string AudioEngine::getPreferredOutputDeviceName() const {
+    std::lock_guard<std::mutex> lock(deviceStateMutex_);
+    return preferredOutputDeviceName_;
+}
+
+void AudioEngine::setFollowSystemDefaultOutput(bool follow) {
+    {
+        std::lock_guard<std::mutex> lock(deviceStateMutex_);
+        followSystemDefaultOutput_ = follow;
+        if (follow) {
+            preferredOutputDeviceName_.clear();
+        }
+    }
+    if (openAudioDevice_) {
+        reconcileAudioOutputDevice(true);
+    }
+}
+
+bool AudioEngine::checkForAudioDeviceChanges(bool forceNotify) {
+    if (!openAudioDevice_) return false;
+    return reconcileAudioOutputDevice(forceNotify);
+}
+
+bool AudioEngine::openOutputDeviceByName(const std::string& deviceName, int preferredChannels) {
+    if (!openAudioDevice_ || deviceName.empty()) return false;
+
+    auto* currentDeviceType = deviceManager_.getCurrentDeviceTypeObject();
+    if (!currentDeviceType) return false;
+    currentDeviceType->scanForDevices();
+
+    auto deviceNames = currentDeviceType->getDeviceNames(false);
+    bool exists = false;
+    for (int i = 0; i < deviceNames.size(); ++i) {
+        if (deviceNames[i].toStdString() == deviceName) {
+            exists = true;
+            break;
+        }
+    }
+    if (!exists) return false;
+
+    if (auto* curDev = deviceManager_.getCurrentAudioDevice();
+        curDev != nullptr && curDev->isOpen() && curDev->isPlaying() &&
+        curDev->getName().toStdString() == deviceName) {
+        int activeCh = curDev->getActiveOutputChannels().countNumberOfSetBits();
+        if (activeCh <= 0) {
+            activeCh = curDev->getOutputChannelNames().size();
+        }
+        currentOutputChannels_.store(std::max(1, activeCh), std::memory_order_relaxed);
+        return true;
+    }
+
+    auto tryOpen = [&](bool useDefaultChannels) -> bool {
+        juce::AudioDeviceManager::AudioDeviceSetup setup;
+        deviceManager_.getAudioDeviceSetup(setup);
+        setup.inputDeviceName.clear();
+        setup.useDefaultInputChannels = false;
+        setup.inputChannels.clear();
+        setup.outputDeviceName = deviceName;
+        // Let CoreAudio select the new device's native sample rate and buffer size
+        setup.sampleRate = 0;
+        setup.bufferSize = 0;
+        setup.useDefaultOutputChannels = useDefaultChannels;
+        setup.outputChannels.clear();
+        if (!useDefaultChannels) {
+            for (int ch = 0; ch < preferredChannels; ++ch) {
+                setup.outputChannels.setBit(ch);
+            }
+        }
+        auto error = deviceManager_.setAudioDeviceSetup(setup, true);
+        auto* dev = deviceManager_.getCurrentAudioDevice();
+        if (error.isEmpty() && dev != nullptr && dev->isOpen()) {
+            int activeCh = dev->getActiveOutputChannels().countNumberOfSetBits();
+            if (activeCh <= 0) {
+                activeCh = dev->getOutputChannelNames().size();
+            }
+            currentOutputChannels_.store(std::max(1, activeCh), std::memory_order_relaxed);
+            return true;
+        }
+        return false;
+    };
+
+    if (tryOpen(false)) return true;
+    return tryOpen(true);
+}
+
+bool AudioEngine::reconcileAudioOutputDevice(bool forceNotify) {
+    if (!openAudioDevice_ || reconcilingAudioDevice_) {
+        return false;
+    }
+
+    reconcilingAudioDevice_ = true;
+    struct ReconcileGuard {
+        bool& flag;
+        ~ReconcileGuard() { flag = false; }
+    } guard{ reconcilingAudioDevice_ };
+
+    auto* currentDeviceType = deviceManager_.getCurrentDeviceTypeObject();
+    if (!currentDeviceType) {
+        return false;
+    }
+
+    currentDeviceType->scanForDevices();
+    auto juceNames = currentDeviceType->getDeviceNames(false);
+    std::vector<std::string> availableNames;
+    availableNames.reserve(static_cast<size_t>(juceNames.size()));
+    for (int i = 0; i < juceNames.size(); ++i) {
+        availableNames.push_back(juceNames[i].toStdString());
+    }
+
+    const int defIdx = currentDeviceType->getDefaultDeviceIndex(false);
+    const std::string sysDefaultName =
+        (defIdx >= 0 && defIdx < static_cast<int>(availableNames.size()))
+            ? availableNames[static_cast<size_t>(defIdx)]
+            : (availableNames.empty() ? std::string{} : availableNames.front());
+
+    bool followSystem = true;
+    std::string preferredName;
+    {
+        std::lock_guard<std::mutex> lock(deviceStateMutex_);
+        followSystem = followSystemDefaultOutput_;
+        preferredName = preferredOutputDeviceName_;
+    }
+
+    auto* curDev = deviceManager_.getCurrentAudioDevice();
+    const std::string curActiveName = (curDev != nullptr && curDev->isOpen()) ? curDev->getName().toStdString() : "";
+    const bool curStillPresent = !curActiveName.empty() &&
+                                 std::find(availableNames.begin(), availableNames.end(), curActiveName) != availableNames.end();
+    const bool curHealthy = (curDev != nullptr && curDev->isOpen() && curDev->isPlaying() && curStillPresent);
+
+    const std::string desiredName =
+        resolveOutputDeviceSelection(followSystem, preferredName, availableNames, sysDefaultName);
+
+    if (!desiredName.empty() && (!curHealthy || curActiveName != desiredName)) {
+        bool opened = openOutputDeviceByName(desiredName, 32);
+        if (!opened && !sysDefaultName.empty() && sysDefaultName != desiredName) {
+            opened = openOutputDeviceByName(sysDefaultName, 32);
+        }
+        if (!opened) {
+            for (const auto& candidate : availableNames) {
+                if (candidate == desiredName || candidate == sysDefaultName) continue;
+                if (openOutputDeviceByName(candidate, 32)) {
+                    opened = true;
+                    break;
+                }
+            }
+        }
+        if (!opened) {
+            scheduleDelayedDeviceReconcile();
+        }
+    } else if (desiredName.empty() && curDev != nullptr) {
+        deviceManager_.closeAudioDevice();
+    }
+
+    auto* finalDev = deviceManager_.getCurrentAudioDevice();
+    const std::string newActiveName =
+        (finalDev != nullptr && finalDev->isOpen()) ? finalDev->getName().toStdString() : "";
+    int newActiveCh = currentOutputChannels_.load(std::memory_order_relaxed);
+    if (finalDev != nullptr && finalDev->isOpen()) {
+        int activeCh = finalDev->getActiveOutputChannels().countNumberOfSetBits();
+        if (activeCh <= 0) {
+            activeCh = finalDev->getOutputChannelNames().size();
+        }
+        newActiveCh = std::max(1, activeCh);
+        currentOutputChannels_.store(newActiveCh, std::memory_order_relaxed);
+    }
+
+    bool changed = forceNotify;
+    {
+        std::lock_guard<std::mutex> lock(deviceStateMutex_);
+        if (availableNames != lastKnownOutputDevices_ ||
+            sysDefaultName != lastKnownSystemDefaultDevice_ ||
+            newActiveName != lastActiveOutputDeviceName_ ||
+            newActiveCh != lastActiveOutputChannels_) {
+            lastKnownOutputDevices_ = availableNames;
+            lastKnownSystemDefaultDevice_ = sysDefaultName;
+            lastActiveOutputDeviceName_ = newActiveName;
+            lastActiveOutputChannels_ = newActiveCh;
+            changed = true;
+        }
+    }
+
+    if (changed && onAudioDeviceChanged) {
+        onAudioDeviceChanged();
+    }
+    return changed;
+}
+
 std::vector<AudioDeviceInfo> AudioEngine::getAvailableOutputDevices() {
     std::vector<AudioDeviceInfo> result;
     auto* currentDeviceType = deviceManager_.getCurrentDeviceTypeObject();
@@ -920,7 +1278,7 @@ std::vector<AudioDeviceInfo> AudioEngine::getAvailableOutputDevices() {
 
     int currentIndex = 0;
     auto* curDev = deviceManager_.getCurrentAudioDevice();
-    std::string activeName = curDev ? curDev->getName().toStdString() : "";
+    std::string activeName = (curDev != nullptr && curDev->isOpen()) ? curDev->getName().toStdString() : "";
 
     for (int i = 0; i < deviceNames.size(); ++i) {
         AudioDeviceInfo info;
@@ -937,34 +1295,33 @@ std::vector<AudioDeviceInfo> AudioEngine::getAvailableOutputDevices() {
 }
 
 bool AudioEngine::selectOutputDevice(const std::string& deviceName, int preferredChannels) {
-    if (auto* curDev = deviceManager_.getCurrentAudioDevice();
-        curDev != nullptr && curDev->getName().toStdString() == deviceName) {
-        int activeCh = curDev->getActiveOutputChannels().countNumberOfSetBits();
-        if (activeCh <= 0) {
-            activeCh = curDev->getOutputChannelNames().size();
-        }
-        currentOutputChannels_.store(std::max(1, activeCh), std::memory_order_relaxed);
+    if (deviceName.empty() || deviceName == kSystemDefaultDeviceId) {
+        setFollowSystemDefaultOutput(true);
+        return isAudioDeviceOpen();
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(deviceStateMutex_);
+        followSystemDefaultOutput_ = false;
+        preferredOutputDeviceName_ = deviceName;
+    }
+
+    if (!openAudioDevice_) {
         return true;
     }
 
-    juce::AudioDeviceManager::AudioDeviceSetup setup;
-    deviceManager_.getAudioDeviceSetup(setup);
-    setup.outputDeviceName = deviceName;
-    setup.useDefaultOutputChannels = false;
-    setup.outputChannels.clear();
-    for (int ch = 0; ch < preferredChannels; ++ch) {
-        setup.outputChannels.setBit(ch);
+    reconcilingAudioDevice_ = true;
+    bool opened = openOutputDeviceByName(deviceName, preferredChannels);
+    reconcilingAudioDevice_ = false;
+
+    if (!opened) {
+        // Preferred device couldn't be opened — auto-failover to macOS system default instead of staying stuck
+        reconcileAudioOutputDevice(true);
+        return false;
     }
 
-    auto error = deviceManager_.setAudioDeviceSetup(setup, true);
-    if (auto* dev = deviceManager_.getCurrentAudioDevice()) {
-        int activeCh = dev->getActiveOutputChannels().countNumberOfSetBits();
-        if (activeCh <= 0) {
-            activeCh = dev->getOutputChannelNames().size();
-        }
-        currentOutputChannels_.store(std::max(1, activeCh), std::memory_order_relaxed);
-    }
-    return error.isEmpty();
+    reconcileAudioOutputDevice(true);
+    return true;
 }
 
 std::vector<std::string> AudioEngine::extractTrackPaths(const Song& song) {
@@ -1517,6 +1874,7 @@ void AudioEngine::clearAllCachedAudio() {
         hasTracks_.store(false, std::memory_order_relaxed);
         hasLeadingCountSection_.store(false, std::memory_order_relaxed);
         hasTempoAutomation_.store(false, std::memory_order_relaxed);
+        hasMeterChanges_.store(false, std::memory_order_relaxed);
         cachedTrackDurationBars_.store(0.0, std::memory_order_relaxed);
         sectionCountAtomic_.store(0, std::memory_order_relaxed);
         sectionTotalBars_.store(0, std::memory_order_relaxed);
@@ -1699,6 +2057,7 @@ void AudioEngine::rebuildWaveformPeaksLocked() {
 void AudioEngine::setUseTracks(bool enabled) {
     useTracks_.store(enabled, std::memory_order_relaxed);
     std::lock_guard<std::mutex> lock(audioMutex_);
+    clearGoToClickLocked();
     const bool applySections = isStructuredTimelineMode();
     const bool applyTempoMap = shouldApplyTempoMap();
     metronome_.setUseSectionCountIn(applySections);
@@ -1721,6 +2080,7 @@ void AudioEngine::setUseTracks(bool enabled) {
 void AudioEngine::setClickLoopMode(bool enabled) {
     clickLoopMode_.store(enabled, std::memory_order_relaxed);
     std::lock_guard<std::mutex> lock(audioMutex_);
+    clearGoToClickLocked();
     const bool applySections = isStructuredTimelineMode();
     const bool applyTempoMap = shouldApplyTempoMap();
     metronome_.setUseSectionCountIn(applySections);
@@ -1874,6 +2234,112 @@ void AudioEngine::toggleClickRestart() {
     clickRestartQueued_.store(clickLoop_.restartQueued, std::memory_order_relaxed);
 }
 
+void AudioEngine::clearGoToClickLocked() {
+    goToClickPending_.store(false, std::memory_order_release);
+    goToClickTargetBarAtomic_.store(-1, std::memory_order_relaxed);
+    goToClickFadeStartFrame_ = 0;
+    goToClickTargetFrame_ = 0;
+    metronome_.setSuppressGuideCues(false);
+}
+
+void AudioEngine::toggleGoToClick(bool announce) {
+    bool shouldSpeak = false;
+    bool shouldStopSpeak = false;
+    {
+        std::lock_guard<std::mutex> lock(audioMutex_);
+        if (!isPlaying_.load() || isPaused_.load() || fadeOutActive_.load(std::memory_order_relaxed)) {
+            return;
+        }
+        if (clickLoopMode_.load(std::memory_order_relaxed)) {
+            return;
+        }
+
+        if (goToClickPending_.load(std::memory_order_relaxed)) {
+            // Pressing Go to Click again before the barline cancels the pending revert cleanly
+            clearGoToClickLocked();
+            const bool playTracksNow = useTracks_.load(std::memory_order_relaxed) &&
+                                       hasTracks_.load(std::memory_order_relaxed);
+            if (playTracksNow) {
+                trackJumpFadeSamplesRemaining_ = kTrackJumpFadeSamples;
+            }
+            shouldStopSpeak = true;
+        } else {
+            const int64_t curFrame = metronome_.getMetronomeFrame();
+            const double totalBars = std::max(0.0, metronome_.getBarForFrame(curFrame));
+            const int curBar = static_cast<int>(std::floor(totalBars));
+            const double barFrac = totalBars - std::floor(totalBars);
+
+            const bool playTracksNow = useTracks_.load(std::memory_order_relaxed) &&
+                                       hasTracks_.load(std::memory_order_relaxed);
+            // If backing tracks are playing and we are already past halfway through the bar,
+            // extend the fade by 1 extra bar so tracks fade out smoothly instead of cutting abruptly.
+            const int targetBar = (playTracksNow && barFrac > 0.5) ? (curBar + 2) : (curBar + 1);
+            const int64_t targetFrame = metronome_.getFrameForBar(static_cast<double>(targetBar));
+
+            goToClickFadeStartFrame_ = curFrame;
+            goToClickTargetFrame_ = std::max(curFrame + 1, targetFrame);
+            goToClickTargetBarAtomic_.store(targetBar, std::memory_order_relaxed);
+            clearQueuedSectionLocked();
+            sectionStartFadeStartFrame_ = 0;
+            sectionStartFadeEndFrame_ = 0;
+            isSectionStartCountInAtomic_.store(false, std::memory_order_relaxed);
+            metronome_.setSuppressGuideCues(true);
+            goToClickPending_.store(true, std::memory_order_release);
+            shouldSpeak = announce;
+        }
+    }
+
+    if (shouldStopSpeak) {
+        stopGuideAnnouncement();
+    } else if (shouldSpeak) {
+        speakGuideText(kGoToClickAnnouncement);
+    }
+}
+
+void AudioEngine::executeGoToClickAtBoundaryLocked(bool& shouldTriggerAsync) {
+    const int targetBar = std::max(0, goToClickTargetBarAtomic_.load(std::memory_order_relaxed));
+    const auto& curMap = metronome_.getTempoMap();
+    const double pulseAtTarget = curMap.barToStartPulse(targetBar);
+    const double bpmAtTarget = curMap.getBpmAtPulse(pulseAtTarget);
+    const int lockedBpm = std::clamp(
+        static_cast<int>(std::llround(bpmAtTarget > 0.0 ? bpmAtTarget : static_cast<double>(metronome_.getPlaybackTempo()))),
+        20, 300);
+    const std::string lockedTimeSig = curMap.getMeterAtBar(targetBar).timeSignature;
+
+    clearGoToClickLocked();
+    clearQueuedSectionLocked();
+    clearCrossfadeOutLocked();
+    sectionStartFadeStartFrame_ = 0;
+    sectionStartFadeEndFrame_ = 0;
+    isSectionStartCountInAtomic_.store(false, std::memory_order_relaxed);
+    trackJumpFadeSamplesRemaining_ = 0;
+    awaitingTransitionSwap_ = false;
+    pendingTransitionTrigger_.store(0, std::memory_order_relaxed);
+
+    clickLoopMode_.store(true, std::memory_order_relaxed);
+    useTracks_.store(false, std::memory_order_relaxed);
+    clickLoop_.onPlayStarted(false);
+    clickLoopEnabled_.store(true, std::memory_order_relaxed);
+    clickRestartQueued_.store(false, std::memory_order_relaxed);
+
+    metronome_.enterClickLoopAtCurrentBar(lockedBpm, lockedTimeSig);
+    updateTimelineMetricsLocked();
+    waveformVersion_.fetch_add(1, std::memory_order_relaxed);
+
+    for (auto& t : loadedTracks_) {
+        t.position = 0;
+    }
+    for (auto& bus : stretchBuses_) {
+        bus.primed = false;
+        bus.inputPos = 0;
+    }
+
+    revertedClickLoopBpm_ = lockedBpm;
+    revertedClickLoopTimeSig_ = lockedTimeSig;
+    pendingGoToClickNotify_.store(true, std::memory_order_release);
+    shouldTriggerAsync = true;
+}
+
 void AudioEngine::toggleRepeatCurrentSection() {
     std::lock_guard<std::mutex> lock(audioMutex_);
     const int n = static_cast<int>(sectionSpans_.size());
@@ -2005,8 +2471,11 @@ int64_t AudioEngine::getAudioGateFrameLocked() const {
 }
 
 void AudioEngine::updateTimelineMetricsLocked() {
-    const bool hasMap = metronome_.hasTempoAutomation();
-    hasTempoAutomation_.store(hasMap, std::memory_order_relaxed);
+    const bool hasTempoAuto = metronome_.hasTempoAutomation();
+    const bool hasMeters = metronome_.hasMeterChanges();
+    const bool hasMap = hasTempoAuto || hasMeters;
+    hasTempoAutomation_.store(hasTempoAuto, std::memory_order_relaxed);
+    hasMeterChanges_.store(hasMeters, std::memory_order_relaxed);
 
     const double sr = currentSampleRate_.load(std::memory_order_relaxed);
     const double effSr = (sr > 0.0) ? sr : 44100.0;
@@ -2069,6 +2538,17 @@ void AudioEngine::updateTimelineMetricsLocked() {
         const double totalGridFrames = static_cast<double>(trackBars) * static_cast<double>(origFpb);
         snap.waveformStartFraction = std::clamp(origAudioStartOffsetFrames / totalGridFrames, -1.0, 1.0);
         snap.waveformDurationFraction = std::clamp(rawAudioDurationBars / static_cast<double>(trackBars), 0.0, 2.0);
+    }
+
+    if (hasMeters) {
+        const auto& mSegs = metronome_.getOriginalTempoMap().getMeterSegments();
+        const int prepended = metronome_.getPrependedCountBars();
+        for (size_t i = 1; i < mSegs.size(); ++i) {
+            const int audioBarZero = mSegs[i].startBar - prepended;
+            if (audioBarZero >= 0 && (trackBars <= 0 || audioBarZero < trackBars)) {
+                snap.meterChanges.emplace_back(audioBarZero, mSegs[i].meter.timeSignature);
+            }
+        }
     }
 
     std::lock_guard<std::mutex> wfLock(waveformMutex_);
@@ -2171,6 +2651,7 @@ void AudioEngine::play() {
         fadeOutTotalSamples_ = 0;
         metronome_.reset();
         clearQueuedSectionLocked();
+        clearGoToClickLocked();
         awaitingTransitionSwap_ = false;
         pendingTransitionTrigger_.store(0, std::memory_order_relaxed);
         sectionStartFadeStartFrame_ = 0;
@@ -2289,6 +2770,7 @@ void AudioEngine::stop() {
         fadeOutTotalSamples_ = 0;
         metronome_.reset();
         clearQueuedSectionLocked();
+        clearGoToClickLocked();
         clearCrossfadeOutLocked();
         awaitingTransitionSwap_ = false;
         clickLoop_.reset();
@@ -2525,6 +3007,7 @@ void AudioEngine::fadeOutAndStop(double durationSeconds) {
         fadeOutElapsedSamples_ = 0;
         fadeOutTotalSamples_ = std::max<int64_t>(1, static_cast<int64_t>(std::llround(clampedSec * sr)));
         clearQueuedSectionLocked();
+        clearGoToClickLocked();
         clickLoop_.restartQueued = false;
         clickLoop_.restartBoundaryBar = -1;
         clickRestartQueued_.store(false, std::memory_order_relaxed);
@@ -2585,8 +3068,40 @@ bool AudioEngine::isNeuralTtsAvailable() {
 }
 
 void AudioEngine::setAnnouncementVoice(const std::string& voiceId) {
-    std::lock_guard<std::mutex> tLock(ttsMutex_);
-    announcementVoice_ = voiceId.empty() ? "af_heart" : voiceId;
+    {
+        std::lock_guard<std::mutex> tLock(ttsMutex_);
+        announcementVoice_ = voiceId.empty() ? "af_heart" : voiceId;
+    }
+    if (openAudioDevice_) {
+        prewarmGuideText(kGoToClickAnnouncement);
+    }
+}
+
+void AudioEngine::prewarmGuideText(const std::string& text) {
+    auto first = text.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return;
+    auto last = text.find_last_not_of(" \t\r\n");
+    std::string cleaned = text.substr(first, last - first + 1);
+    if (cleaned.empty()) return;
+
+    const double curSr = currentSampleRate_.load(std::memory_order_relaxed);
+    const int sr = std::clamp(static_cast<int>(std::llround(curSr > 0.0 ? curSr : 44100.0)),
+                              16000, 192000);
+    {
+        std::lock_guard<std::mutex> tLock(ttsMutex_);
+        const std::string voice = announcementVoice_.empty() ? "af_heart" : announcementVoice_;
+        const std::string cacheKey = voice + ":" + cleaned + "@" + std::to_string(sr);
+        if (ttsCache_.find(cacheKey) != ttsCache_.end()) {
+            return;
+        }
+        for (const auto& q : prewarmTtsQueue_) {
+            if (q.voice == voice && q.text == cleaned && q.sampleRate == sr) {
+                return;
+            }
+        }
+        prewarmTtsQueue_.push_back(PendingTtsJob{ 0, voice, cleaned, sr, false });
+    }
+    ttsCv_.notify_one();
 }
 
 std::string AudioEngine::getAnnouncementVoice() const {
@@ -3069,7 +3584,8 @@ void AudioEngine::ttsWorkerLoop() {
             std::unique_lock<std::mutex> lock(ttsMutex_);
             ttsCv_.wait(lock, [this]() {
                 return ttsShuttingDown_ || pendingTtsJob_.has_value() ||
-                       !guideCueQueue_.empty() || activePreloadJob_.has_value();
+                       !guideCueQueue_.empty() || activePreloadJob_.has_value() ||
+                       !prewarmTtsQueue_.empty();
             });
             if (ttsShuttingDown_) break;
 
@@ -3093,6 +3609,10 @@ void AudioEngine::ttsWorkerLoop() {
                     preloadItem = pj.items[pj.nextIndex];
                     ++pj.nextIndex;
                 }
+            } else if (!prewarmTtsQueue_.empty()) {
+                // Priority 4: Quiet background pre-warm of short live cues (e.g. "Reverting to click loop")
+                songJob = std::move(prewarmTtsQueue_.front());
+                prewarmTtsQueue_.pop_front();
             }
         }
 
@@ -3192,8 +3712,8 @@ void AudioEngine::ttsWorkerLoop() {
         }
         const PendingTtsJob& job = *songJob;
 
-        // Skip stale jobs superseded before synthesis even started
-        if (job.generation != guideAnnouncementGen_.load(std::memory_order_acquire)) {
+        // Skip stale live jobs superseded before synthesis even started
+        if (job.playWhenReady && job.generation != guideAnnouncementGen_.load(std::memory_order_acquire)) {
             continue;
         }
 
@@ -3241,7 +3761,7 @@ void AudioEngine::ttsWorkerLoop() {
             ttsCache_[cacheKey] = buf;
         }
 
-        if (job.generation == guideAnnouncementGen_.load(std::memory_order_acquire)) {
+        if (job.playWhenReady && job.generation == guideAnnouncementGen_.load(std::memory_order_acquire)) {
             std::lock_guard<std::mutex> gLock(guideAnnouncementMutex_);
             if (job.generation == guideAnnouncementGen_.load(std::memory_order_acquire)) {
                 guideAnnouncementBuffer_ = std::move(buf);
@@ -3479,6 +3999,11 @@ void AudioEngine::audioDeviceAboutToStart(juce::AudioIODevice* device) {
 void AudioEngine::audioDeviceStopped() {
     for (auto& p : outputPeaksAtomic_) {
         p.store(0.0f, std::memory_order_relaxed);
+    }
+    // If CoreAudio stopped our stream unexpectedly (e.g. headphones/interface yanked), trigger hot-plug recovery
+    if (openAudioDevice_ && !reconcilingAudioDevice_) {
+        pendingDeviceReconcile_.store(true, std::memory_order_release);
+        triggerAsyncUpdate();
     }
 }
 
@@ -3824,6 +4349,23 @@ void AudioEngine::renderSegmentLocked(int scratchOffset,
                 }
             }
             trackJumpFadeSamplesRemaining_ -= fadeCount;
+        }
+
+        // Smooth raised-cosine fade-out of backing tracks ONLY when reverting to Click Loop
+        // (Metronome click and Guide voice render afterwards at full volume)
+        if (goToClickPending_.load(std::memory_order_relaxed) &&
+            goToClickTargetFrame_ > goToClickFadeStartFrame_ && samplesForTrack > 0) {
+            constexpr double kPi = 3.14159265358979323846;
+            const double fadeStart = static_cast<double>(goToClickFadeStartFrame_);
+            const double invFadeLen = 1.0 / static_cast<double>(goToClickTargetFrame_ - goToClickFadeStartFrame_);
+            const int64_t trackBlockStartFrame = blockStartFrame + relOutOffset;
+            for (int i = 0; i < samplesForTrack; ++i) {
+                const double t = std::clamp((static_cast<double>(trackBlockStartFrame + i) - fadeStart) * invFadeLen, 0.0, 1.0);
+                const float env = static_cast<float>(0.5 * (1.0 + std::cos(kPi * t)));
+                for (int ch = 0; ch < numOutputChannels; ++ch) {
+                    renderScratchBuffer_.getWritePointer(ch)[outOffset + i] *= env;
+                }
+            }
         }
     }
 
@@ -4189,11 +4731,11 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const*,
     }
     renderScratchBuffer_.clear();
 
-    // 2. Render backing tracks & metronome (splitting cleanly at section jumps, click stops, or song transitions)
-    const bool playTracks = !clickLoopMode_.load(std::memory_order_relaxed) &&
-                            useTracks_.load(std::memory_order_relaxed) &&
-                            hasTracks_.load(std::memory_order_relaxed);
-    const bool structuredTimeline = isStructuredTimelineMode();
+    // 2. Render backing tracks & metronome (splitting cleanly at section jumps, click stops, Go to Click, or song transitions)
+    bool playTracks = !clickLoopMode_.load(std::memory_order_relaxed) &&
+                      useTracks_.load(std::memory_order_relaxed) &&
+                      hasTracks_.load(std::memory_order_relaxed);
+    bool structuredTimeline = isStructuredTimelineMode();
     const SongTransitionMode transitionMode = clampTransitionMode(transitionModeAtomic_.load(std::memory_order_relaxed));
     const int transitionCrossfadeBars = clampCrossfadeBars(transitionCrossfadeBarsAtomic_.load(std::memory_order_relaxed));
     const bool hasNextSong = hasNextSongAtomic_.load(std::memory_order_relaxed) &&
@@ -4345,8 +4887,23 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const*,
                         }
                     }
 
+                    bool goToClickAfterSegment = false;
+                    if (goToClickPending_.load(std::memory_order_acquire) && goToClickTargetFrame_ > 0) {
+                        if (curFrame >= goToClickTargetFrame_) {
+                            executeGoToClickAtBoundaryLocked(shouldTriggerAsync);
+                            playTracks = false;
+                            structuredTimeline = false;
+                            hasTrackPlan = false;
+                            continue;
+                        }
+                        if (curFrame + segmentSamples >= goToClickTargetFrame_) {
+                            segmentSamples = static_cast<int>(goToClickTargetFrame_ - curFrame);
+                            goToClickAfterSegment = true;
+                        }
+                    }
+
                     bool triggerTrackTransitionAfterSegment = false;
-                    if (hasTrackPlan && !jumpAfterSegment) {
+                    if (hasTrackPlan && !jumpAfterSegment && !goToClickPending_.load(std::memory_order_relaxed)) {
                         if (curFrame >= trackTriggerFrame) {
                             handleTrackTriggerAtFrame(curFrame, rendered);
                             break;
@@ -4405,6 +4962,14 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const*,
 
                     renderSegmentLocked(rendered, segmentSamples, numOutputChannels, playTracks, audioStartFrame, audioGateFrame);
                     rendered += segmentSamples;
+
+                    if (goToClickAfterSegment) {
+                        executeGoToClickAtBoundaryLocked(shouldTriggerAsync);
+                        playTracks = false;
+                        structuredTimeline = false;
+                        hasTrackPlan = false;
+                        continue;
+                    }
 
                     if (restartClickAfterSegment) {
                         metronome_.jumpToFrame(0);

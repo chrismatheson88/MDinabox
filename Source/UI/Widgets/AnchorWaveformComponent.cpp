@@ -73,21 +73,6 @@ void AnchorWaveformComponent::WaveformCanvas::paint(juce::Graphics& g) {
     const double secPerBar = secPerPulse * static_cast<double>(pulsesPerBar);
 
     if (secPerBar > 1e-4) {
-        const double pxPerBar = (secPerBar / visibleDur) * static_cast<double>(waveArea.getWidth());
-        const double pxPerPulse = (secPerPulse / visibleDur) * static_cast<double>(waveArea.getWidth());
-
-        const int firstRelBar = static_cast<int>(std::floor((viewStart - owner_.anchorSeconds_) / secPerBar)) - 1;
-        const int lastRelBar = static_cast<int>(std::ceil((viewEnd - owner_.anchorSeconds_) / secPerBar)) + 1;
-
-        int barStep = 1;
-        if (pxPerBar < 8.0) barStep = 4;
-        if (pxPerBar < 3.0) barStep = 8;
-        int barLabelStep = 1;
-        if (pxPerBar < 40.0) barLabelStep = 2;
-        if (pxPerBar < 20.0) barLabelStep = 4;
-        if (pxPerBar < 10.0) barLabelStep = 8;
-        if (pxPerBar < 5.0) barLabelStep = 16;
-
         // Subtle tint for pre-anchor audio (still plays! just visually distinguishes before vs from anchor)
         const float anchorX = static_cast<float>(owner_.timeToX(owner_.anchorSeconds_, waveArea));
         if (anchorX > waveArea.getX()) {
@@ -96,50 +81,172 @@ void AnchorWaveformComponent::WaveformCanvas::paint(juce::Graphics& g) {
             g.fillRect(waveArea.getX(), waveArea.getY(), preW, waveArea.getHeight());
         }
 
-        // Beat lines first (behind waveform)
-        if (pxPerPulse >= 10.0) {
-            const int firstPulse = static_cast<int>(std::floor((viewStart - owner_.anchorSeconds_) / secPerPulse)) - 1;
-            const int lastPulse = static_cast<int>(std::ceil((viewEnd - owner_.anchorSeconds_) / secPerPulse)) + 1;
-            for (int p = firstPulse; p <= lastPulse; ++p) {
-                int inBar = p % pulsesPerBar;
-                if (inBar < 0) inBar += pulsesPerBar;
-                if (inBar == 0) continue; // Drawn as bar line
-                if (isComp68 && inBar != 3 && pxPerPulse < 22.0) continue;
-                if (isComp128 && (inBar % 3 != 0) && pxPerPulse < 22.0) continue;
-                const double t = owner_.anchorSeconds_ + static_cast<double>(p) * secPerPulse;
-                if (t < viewStart || t > viewEnd) continue;
+        if (owner_.anchorTempoMap_.hasAnyAutomation()) {
+            constexpr double kGridRate = 48000.0;
+            const double anchorMapSec = static_cast<double>(owner_.anchorTempoMap_.barToFrame(std::max(0, owner_.anchorBar_ - 1))) / kGridRate;
+            const double mapOriginSec = owner_.anchorSeconds_ - anchorMapSec;
+
+            // Find approximate visible musical bar range
+            const double relStartFrames = (viewStart - mapOriginSec) * kGridRate;
+            const double relEndFrames = (viewEnd - mapOriginSec) * kGridRate;
+            int firstMusicalBar = 1;
+            if (relStartFrames < 0.0) {
+                firstMusicalBar = 1 + static_cast<int>(std::floor((viewStart - mapOriginSec) / secPerBar)) - 1;
+            } else {
+                firstMusicalBar = std::max(1, static_cast<int>(std::floor(owner_.anchorTempoMap_.frameToBarDouble(static_cast<int64_t>(std::llround(relStartFrames))))) + 1 - 1);
+            }
+            int lastMusicalBar = 1;
+            if (relEndFrames <= 0.0) {
+                lastMusicalBar = 1 + static_cast<int>(std::ceil((viewEnd - mapOriginSec) / secPerBar)) + 1;
+            } else {
+                lastMusicalBar = std::max(1, static_cast<int>(std::ceil(owner_.anchorTempoMap_.frameToBarDouble(static_cast<int64_t>(std::llround(relEndFrames))))) + 2);
+            }
+
+            const double pxPerBarApprox = (secPerBar / visibleDur) * static_cast<double>(waveArea.getWidth());
+            int barStep = 1;
+            if (pxPerBarApprox < 8.0) barStep = 4;
+            if (pxPerBarApprox < 3.0) barStep = 8;
+            int barLabelStep = 1;
+            if (pxPerBarApprox < 40.0) barLabelStep = 2;
+            if (pxPerBarApprox < 20.0) barLabelStep = 4;
+            if (pxPerBarApprox < 10.0) barLabelStep = 8;
+            if (pxPerBarApprox < 5.0) barLabelStep = 16;
+
+            // Beat lines inside each visible bar
+            for (int mb = firstMusicalBar; mb <= lastMusicalBar; ++mb) {
+                const double barStartSec = owner_.musicalBarToSeconds(mb);
+                const double barEndSec = owner_.musicalBarToSeconds(mb + 1);
+                if (barEndSec < viewStart || barStartSec > viewEnd) continue;
+
+                const auto meter = (mb >= 1) ? owner_.anchorTempoMap_.getMeterAtBar(mb - 1)
+                                             : owner_.anchorTempoMap_.getMeterAtBar(0);
+                const int barPulses = std::max(1, meter.pulseCountPerBar);
+                const double barDurSec = std::max(1e-5, barEndSec - barStartSec);
+                const double pxPerThisPulse = ((barDurSec / static_cast<double>(barPulses)) / visibleDur) * static_cast<double>(waveArea.getWidth());
+                if (pxPerThisPulse >= 10.0) {
+                    const double startPulse = (mb >= 1) ? owner_.anchorTempoMap_.barToStartPulse(mb - 1) : 0.0;
+                    for (int p = 1; p < barPulses; ++p) {
+                        if (meter.isCompound && barPulses == 6 && p != 3 && pxPerThisPulse < 22.0) continue;
+                        if (meter.isCompound && barPulses == 12 && (p % 3 != 0) && pxPerThisPulse < 22.0) continue;
+                        const double t = (mb >= 1)
+                                             ? (mapOriginSec + owner_.anchorTempoMap_.pulseToSeconds(startPulse + static_cast<double>(p)))
+                                             : (barStartSec + static_cast<double>(p) * (barDurSec / static_cast<double>(barPulses)));
+                        if (t < viewStart || t > viewEnd) continue;
+                        const float x = static_cast<float>(owner_.timeToX(t, waveArea));
+                        g.setColour(AppTheme::borderCol.withAlpha(0.22f));
+                        g.drawVerticalLine(static_cast<int>(std::round(x)), waveArea.getY(), waveArea.getBottom());
+                    }
+                }
+            }
+
+            // Bar lines + bar number labels + meter change badges in top ruler
+            g.setFont(juce::Font(9.5f, juce::Font::bold));
+            const juce::Colour meterCol(0xff38bdf8);
+            for (int mb = firstMusicalBar; mb <= lastMusicalBar; ++mb) {
+                const double t = owner_.musicalBarToSeconds(mb);
+                if (t < viewStart - 1e-4 || t > viewEnd + 1e-4) continue;
                 const float x = static_cast<float>(owner_.timeToX(t, waveArea));
-                g.setColour(AppTheme::borderCol.withAlpha(0.22f));
-                g.drawVerticalLine(static_cast<int>(std::round(x)), waveArea.getY(), waveArea.getBottom());
+
+                const bool isAnchorBar = (mb == owner_.anchorBar_);
+                bool isMeterChangeBar = false;
+                std::string newMeterText;
+                if (mb > 1) {
+                    const auto curM = owner_.anchorTempoMap_.getMeterAtBar(mb - 1);
+                    const auto prevM = owner_.anchorTempoMap_.getMeterAtBar(mb - 2);
+                    if (curM.beatsPerBar != prevM.beatsPerBar || curM.beatDivision != prevM.beatDivision) {
+                        isMeterChangeBar = true;
+                        newMeterText = curM.timeSignature;
+                    }
+                }
+
+                if (!isAnchorBar && (isMeterChangeBar || (std::abs(mb - owner_.anchorBar_) % barStep == 0))) {
+                    const bool isPhrase = (mb >= 1 && ((mb - 1) % 4 == 0));
+                    g.setColour(isMeterChangeBar
+                                    ? meterCol.withAlpha(0.75f)
+                                    : (mb >= 1
+                                           ? AppTheme::primaryBlue.withAlpha(isPhrase ? 0.42f : 0.22f)
+                                           : AppTheme::textMuted.withAlpha(0.18f)));
+                    g.drawVerticalLine(static_cast<int>(std::round(x)), waveArea.getY(), waveArea.getBottom());
+                }
+
+                if (mb >= 1 && (isMeterChangeBar || (std::abs(mb - owner_.anchorBar_) % barLabelStep == 0) || isAnchorBar)) {
+                    g.setColour(isAnchorBar
+                                    ? AppTheme::warningAmber
+                                    : (isMeterChangeBar ? meterCol.brighter(0.2f) : AppTheme::textMuted.withAlpha(0.85f)));
+                    std::string secName = owner_.findSectionLabelForBar(mb);
+                    juce::String lbl = "B" + juce::String(mb);
+                    if (isMeterChangeBar) {
+                        lbl += " [" + juce::String::fromUTF8(newMeterText.c_str()) + "]";
+                    }
+                    if (!secName.empty()) {
+                        lbl += " " + juce::String::fromUTF8(secName.c_str());
+                    }
+                    g.drawText(lbl, static_cast<int>(std::round(x)) + 3, static_cast<int>(topRuler.getY()),
+                               130, static_cast<int>(topRuler.getHeight()),
+                               juce::Justification::centredLeft, true);
+                }
             }
-        }
+        } else {
+            const double pxPerBar = (secPerBar / visibleDur) * static_cast<double>(waveArea.getWidth());
+            const double pxPerPulse = (secPerPulse / visibleDur) * static_cast<double>(waveArea.getWidth());
 
-        // Bar lines + bar number labels in top ruler
-        g.setFont(juce::Font(9.5f, juce::Font::bold));
-        for (int rb = firstRelBar; rb <= lastRelBar; ++rb) {
-            const int musicalBar = owner_.anchorBar_ + rb;
-            const double t = owner_.anchorSeconds_ + static_cast<double>(rb) * secPerBar;
-            if (t < viewStart - 1e-4 || t > viewEnd + 1e-4) continue;
-            const float x = static_cast<float>(owner_.timeToX(t, waveArea));
+            const int firstRelBar = static_cast<int>(std::floor((viewStart - owner_.anchorSeconds_) / secPerBar)) - 1;
+            const int lastRelBar = static_cast<int>(std::ceil((viewEnd - owner_.anchorSeconds_) / secPerBar)) + 1;
 
-            const bool isAnchorBar = (rb == 0);
-            if (!isAnchorBar && (std::abs(rb) % barStep == 0)) {
-                const bool isPhrase = (musicalBar >= 1 && ((musicalBar - 1) % 4 == 0));
-                g.setColour(musicalBar >= 1
-                                ? AppTheme::primaryBlue.withAlpha(isPhrase ? 0.42f : 0.22f)
-                                : AppTheme::textMuted.withAlpha(0.18f));
-                g.drawVerticalLine(static_cast<int>(std::round(x)), waveArea.getY(), waveArea.getBottom());
+            int barStep = 1;
+            if (pxPerBar < 8.0) barStep = 4;
+            if (pxPerBar < 3.0) barStep = 8;
+            int barLabelStep = 1;
+            if (pxPerBar < 40.0) barLabelStep = 2;
+            if (pxPerBar < 20.0) barLabelStep = 4;
+            if (pxPerBar < 10.0) barLabelStep = 8;
+            if (pxPerBar < 5.0) barLabelStep = 16;
+
+            // Beat lines first (behind waveform)
+            if (pxPerPulse >= 10.0) {
+                const int firstPulse = static_cast<int>(std::floor((viewStart - owner_.anchorSeconds_) / secPerPulse)) - 1;
+                const int lastPulse = static_cast<int>(std::ceil((viewEnd - owner_.anchorSeconds_) / secPerPulse)) + 1;
+                for (int p = firstPulse; p <= lastPulse; ++p) {
+                    int inBar = p % pulsesPerBar;
+                    if (inBar < 0) inBar += pulsesPerBar;
+                    if (inBar == 0) continue; // Drawn as bar line
+                    if (isComp68 && inBar != 3 && pxPerPulse < 22.0) continue;
+                    if (isComp128 && (inBar % 3 != 0) && pxPerPulse < 22.0) continue;
+                    const double t = owner_.anchorSeconds_ + static_cast<double>(p) * secPerPulse;
+                    if (t < viewStart || t > viewEnd) continue;
+                    const float x = static_cast<float>(owner_.timeToX(t, waveArea));
+                    g.setColour(AppTheme::borderCol.withAlpha(0.22f));
+                    g.drawVerticalLine(static_cast<int>(std::round(x)), waveArea.getY(), waveArea.getBottom());
+                }
             }
 
-            if (musicalBar >= 1 && (std::abs(rb) % barLabelStep == 0 || isAnchorBar)) {
-                g.setColour(isAnchorBar ? AppTheme::warningAmber : AppTheme::textMuted.withAlpha(0.85f));
-                std::string secName = owner_.findSectionLabelForBar(musicalBar);
-                juce::String lbl = secName.empty()
-                                       ? ("B" + juce::String(musicalBar))
-                                       : ("B" + juce::String(musicalBar) + " " + juce::String::fromUTF8(secName.c_str()));
-                g.drawText(lbl, static_cast<int>(std::round(x)) + 3, static_cast<int>(topRuler.getY()),
-                           110, static_cast<int>(topRuler.getHeight()),
-                           juce::Justification::centredLeft, true);
+            // Bar lines + bar number labels in top ruler
+            g.setFont(juce::Font(9.5f, juce::Font::bold));
+            for (int rb = firstRelBar; rb <= lastRelBar; ++rb) {
+                const int musicalBar = owner_.anchorBar_ + rb;
+                const double t = owner_.anchorSeconds_ + static_cast<double>(rb) * secPerBar;
+                if (t < viewStart - 1e-4 || t > viewEnd + 1e-4) continue;
+                const float x = static_cast<float>(owner_.timeToX(t, waveArea));
+
+                const bool isAnchorBar = (rb == 0);
+                if (!isAnchorBar && (std::abs(rb) % barStep == 0)) {
+                    const bool isPhrase = (musicalBar >= 1 && ((musicalBar - 1) % 4 == 0));
+                    g.setColour(musicalBar >= 1
+                                    ? AppTheme::primaryBlue.withAlpha(isPhrase ? 0.42f : 0.22f)
+                                    : AppTheme::textMuted.withAlpha(0.18f));
+                    g.drawVerticalLine(static_cast<int>(std::round(x)), waveArea.getY(), waveArea.getBottom());
+                }
+
+                if (musicalBar >= 1 && (std::abs(rb) % barLabelStep == 0 || isAnchorBar)) {
+                    g.setColour(isAnchorBar ? AppTheme::warningAmber : AppTheme::textMuted.withAlpha(0.85f));
+                    std::string secName = owner_.findSectionLabelForBar(musicalBar);
+                    juce::String lbl = secName.empty()
+                                           ? ("B" + juce::String(musicalBar))
+                                           : ("B" + juce::String(musicalBar) + " " + juce::String::fromUTF8(secName.c_str()));
+                    g.drawText(lbl, static_cast<int>(std::round(x)) + 3, static_cast<int>(topRuler.getY()),
+                               110, static_cast<int>(topRuler.getHeight()),
+                               juce::Justification::centredLeft, true);
+                }
             }
         }
     }
@@ -579,16 +686,42 @@ void AnchorWaveformComponent::setAudioFiles(const std::vector<std::string>& file
 
 void AnchorWaveformComponent::setMusicalContext(int tempoBpm,
                                                 const std::string& timeSignature,
-                                                const std::vector<SongSection>& sections) {
+                                                const std::vector<SongSection>& sections,
+                                                const std::vector<TempoPoint>& tempoPoints) {
     tempoBpm_ = std::clamp(tempoBpm > 0 ? tempoBpm : 120, 20, 300);
     timeSignature_ = timeSignature.empty() ? "4/4" : timeSignature;
     sections_ = sections;
+    tempoPoints_ = tempoPoints;
+    rebuildAnchorTempoMap();
     rebuildSectionBarOptions();
     syncUiFromAnchor();
     if (audioEngine_.isAnchorPreviewPlaying()) {
         audioEngine_.updateAnchorPreviewGrid(anchorSeconds_, tempoBpm_, timeSignature_);
     }
     if (canvas_) canvas_->repaint();
+}
+
+void AnchorWaveformComponent::rebuildAnchorTempoMap() {
+    anchorTempoMap_.rebuild(48000.0,
+                            static_cast<double>(tempoBpm_),
+                            1.0,
+                            timeSignature_,
+                            0,
+                            tempoPoints_);
+}
+
+double AnchorWaveformComponent::musicalBarToSeconds(int musicalBarOneIdx) const {
+    if (!anchorTempoMap_.hasAnyAutomation()) {
+        return anchorSeconds_ + static_cast<double>(musicalBarOneIdx - anchorBar_) * secondsPerBar();
+    }
+    constexpr double kGridRate = 48000.0;
+    const double anchorMapSec = static_cast<double>(anchorTempoMap_.barToFrame(std::max(0, anchorBar_ - 1))) / kGridRate;
+    const double mapOriginSec = anchorSeconds_ - anchorMapSec;
+    if (musicalBarOneIdx >= 1) {
+        return mapOriginSec + static_cast<double>(anchorTempoMap_.barToFrame(musicalBarOneIdx - 1)) / kGridRate;
+    }
+    // Before Bar 1, extend backward at base meter/tempo
+    return mapOriginSec + static_cast<double>(musicalBarOneIdx - 1) * secondsPerBar();
 }
 
 void AnchorWaveformComponent::setAnchor(double seconds, int bar, bool notify) {

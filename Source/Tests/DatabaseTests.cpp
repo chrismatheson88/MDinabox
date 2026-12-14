@@ -581,6 +581,66 @@ void runDatabaseTests() {
     auto entriesAfterSongDelete = db.listSetlistEntries(setId);
     assert(entriesAfterSongDelete.empty());
 
+    // Tempo & Meter points persistence (meter-only, tempo-only, and combined tempo+meter)
+    {
+        auto require = [](bool cond, const char* msg) {
+            if (!cond) throw std::runtime_error(std::string("DB Tempo/Meter test failed: ") + msg);
+        };
+        tracks::Song meterSong;
+        meterSong.title = "Variable Meter Anthem";
+        meterSong.tempo = 120;
+        meterSong.key = "G";
+        meterSong.timeSignature = "4/4";
+
+        tracks::SongArrangement arr;
+        arr.name = "Live";
+        arr.tempo = 120;
+        arr.key = "G";
+        arr.timeSignature = "4/4";
+        arr.tempoPoints = {
+            tracks::TempoPoint{ std::nullopt, 5, 1.0, 0.0, 0.0, 0, "2/4" },    // Meter-only change
+            tracks::TempoPoint{ std::nullopt, 6, 1.0, 0.0, 0.0, 1, "4/4" },    // Return to 4/4
+            tracks::TempoPoint{ std::nullopt, 9, 1.0, 96.0, 2.0, 2, "6/8" },   // Combined tempo ramp + meter change
+            tracks::TempoPoint{ std::nullopt, 13, 3.0, 110.0, 0.0, 3, "" }     // Tempo-only step
+        };
+        meterSong.arrangements.push_back(arr);
+
+        meterSong = db.saveSong(meterSong);
+        require(meterSong.id.has_value(), "meterSong saved");
+        require(meterSong.arrangements.size() == 1 && meterSong.arrangements[0].hasMeterChanges(),
+                "saved arrangement reports hasMeterChanges()");
+
+        auto reloaded = db.loadSong(*meterSong.id);
+        require(reloaded.has_value() && reloaded->arrangements.size() == 1, "reloaded meterSong");
+        const auto& pts = reloaded->arrangements[0].tempoPoints;
+        require(pts.size() == 4, "all 4 tempo/meter points persisted including meter-only rows");
+        require(pts[0].bar == 5 && !pts[0].hasTempoChange() && pts[0].hasTimeSignatureChange() && pts[0].timeSignature == "2/4",
+                "point 0 meter-only 2/4 round-tripped");
+        require(pts[1].bar == 6 && !pts[1].hasTempoChange() && pts[1].timeSignature == "4/4",
+                "point 1 meter-only 4/4 round-tripped");
+        require(pts[2].bar == 9 && pts[2].hasTempoChange() && std::abs(pts[2].bpm - 96.0) < 1e-4 &&
+                    std::abs(pts[2].rampBars - 2.0) < 1e-4 && pts[2].timeSignature == "6/8",
+                "point 2 combined tempo ramp + 6/8 round-tripped");
+        require(pts[3].bar == 13 && std::abs(pts[3].beat - 3.0) < 1e-4 &&
+                    std::abs(pts[3].bpm - 110.0) < 1e-4 && !pts[3].hasTimeSignatureChange(),
+                "point 3 tempo-only step round-tripped");
+
+        // Verify listSongs() bulk-loader also populates meter-only rows and timeSignature
+        auto allSongs = db.listSongs();
+        bool foundInList = false;
+        for (const auto& s : allSongs) {
+            if (s.id == meterSong.id) {
+                foundInList = true;
+                require(s.arrangements.size() == 1 && s.arrangements[0].tempoPoints.size() == 4 &&
+                            s.arrangements[0].tempoPoints[0].timeSignature == "2/4" &&
+                            s.arrangements[0].tempoPoints[2].timeSignature == "6/8",
+                        "listSongs() preserves meter-only and combined tempo/meter rows");
+            }
+        }
+        require(foundInList, "meterSong found in listSongs()");
+        db.deleteSong(*meterSong.id);
+    }
+
     // Clean up
     if (fs::exists(testDbPath)) {
         fs::remove(testDbPath);

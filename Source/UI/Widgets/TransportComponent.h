@@ -68,6 +68,8 @@ public:
     int getCurrentTempo() const { return currentTempo_; }
     const std::string& getCurrentKey() const { return currentKey_; }
     const std::string& getCurrentTimeSignature() const { return currentTimeSig_; }
+    bool isTimeSignatureReadOnly() const { return !timeSigBox_.isEnabled(); }
+    std::string getTimeSignatureTooltip() { return timeSigBox_.getTooltip().toStdString(); }
     const NowNextBannerInfo& getNowNextBanner() const { return nowNextBanner_; }
     void syncArrangements(const std::vector<SongArrangement>& arrangements,
                           std::optional<int64_t> activeArrangementId,
@@ -108,6 +110,7 @@ public:
     void nudgeTempo(int delta);
     void nudgeKey(int deltaSemitones);
     void toggleJustClickMode();
+    void applyLiveRevertToClickLoop(int lockedBpm, const std::string& lockedTimeSig);
     bool isClickLoopMode() const { return isEffectiveClickOnlyMode(); }
     PlaybackMode getPlaybackMode() const { return selectedPlaybackMode_; }
     bool isPlaybackModeItemEnabled(PlaybackMode mode) const;
@@ -164,6 +167,7 @@ private:
     std::unique_ptr<TransportIconButton> stopButton_;
     std::unique_ptr<TransportIconButton> fadeOutButton_;
     std::unique_ptr<TransportIconButton> repeatSectionButton_;
+    std::unique_ptr<TransportIconButton> goToClickButton_;
     std::unique_ptr<TransportIconButton> skipForwardButton_;
     std::unique_ptr<TransportIconButton> nextSongButton_;
     juce::Label transitionHeadingLabel_{{}, "AT END"};
@@ -188,6 +192,8 @@ private:
     juce::Label keyPrefixLabel_{{}, "Key:"};
     juce::ComboBox keyBox_;
     juce::ComboBox timeSigBox_;
+    class TimeSigLockOverlay;
+    std::unique_ptr<TimeSigLockOverlay> timeSigLockOverlay_;
     juce::ComboBox arrangementBox_;
     juce::ComboBox playbackModeBox_;
     juce::ComboBox chordSheetBox_;
@@ -286,6 +292,7 @@ private:
     void syncPlaybackModeBoxOptions(bool hasArrangement, bool arrangementHasTracks);
     bool isEffectiveClickOnlyMode() const;
     bool isUsingTracks() const;
+    bool activeArrangementHasMeterChanges() const;
     void rebuildTrackStrips();
     void updateTrackStripsEnabled();
     void applyMixerMuteAndSoloStates();

@@ -3270,6 +3270,161 @@ void testChordFlowArrangementsAndStageExpansion() {
     std::cout << "[Test] Chord Flow & Stage Expansion verified!" << std::endl;
 }
 
+void testTimeSignatureChangesTempoMapMetronomeAndMidi() {
+    std::cout << "[Test] Variable Time Signatures (TempoMap, Metronome & MIDI Import)..." << std::endl;
+    auto require = [](bool cond, const char* msg) {
+        if (!cond) throw std::runtime_error(std::string("TimeSignatureChanges test failed: ") + msg);
+    };
+
+    const double sr = 44100.0;
+
+    // 1. TempoMap: 4/4 base at 120 BPM (88200 frames/bar), drop to 2/4 at Bar 5 (44100 frames/bar), return to 4/4 at Bar 6
+    {
+        std::vector<tracks::TempoPoint> pts = {
+            { std::nullopt, 5, 1.0, 0.0, 0.0, 0, "2/4" },
+            { std::nullopt, 6, 1.0, 0.0, 0.0, 1, "4/4" }
+        };
+        tracks::TempoMap map;
+        map.rebuild(sr, 120.0, 1.0, "4/4", /*prependedCountBars=*/2, pts);
+
+        require(map.hasMeterChanges(), "hasMeterChanges() true");
+        require(map.hasAnyAutomation(), "hasAnyAutomation() true");
+        require(!map.hasTempoAutomation(), "meter-only map hasTempoAutomation() false");
+
+        // Count-in bars (0, 1) and musical bars 1..4 (total bars 2..5) are 4/4 = 88200 frames each
+        require(map.getMeterAtBar(0).timeSignature == "4/4", "count-in bar 0 is 4/4");
+        require(map.getMeterAtBar(5).timeSignature == "4/4", "musical bar 4 (total bar 5) is 4/4");
+        require(map.getMeterAtBar(6).timeSignature == "2/4", "musical bar 5 (total bar 6) is 2/4");
+        require(map.getMeterAtBar(7).timeSignature == "4/4", "musical bar 6 (total bar 7) returns to 4/4");
+
+        const int64_t bar5Start = map.barToFrame(6); // 6 bars of 4/4 = 6 * 88200
+        const int64_t bar6Start = map.barToFrame(7); // + 1 bar of 2/4 = + 44100
+        const int64_t bar7Start = map.barToFrame(8); // + 1 bar of 4/4 = + 88200
+        require(std::abs(bar5Start - 6 * 88200) <= 2, "bar 5 starts at 6 * 88200");
+        require(std::abs((bar6Start - bar5Start) - 44100) <= 2, "2/4 bar lasts exactly half of 4/4 bar (44100 frames)");
+        require(std::abs((bar7Start - bar6Start) - 88200) <= 2, "4/4 bar after 2/4 returns to 88200 frames");
+
+        // Round-trip frameToBarDouble across the 2/4 bar
+        const double midTwoFour = map.frameToBarDouble(bar5Start + 22050);
+        require(std::abs(midTwoFour - 6.5) < 1e-4, "midpoint of 2/4 bar maps to bar 6.5");
+        const double backToFourFour = map.frameToBarDouble(bar6Start + 44100);
+        require(std::abs(backToFourFour - 7.5) < 1e-4, "midpoint of subsequent 4/4 bar maps to bar 7.5");
+    }
+
+    // 2. TempoMap: 4/4 (120 BPM) -> 6/8 (120 BPM dotted-quarter) at Bar 3, plus tempo ramp crossing meter change
+    {
+        std::vector<tracks::TempoPoint> pts = {
+            { std::nullopt, 2, 1.0, 140.0, 2.0, 0, "" },    // Ramp 120 -> 140 over 2 bars (Bar 2..4), crossing 6/8 at Bar 3
+            { std::nullopt, 3, 1.0, 0.0, 0.0, 1, "6/8" }
+        };
+        tracks::TempoMap map;
+        map.rebuild(sr, 120.0, 1.0, "4/4", /*prependedCountBars=*/0, pts);
+        require(map.hasMeterChanges() && map.hasTempoAutomation(), "both meter and tempo changes active");
+        require(map.getMeterAtBar(1).timeSignature == "4/4", "Bar 2 is 4/4");
+        require(map.getMeterAtBar(2).timeSignature == "6/8" && map.getMeterAtBar(2).pulseCountPerBar == 6, "Bar 3 is 6/8 (6 eighth pulses)");
+        // At Bar 4 (steady 140 BPM dotted-quarter in 6/8): 2 dotted-quarters/bar -> 2 * (60/140) * 44100 = 37800 frames/bar
+        const int64_t b4Start = map.barToFrame(3);
+        const int64_t b5Start = map.barToFrame(4);
+        const double expected68Bar = 2.0 * (60.0 / 140.0) * sr;
+        require(std::abs(static_cast<double>(b5Start - b4Start) - expected68Bar) <= 3.0,
+                "steady 6/8 bar at 140 BPM dotted-quarter has exact duration");
+        // Verify round-trip frame <-> bar inside the split ramp
+        const double probeBar = 2.5;
+        const int64_t probeFrame = map.barToFrame(probeBar);
+        require(std::abs(map.frameToBarDouble(probeFrame) - probeBar) < 1e-3,
+                "frameToBarDouble round-trips cleanly across ramp crossing 4/4 -> 6/8 boundary");
+    }
+
+    // 3. Metronome: renders accurate accents/clicks & updates getCurrentTimeSignature() across 4/4 -> 2/4 -> 6/8
+    {
+        auto makeImpulse = [](float amp) {
+            juce::AudioBuffer<float> b(1, 32);
+            b.clear();
+            b.setSample(0, 0, amp);
+            return b;
+        };
+        tracks::Metronome met;
+        met.prepare(sr);
+        met.setTempo(120);
+        met.setTimeSignature("4/4");
+        met.setUseSectionCountIn(true);
+        met.setSections({ { std::nullopt, "Count", 2, 0 }, { std::nullopt, "Main", 8, 1 } }); // prependedCountBars = 0
+        met.setClickChannel(0);
+        met.setGuideChannel(1);
+        met.setClickGain(1.0f);
+        met.setGuideGain(0.0f);
+        met.loadClickSamples(makeImpulse(0.40f), makeImpulse(0.90f));
+
+        std::vector<tracks::TempoPoint> pts = {
+            { std::nullopt, 2, 1.0, 0.0, 0.0, 0, "2/4" },
+            { std::nullopt, 3, 1.0, 0.0, 0.0, 1, "6/8" }
+        };
+        met.setTempoMap(120, pts);
+        met.reset();
+        require(met.hasMeterChanges(), "Metronome reports hasMeterChanges()");
+        require(met.getCurrentTimeSignature() == "4/4", "starts in 4/4");
+
+        // Render Bar 1 (4/4 = 88200), Bar 2 (2/4 = 44100), Bar 3 (6/8 @ 120 dotted-quarter = 44100)
+        const int totalFrames = 88200 + 44100 + 44100;
+        juce::AudioBuffer<float> out(2, totalFrames);
+        out.clear();
+        std::string sigInBar1, sigInBar2, sigInBar3;
+        constexpr int kBlock = 512;
+        for (int off = 0; off < totalFrames; off += kBlock) {
+            const int n = std::min(kBlock, totalFrames - off);
+            met.renderBlock(out, off, n);
+            if (off == 1024) sigInBar1 = met.getCurrentTimeSignature();
+            if (off >= 88200 + 1024 && sigInBar2.empty()) sigInBar2 = met.getCurrentTimeSignature();
+            if (off >= 88200 + 44100 + 1024 && sigInBar3.empty()) sigInBar3 = met.getCurrentTimeSignature();
+        }
+
+        require(sigInBar1 == "4/4", "Bar 1 live meter is 4/4");
+        require(sigInBar2 == "2/4", "Bar 2 live meter switches to 2/4");
+        require(sigInBar3 == "6/8", "Bar 3 live meter switches to 6/8");
+
+        // Verify accent clicks hit exact barlines: sample 0 (Bar 1), sample 88200 (Bar 2 = 2/4), sample 132300 (Bar 3 = 6/8)
+        require(std::abs(out.getSample(0, 0) - 0.90f) < 1e-4f, "Bar 1 Beat 1 accent at sample 0");
+        require(std::abs(out.getSample(0, 88200) - 0.90f) < 1e-4f, "Bar 2 (2/4) Beat 1 accent at sample 88200");
+        require(std::abs(out.getSample(0, 88200 + 22050) - 0.40f) < 1e-4f, "Bar 2 (2/4) Beat 2 normal click at +22050");
+        require(std::abs(out.getSample(0, 88200 + 44100) - 0.90f) < 1e-4f, "Bar 3 (6/8) Beat 1 accent at sample 132300");
+        // In 6/8 at 120 BPM dotted-quarter, Beat 4 (second dotted-quarter pulse) is at +22050 and plays normal click (0.40)
+        require(std::abs(out.getSample(0, 88200 + 44100 + 22050) - 0.40f) < 1e-4f, "Bar 3 (6/8) Beat 4 normal click at +22050");
+    }
+
+    // 4. MIDI Tempo & Meter Import: 4/4 @ Bar 1 (120 BPM), 2/4 @ Bar 3, 4/4 @ Bar 4, 140 BPM @ Bar 5
+    {
+        juce::MidiFile mf;
+        const short tpq = 480;
+        mf.setTicksPerQuarterNote(tpq);
+        juce::MidiMessageSequence seq;
+        // Tick 0: 4/4 + 120 BPM (500,000 us/qtr)
+        seq.addEvent(juce::MidiMessage::timeSignatureMetaEvent(4, 4), 0.0);
+        seq.addEvent(juce::MidiMessage::tempoMetaEvent(500000), 0.0);
+        // Bar 3 starts after 2 bars of 4/4 = 8 quarters = 3840 ticks -> 2/4
+        seq.addEvent(juce::MidiMessage::timeSignatureMetaEvent(2, 4), 8.0 * tpq);
+        // Bar 4 starts after 1 bar of 2/4 = +2 quarters = 10 quarters -> 4/4
+        seq.addEvent(juce::MidiMessage::timeSignatureMetaEvent(4, 4), 10.0 * tpq);
+        // Bar 5 starts after 1 bar of 4/4 = +4 quarters = 14 quarters -> 140 BPM
+        seq.addEvent(juce::MidiMessage::tempoMetaEvent(static_cast<int>(std::llround(60000000.0 / 140.0))), 14.0 * tpq);
+        seq.updateMatchedPairs();
+        mf.addTrack(seq);
+
+        auto res = tracks::parseMidiTempoMap(mf, "4/4", 120);
+        require(res.success, ("MIDI import succeeded: " + res.message).c_str());
+        require(res.detectedBaseTempo.has_value() && *res.detectedBaseTempo == 120, "detected base tempo 120");
+        require(res.detectedBaseTimeSignature.has_value() && *res.detectedBaseTimeSignature == "4/4", "detected base meter 4/4");
+        require(res.points.size() == 3, "imported 3 points (2/4 @ Bar 3, 4/4 @ Bar 4, 140 BPM @ Bar 5)");
+        require(res.points[0].bar == 3 && res.points[0].timeSignature == "2/4" && !res.points[0].hasTempoChange(),
+                "point 0 is meter-only 2/4 at Bar 3");
+        require(res.points[1].bar == 4 && res.points[1].timeSignature == "4/4" && !res.points[1].hasTempoChange(),
+                "point 1 is meter-only 4/4 at Bar 4");
+        require(res.points[2].bar == 5 && res.points[2].hasTempoChange() && std::abs(res.points[2].bpm - 140.0) < 0.2,
+                "point 2 is 140 BPM at Bar 5 (accurately offset by the 2/4 bar!)");
+    }
+
+    std::cout << "[Test] Variable Time Signatures verified!" << std::endl;
+}
+
 int main() {
     try {
         testMetronomeCalculations();
@@ -3291,6 +3446,7 @@ int main() {
         testStageDisplayServerPresetsAndState();
         testPreSongSectionLoopAndAudioGate();
         testChordFlowArrangementsAndStageExpansion();
+        testTimeSignatureChangesTempoMapMetronomeAndMidi();
         std::cout << "[Test] All AudioEngine tests passed!" << std::endl;
         return 0;
     } catch (const std::exception& e) {

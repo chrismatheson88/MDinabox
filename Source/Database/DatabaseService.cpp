@@ -624,13 +624,18 @@ void DatabaseService::ensureSchema() {
         "  arrangement_id INTEGER NOT NULL,"
         "  bar INTEGER NOT NULL DEFAULT 1,"
         "  beat REAL NOT NULL DEFAULT 1.0,"
-        "  bpm REAL NOT NULL DEFAULT 120.0,"
+        "  bpm REAL NOT NULL DEFAULT 0.0,"
         "  ramp_bars REAL NOT NULL DEFAULT 0.0,"
         "  order_index INTEGER NOT NULL DEFAULT 0,"
+        "  time_signature TEXT NOT NULL DEFAULT '',"
         "  FOREIGN KEY(song_id) REFERENCES songs(id) ON DELETE CASCADE,"
         "  FOREIGN KEY(arrangement_id) REFERENCES arrangements(id) ON DELETE CASCADE"
         ");"
     );
+
+    if (!columnExists("arrangement_tempo_points", "time_signature")) {
+        executeSimple("ALTER TABLE arrangement_tempo_points ADD COLUMN time_signature TEXT NOT NULL DEFAULT '';");
+    }
 
     executeSimple(
         "CREATE TABLE IF NOT EXISTS setlists ("
@@ -1180,7 +1185,7 @@ Song DatabaseService::saveSong(Song song) {
         }
 
         sqlite3_stmt* tempoStmt = nullptr;
-        const char* insertTempoSql = "INSERT INTO arrangement_tempo_points (song_id, arrangement_id, bar, beat, bpm, ramp_bars, order_index) VALUES (?, ?, ?, ?, ?, ?, ?);";
+        const char* insertTempoSql = "INSERT INTO arrangement_tempo_points (song_id, arrangement_id, bar, beat, bpm, ramp_bars, order_index, time_signature) VALUES (?, ?, ?, ?, ?, ?, ?, ?);";
         if (sqlite3_prepare_v2(db_, insertTempoSql, -1, &tempoStmt, nullptr) != SQLITE_OK) {
             sqlite3_finalize(trackStmt);
             sqlite3_finalize(secStmt);
@@ -1226,14 +1231,17 @@ Song DatabaseService::saveSong(Song song) {
             for (size_t i = 0; i < arr.tempoPoints.size(); ++i) {
                 auto& pt = arr.tempoPoints[i];
                 pt.orderIndex = static_cast<int>(i);
+                const double persistedBpm = pt.hasTempoChange() ? std::clamp(pt.bpm, 20.0, 300.0) : 0.0;
+                const double persistedRamp = pt.hasTempoChange() ? std::max(0.0, pt.rampBars) : 0.0;
                 sqlite3_reset(tempoStmt);
                 sqlite3_bind_int64(tempoStmt, 1, *song.id);
                 sqlite3_bind_int64(tempoStmt, 2, *arr.id);
                 sqlite3_bind_int(tempoStmt, 3, std::max(1, pt.bar));
                 sqlite3_bind_double(tempoStmt, 4, std::max(1.0, pt.beat));
-                sqlite3_bind_double(tempoStmt, 5, std::clamp(pt.bpm, 20.0, 300.0));
-                sqlite3_bind_double(tempoStmt, 6, std::max(0.0, pt.rampBars));
+                sqlite3_bind_double(tempoStmt, 5, persistedBpm);
+                sqlite3_bind_double(tempoStmt, 6, persistedRamp);
                 sqlite3_bind_int(tempoStmt, 7, pt.orderIndex);
+                sqlite3_bind_text(tempoStmt, 8, pt.timeSignature.c_str(), -1, SQLITE_TRANSIENT);
 
                 if (sqlite3_step(tempoStmt) == SQLITE_DONE) {
                     pt.id = sqlite3_last_insert_rowid(db_);
@@ -2107,7 +2115,7 @@ std::vector<Song> DatabaseService::listSongs() {
     }
 
     {
-        const char* tempoSql = "SELECT id, song_id, bar, beat, bpm, ramp_bars, order_index, arrangement_id FROM arrangement_tempo_points ORDER BY song_id ASC, bar ASC, beat ASC, order_index ASC, id ASC;";
+        const char* tempoSql = "SELECT id, song_id, bar, beat, bpm, ramp_bars, order_index, arrangement_id, time_signature FROM arrangement_tempo_points ORDER BY song_id ASC, bar ASC, beat ASC, order_index ASC, id ASC;";
         sqlite3_stmt* tpStmt = nullptr;
         if (sqlite3_prepare_v2(db_, tempoSql, -1, &tpStmt, nullptr) == SQLITE_OK) {
             while (sqlite3_step(tpStmt) == SQLITE_ROW) {
@@ -2119,10 +2127,14 @@ std::vector<Song> DatabaseService::listSongs() {
                 pt.id = sqlite3_column_int64(tpStmt, 0);
                 pt.bar = std::max(1, sqlite3_column_int(tpStmt, 2));
                 pt.beat = std::max(1.0, sqlite3_column_double(tpStmt, 3));
-                pt.bpm = std::clamp(sqlite3_column_double(tpStmt, 4), 20.0, 300.0);
+                const double rawBpm = sqlite3_column_double(tpStmt, 4);
+                pt.bpm = (rawBpm > 0.0) ? std::clamp(rawBpm, 20.0, 300.0) : 0.0;
                 pt.rampBars = std::max(0.0, sqlite3_column_double(tpStmt, 5));
                 pt.orderIndex = sqlite3_column_int(tpStmt, 6);
                 int64_t arrId = sqlite3_column_int64(tpStmt, 7);
+                if (auto* ts = sqlite3_column_text(tpStmt, 8)) {
+                    pt.timeSignature = reinterpret_cast<const char*>(ts);
+                }
                 auto aIt = arrLocById.find(arrId);
                 if (aIt != arrLocById.end() && aIt->second.first == sIt->second) {
                     songs[aIt->second.first].arrangements[aIt->second.second].tempoPoints.push_back(std::move(pt));
@@ -2313,7 +2325,7 @@ std::optional<Song> DatabaseService::loadSong(int64_t songId) {
     }
 
     // Fetch tempo points
-    const char* tempoSql = "SELECT id, bar, beat, bpm, ramp_bars, order_index, arrangement_id FROM arrangement_tempo_points WHERE song_id = ? ORDER BY bar ASC, beat ASC, order_index ASC, id ASC;";
+    const char* tempoSql = "SELECT id, bar, beat, bpm, ramp_bars, order_index, arrangement_id, time_signature FROM arrangement_tempo_points WHERE song_id = ? ORDER BY bar ASC, beat ASC, order_index ASC, id ASC;";
     sqlite3_stmt* tpStmt = nullptr;
     if (sqlite3_prepare_v2(db_, tempoSql, -1, &tpStmt, nullptr) == SQLITE_OK) {
         sqlite3_bind_int64(tpStmt, 1, songId);
@@ -2322,10 +2334,14 @@ std::optional<Song> DatabaseService::loadSong(int64_t songId) {
             pt.id = sqlite3_column_int64(tpStmt, 0);
             pt.bar = std::max(1, sqlite3_column_int(tpStmt, 1));
             pt.beat = std::max(1.0, sqlite3_column_double(tpStmt, 2));
-            pt.bpm = std::clamp(sqlite3_column_double(tpStmt, 3), 20.0, 300.0);
+            const double rawBpm = sqlite3_column_double(tpStmt, 3);
+            pt.bpm = (rawBpm > 0.0) ? std::clamp(rawBpm, 20.0, 300.0) : 0.0;
             pt.rampBars = std::max(0.0, sqlite3_column_double(tpStmt, 4));
             pt.orderIndex = sqlite3_column_int(tpStmt, 5);
             int64_t arrId = sqlite3_column_int64(tpStmt, 6);
+            if (auto* ts = sqlite3_column_text(tpStmt, 7)) {
+                pt.timeSignature = reinterpret_cast<const char*>(ts);
+            }
             for (auto& arr : s.arrangements) {
                 if (arr.id.has_value() && *arr.id == arrId) {
                     arr.tempoPoints.push_back(pt);

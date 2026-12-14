@@ -81,13 +81,16 @@ struct SongSection {
 
 struct TempoPoint {
     std::optional<int64_t> id;
-    int bar = 1;            // 1-indexed musical bar in the arrangement's audio timeline
-    double beat = 1.0;      // 1-indexed beat/pulse within the bar (1.0 .. beatsPerBar)
-    double bpm = 120.0;     // Target BPM (20.0 .. 300.0)
-    double rampBars = 0.0;  // 0.0 = instant Step at (bar, beat); > 0 = linear ramp starting at (bar, beat) over rampBars bars
+    int bar = 1;               // 1-indexed musical bar in the arrangement's audio timeline
+    double beat = 1.0;         // 1-indexed beat/pulse within the bar (meter changes apply at beat 1.0)
+    double bpm = 120.0;        // Target BPM (20.0 .. 300.0), or <= 0.0 for meter-only change
+    double rampBars = 0.0;     // 0.0 = instant Step at (bar, beat); > 0 = linear ramp starting at (bar, beat) over rampBars bars
     int orderIndex = 0;
+    std::string timeSignature; // Optional meter change at bar downbeat (e.g. "2/4", "6/8"); empty = unchanged
 
-    bool isRamp() const { return rampBars > 1e-4; }
+    bool hasTempoChange() const { return bpm >= 20.0; }
+    bool hasTimeSignatureChange() const { return !timeSignature.empty(); }
+    bool isRamp() const { return hasTempoChange() && rampBars > 1e-4; }
 };
 
 struct SongArrangement {
@@ -108,6 +111,13 @@ struct SongArrangement {
     std::vector<SongTrack> tracks;
     std::vector<SongSection> sections;
     std::vector<TempoPoint> tempoPoints;
+
+    bool hasMeterChanges() const {
+        for (const auto& pt : tempoPoints) {
+            if (pt.hasTimeSignatureChange()) return true;
+        }
+        return false;
+    }
 
     // Effective chord sheet section flow for this arrangement:
     // Derived directly from Sections (excluding Pre Song & Count),
@@ -171,6 +181,13 @@ struct Song {
     std::vector<SongTrack> tracks;
     std::vector<SongSection> sections;
     std::vector<TempoPoint> tempoPoints;
+
+    bool hasMeterChanges() const {
+        for (const auto& pt : tempoPoints) {
+            if (pt.hasTimeSignatureChange()) return true;
+        }
+        return false;
+    }
     std::vector<SongArrangement> arrangements;
     std::optional<int64_t> activeArrangementId; // Runtime selection for playback & caching
     std::optional<int64_t> activeChordSheetId;  // Runtime selection for Live lyrics, Stage Display & printing

@@ -3872,6 +3872,397 @@ void testSongAnnouncementKeyFormatting() {
             "Empty key omits 'in' suffix");
 }
 
+void testAudioOutputDeviceHotPlugPolicy() {
+    std::cout << "[Test] Audio Output Device Hot-Plug, System Default & Auto-Failover..." << std::endl;
+    using tracks::AudioEngine;
+
+    // 1. System Default follows macOS default when headphones are plugged in
+    require(AudioEngine::resolveOutputDeviceSelection(
+                true, "", { "MacBook Air Speakers", "External Headphones" }, "External Headphones") ==
+                "External Headphones",
+            "System Default switches to newly plugged-in headphones");
+
+    // 2. System Default switches back to Built-in Speakers when headphones are unplugged
+    require(AudioEngine::resolveOutputDeviceSelection(
+                true, "", { "MacBook Air Speakers" }, "MacBook Air Speakers") ==
+                "MacBook Air Speakers",
+            "System Default switches back to Built-in Speakers when headphones are unplugged");
+
+    // 3. System Default falls back to first available device if system default name is empty/missing
+    require(AudioEngine::resolveOutputDeviceSelection(
+                true, "", { "MacBook Air Speakers", "HDMI" }, "") ==
+                "MacBook Air Speakers",
+            "System Default falls back to first available device if default name is absent");
+
+    // 4. Manual mode stays locked to preferred interface even when headphones become macOS default
+    require(AudioEngine::resolveOutputDeviceSelection(
+                false, "Focusrite Scarlett", { "MacBook Air Speakers", "External Headphones", "Focusrite Scarlett" },
+                "External Headphones") == "Focusrite Scarlett",
+            "Manual mode stays locked on preferred device while connected");
+
+    // 5. Manual mode automatically fails over to macOS System Default if preferred device is lost
+    require(AudioEngine::resolveOutputDeviceSelection(
+                false, "Focusrite Scarlett", { "MacBook Air Speakers", "External Headphones" },
+                "External Headphones") == "External Headphones",
+            "Manual mode fails over to macOS System Default when preferred device is unplugged");
+
+    // 6. Manual mode automatically reconnects to preferred device when plugged back in
+    require(AudioEngine::resolveOutputDeviceSelection(
+                false, "Focusrite Scarlett", { "MacBook Air Speakers", "Focusrite Scarlett" },
+                "MacBook Air Speakers") == "Focusrite Scarlett",
+            "Manual mode reconnects to preferred device when plugged back in");
+
+    // 7. Empty device list returns empty string cleanly
+    require(AudioEngine::resolveOutputDeviceSelection(true, "", {}, "").empty(),
+            "Empty device list handled safely");
+
+    // 8. Headless AudioEngine defaults to System Default mode and updates cleanly on selectOutputDevice
+    AudioEngine engine(false);
+    require(engine.isFollowingSystemDefaultOutput(), "AudioEngine defaults to following macOS System Default");
+    engine.selectOutputDevice("Scarlett 18i20");
+    require(!engine.isFollowingSystemDefaultOutput() && engine.getPreferredOutputDeviceName() == "Scarlett 18i20",
+            "selectOutputDevice switches to manual preferred device");
+    engine.selectOutputDevice(AudioEngine::kSystemDefaultDeviceId);
+    require(engine.isFollowingSystemDefaultOutput() && engine.getPreferredOutputDeviceName().empty(),
+            "kSystemDefaultDeviceId switches back to System Default mode");
+}
+
+void testPlayLiveTimeSignatureReadOnlyWithMeterChanges() {
+    std::cout << "[Test] Play Live Time Signature Read-Only Lock & Meter Timeline Layout..." << std::endl;
+    using namespace tracks;
+
+    AudioEngine engine(false);
+    TransportComponent transport(engine);
+    transport.setLayoutMode(TransportComponent::LayoutMode::ExpandedPanel);
+    transport.setBounds(0, 0, 1080, 720);
+    transport.resized();
+
+    SongArrangement arrWithMeters;
+    arrWithMeters.id = 101;
+    arrWithMeters.name = "Main (Odd Meter)";
+    arrWithMeters.tempo = 120;
+    arrWithMeters.key = "G";
+    arrWithMeters.timeSignature = "4/4";
+    arrWithMeters.sections = {
+        { std::nullopt, "Verse", 4, 0 },
+        { std::nullopt, "Turnaround", 1, 1 },
+        { std::nullopt, "Chorus", 4, 2 }
+    };
+    arrWithMeters.tempoPoints = {
+        { std::nullopt, 5, 1.0, 0.0, 0.0, 0, "2/4" },
+        { std::nullopt, 6, 1.0, 0.0, 0.0, 1, "4/4" }
+    };
+
+    SongArrangement arrConstant;
+    arrConstant.id = 102;
+    arrConstant.name = "Acoustic (Constant)";
+    arrConstant.tempo = 120;
+    arrConstant.key = "G";
+    arrConstant.timeSignature = "4/4";
+    arrConstant.sections = arrWithMeters.sections;
+
+    // 1. Load song with meter changes into AudioEngine in Guide mode (no tracks) -> meter map still active!
+    Song s;
+    s.id = 501;
+    s.title = "Meter Change Test";
+    s.tempo = 120;
+    s.key = "G";
+    s.timeSignature = "4/4";
+    s.activeArrangementId = 101;
+    s.arrangements = { arrWithMeters, arrConstant };
+    s.sections = arrWithMeters.sections;
+    s.tempoPoints = arrWithMeters.tempoPoints;
+
+    engine.setClickLoopMode(false);
+    engine.setUseTracks(false);
+    engine.loadSong(s);
+    require(engine.hasMeterChanges(), "AudioEngine reports hasMeterChanges() in Guide mode");
+    auto layout = engine.getTimelineLayout();
+    require(layout.meterChanges.size() == 2, "TimelineLayout exports 2 meter change badges");
+    require(layout.meterChanges[0].first == 4 && layout.meterChanges[0].second == "2/4",
+            "TimelineLayout marks 2/4 at 0-indexed bar 4 (musical Bar 5)");
+    require(layout.meterChanges[1].first == 5 && layout.meterChanges[1].second == "4/4",
+            "TimelineLayout marks 4/4 at 0-indexed bar 5 (musical Bar 6)");
+    require(layout.barPositions.size() >= 10, "Non-uniform barPositions computed for meter-only map");
+    const double wBar4 = layout.barPositions[4] - layout.barPositions[3];
+    const double wBar5 = layout.barPositions[5] - layout.barPositions[4];
+    require(std::abs((wBar5 / wBar4) - 0.5) < 0.02, "2/4 bar width is half of 4/4 bar width on waveform");
+
+    // 2. In Guide mode with meter changes, Play Live Time Signature dropdown must be read-only with clear tooltip
+    transport.setSongInfo("Meter Change Test", "Band", 120, "G", "4/4");
+    transport.syncArrangements(s.arrangements, 101, PlaybackMode::JustGuide,
+                               120, "G", "4/4", false, false, 1.0f, 1.0f, true);
+    require(transport.isTimeSignatureReadOnly(),
+            "Time Signature dropdown is read-only in Guide mode when arrangement has meter changes");
+    require(transport.getTimeSignatureTooltip().find("Tempo & Meter") != std::string::npos,
+            "Read-only Time Signature tooltip explains meter changes are edited in Tempo & Meter");
+
+    // 3. Switching to Click Loop mode unlocks Time Signature dropdown
+    transport.syncArrangements(s.arrangements, 101, PlaybackMode::ClickLoop,
+                               120, "G", "4/4", false, false, 1.0f, 1.0f, true);
+    require(!transport.isTimeSignatureReadOnly(),
+            "Time Signature dropdown unlocks in Click Loop mode");
+
+    // 4. Switching to an arrangement WITHOUT meter changes (and no tracks) in Guide mode keeps Time Signature editable
+    s.activeArrangementId = 102;
+    s.tempoPoints.clear();
+    engine.setClickLoopMode(false);
+    engine.loadSong(s);
+    transport.syncArrangements(s.arrangements, 102, PlaybackMode::JustGuide,
+                               120, "G", "4/4", false, false, 1.0f, 1.0f, true);
+    require(!transport.isTimeSignatureReadOnly(),
+            "Time Signature dropdown is editable in Guide mode when arrangement has no meter changes");
+
+    // 5. Offscreen paint of TransportComponent with meter change badges
+    {
+        juce::Image img(juce::Image::ARGB, 1080, 720, true);
+        juce::Graphics g(img);
+        transport.paintEntireComponent(g, false);
+    }
+}
+
+void testGoToClickSeamlessFadeAndBarEndSwitch() {
+    std::cout << "[Test] Go to Click: Smooth Track Fade, Extra-Bar Late Press, Bar-End Click Loop & Cancel..." << std::endl;
+    using namespace tracks;
+
+    require(std::string(AudioEngine::kGoToClickAnnouncement) == "Reverting to click loop",
+            "Go to Click announcement text is 'Reverting to click loop'");
+    require(std::string(getControlActionMeta(ControlAction::GoToClick).settingKey) == "go_to_click",
+            "ControlAction::GoToClick registered for MIDI/keyboard binding");
+
+    const fs::path tmpDir = fs::temp_directory_path() / "tracks_go_to_click_test";
+    std::error_code ec;
+    fs::remove_all(tmpDir, ec);
+    fs::create_directories(tmpDir, ec);
+    const fs::path wavPath = tmpDir / "pad.wav";
+
+    // Constant 0.50f stereo WAV, 8 bars @ 120 BPM 4/4 (44100 Hz -> 88200 frames/bar)
+    constexpr int kBarFrames = 88200;
+    {
+        juce::WavAudioFormat wavFmt;
+        juce::File f(wavPath.string());
+        std::unique_ptr<juce::FileOutputStream> fos(f.createOutputStream());
+        require(fos != nullptr && fos->openedOk(), "open Go to Click test wav");
+        std::unique_ptr<juce::AudioFormatWriter> writer(
+            wavFmt.createWriterFor(fos.get(), 44100.0, 2, 16, {}, 0));
+        require(writer != nullptr, "create Go to Click wav writer");
+        fos.release();
+        juce::AudioBuffer<float> buf(2, kBarFrames * 8);
+        for (int i = 0; i < buf.getNumSamples(); ++i) {
+            buf.setSample(0, i, 0.50f);
+            buf.setSample(1, i, 0.50f);
+        }
+        require(writer->writeFromAudioSampleBuffer(buf, 0, buf.getNumSamples()), "write Go to Click wav");
+    }
+
+    auto renderCh0AndCh2 = [](AudioEngine& eng, int totalFrames, std::vector<float>& outCh0, std::vector<float>& outCh2) {
+        constexpr int kBlock = 512;
+        std::vector<float> ch0(kBlock), ch1(kBlock), ch2(kBlock), ch3(kBlock);
+        float* ptrs[4] = { ch0.data(), ch1.data(), ch2.data(), ch3.data() };
+        juce::AudioIODeviceCallbackContext ctx{};
+        int remaining = totalFrames;
+        while (remaining > 0) {
+            const int n = std::min(kBlock, remaining);
+            eng.audioDeviceIOCallbackWithContext(nullptr, 0, ptrs, 4, n, ctx);
+            outCh0.insert(outCh0.end(), ch0.begin(), ch0.begin() + n);
+            outCh2.insert(outCh2.end(), ch2.begin(), ch2.begin() + n);
+            remaining -= n;
+        }
+    };
+
+    auto makeTestSong = [&]() {
+        Song song;
+        song.id = 9201;
+        song.title = "GoToClickTest";
+        song.tempo = 120;
+        song.key = "G";
+        song.timeSignature = "4/4";
+        song.activeArrangementId = 1;
+        SongArrangement arr;
+        arr.id = 1;
+        arr.name = "Main";
+        arr.tempo = 120;
+        arr.key = "G";
+        arr.timeSignature = "4/4";
+        arr.sections = {
+            { std::nullopt, "Intro", 4, 0 },
+            { std::nullopt, "Verse 1", 4, 1 }
+        };
+        SongTrack trk;
+        trk.id = 1;
+        trk.name = "Pad";
+        trk.filePath = wavPath.string();
+        trk.gain = 1.0f;
+        trk.outputChannel = 2; // Ch 2-3 isolated from Click (Ch 0) and Guide (Ch 1)
+        trk.stereoOutput = true;
+        arr.tracks = { trk };
+        song.arrangements = { arr };
+        song.sections = arr.sections;
+        song.tracks = arr.tracks;
+        return song;
+    };
+
+    // Case 1: Pressed early in a bar (25% into bar 2 = first bar of Intro) -> fades to bar 3, switches cleanly to Click Loop
+    {
+        AudioEngine eng(false);
+        eng.setClickChannel(0);
+        eng.setGuideChannel(1);
+        eng.setMasterGain(1.0f);
+        eng.setClickGain(1.0f);
+        eng.setGuideGain(0.0f);
+        eng.setClickLoopMode(false);
+        eng.setUseTracks(true);
+        eng.loadSong(makeTestSong());
+        waitForTracksLoaded(eng);
+
+        int notifiedBpm = 0;
+        std::string notifiedSig;
+        eng.onRevertedToClickLoop = [&](int bpm, const std::string& sig) {
+            notifiedBpm = bpm;
+            notifiedSig = sig;
+        };
+
+        eng.play();
+        std::vector<float> preCh0, preCh2;
+        // Render 2-bar count-in + 0.25 of Bar 2 (Intro bar 1)
+        renderCh0AndCh2(eng, kBarFrames * 2 + kBarFrames / 4, preCh0, preCh2);
+        require(std::abs(preCh2.back() - 0.50f) < 0.02f, "Case 1: backing track playing at 0.50 before Go to Click");
+
+        eng.toggleGoToClick(/*announce=*/false);
+        require(eng.isGoToClickPending() && eng.getGoToClickTargetBar() == 3,
+                "Case 1: early-in-bar press targets end of current bar (bar 3)");
+
+        // Render remaining 0.75 bar + 1 full bar of Click Loop
+        const int remToBarEnd = kBarFrames - (kBarFrames / 4);
+        std::vector<float> postCh0, postCh2;
+        renderCh0AndCh2(eng, remToBarEnd + kBarFrames, postCh0, postCh2);
+
+        // Verify smooth fade-out: start of fade ~0.50, midpoint ~0.25, right before barline ~0.0
+        const float fadeStart = postCh2[16];
+        const float fadeMid = postCh2[static_cast<size_t>(remToBarEnd / 2)];
+        const float fadeNearEnd = postCh2[static_cast<size_t>(remToBarEnd - 64)];
+        require(fadeStart > 0.45f && fadeMid > 0.18f && fadeMid < 0.32f && fadeNearEnd < 0.02f,
+                "Case 1: backing track fades smoothly on raised-cosine curve to barline");
+
+        // After barline: Click Loop active, zero track audio, zero count-in (bar >= 2), and Beat 1 click present!
+        require(eng.isClickLoopMode() && !eng.getUseTracks() && !eng.isGoToClickPending() && eng.isPlaying(),
+                "Case 1: seamlessly switched to Click Loop while staying playing");
+        require(eng.getCurrentBar() >= 2, "Case 1: skipped count-in (bar >= 2)");
+
+        float maxPostTrack = 0.0f;
+        for (int i = remToBarEnd; i < remToBarEnd + kBarFrames; ++i) {
+            maxPostTrack = std::max(maxPostTrack, std::abs(postCh2[static_cast<size_t>(i)]));
+        }
+        require(maxPostTrack < 1e-5f, "Case 1: zero backing track audio after barline switch");
+
+        float clickPeakAtDownbeat = 0.0f;
+        for (int i = remToBarEnd; i < remToBarEnd + 1024; ++i) {
+            clickPeakAtDownbeat = std::max(clickPeakAtDownbeat, std::abs(postCh0[static_cast<size_t>(i)]));
+        }
+        require(clickPeakAtDownbeat > 0.05f, "Case 1: Beat 1 click fired right on the barline with zero lost beat");
+
+        pumpMessageLoop(60);
+        require(notifiedBpm == 120 && notifiedSig == "4/4",
+                "Case 1: onRevertedToClickLoop notified GUI with locked tempo & time signature");
+        eng.stop();
+    }
+
+    // Case 2: Pressed late in a bar (75% into bar 2) -> extends by 1 extra bar (targetBar == 4), and second press cancels!
+    {
+        AudioEngine eng(false);
+        eng.setClickLoopMode(false);
+        eng.setUseTracks(true);
+        eng.loadSong(makeTestSong());
+        waitForTracksLoaded(eng);
+
+        eng.play();
+        std::vector<float> c0, c2;
+        renderCh0AndCh2(eng, kBarFrames * 2 + (kBarFrames * 3) / 4, c0, c2);
+
+        eng.toggleGoToClick(/*announce=*/false);
+        require(eng.isGoToClickPending() && eng.getGoToClickTargetBar() == 4,
+                "Case 2: late-in-bar press with tracks extends fade by 1 extra bar (bar 4)");
+
+        // Pressing again before barline cancels cleanly
+        eng.toggleGoToClick(/*announce=*/false);
+        require(!eng.isGoToClickPending() && !eng.isClickLoopMode(),
+                "Case 2: second press cancels pending Go to Click cleanly");
+        eng.stop();
+    }
+
+    // Case 3: Guide mode with programmed meter change (4/4 -> 6/8 at Bar 2) locks Click Loop to 6/8 & unlocks Play Live UI
+    {
+        AudioEngine eng(false);
+        Song guideSong;
+        guideSong.id = 9202;
+        guideSong.title = "MeterRevertTest";
+        guideSong.tempo = 120;
+        guideSong.key = "D";
+        guideSong.timeSignature = "4/4";
+        guideSong.activeArrangementId = 2;
+        SongArrangement arr;
+        arr.id = 2;
+        arr.name = "Guide";
+        arr.tempo = 120;
+        arr.key = "D";
+        arr.timeSignature = "4/4";
+        arr.sections = {
+            { std::nullopt, "Count", 2, 0 },
+            { std::nullopt, "Bridge", 4, 1 }
+        };
+        arr.tempoPoints = {
+            { std::nullopt, 3, 1.0, 96.0, 0.0, 0, "6/8" } // Bridge starts at musical Bar 3 in 6/8 @ 96 BPM
+        };
+        guideSong.arrangements = { arr };
+        guideSong.sections = arr.sections;
+        guideSong.tempoPoints = arr.tempoPoints;
+
+        eng.setClickLoopMode(false);
+        eng.setUseTracks(false);
+        eng.loadSong(guideSong);
+
+        TransportComponent transport(eng);
+        transport.setLayoutMode(TransportComponent::LayoutMode::ExpandedPanel);
+        transport.setBounds(0, 0, 1080, 720);
+        transport.setSongInfo("MeterRevertTest", "Band", 120, "D", "4/4");
+        transport.syncArrangements(guideSong.arrangements, 2, PlaybackMode::JustGuide,
+                                   120, "D", "4/4", false, false, 1.0f, 1.0f, true);
+        require(transport.isTimeSignatureReadOnly(), "Case 3: Time Sig locked before revert in Guide mode");
+
+        eng.onRevertedToClickLoop = [&](int bpm, const std::string& sig) {
+            transport.applyLiveRevertToClickLoop(bpm, sig);
+        };
+
+        eng.play();
+        std::vector<float> c0, c2;
+        // Advance past 2-bar Count (2 * 88200) into Bridge (6/8 @ 96 BPM: 2 * 60/96 * 44100 = 55125 frames/bar)
+        renderCh0AndCh2(eng, kBarFrames * 2 + 12000, c0, c2);
+        require(eng.getCurrentTimeSignature() == "6/8", "Case 3: currently inside 6/8 Bridge");
+
+        eng.toggleGoToClick(/*announce=*/false);
+        require(eng.isGoToClickPending() && eng.getGoToClickTargetBar() == 3,
+                "Case 3: Guide mode targets end of current bar (bar 3)");
+
+        renderCh0AndCh2(eng, 55125, c0, c2);
+        require(eng.isClickLoopMode() && eng.getCurrentTimeSignature() == "6/8",
+                "Case 3: Click Loop locked onto active 6/8 meter seamlessly");
+        pumpMessageLoop(60);
+        require(transport.isClickLoopMode() && transport.getCurrentTempo() == 96 &&
+                    transport.getCurrentTimeSignature() == "6/8" && !transport.isTimeSignatureReadOnly(),
+                "Case 3: Play Live synced to Click Loop @ 96 BPM 6/8 and unlocked Time Signature");
+
+        // Paint TransportComponent with Go to Click button visible
+        {
+            juce::Image img(juce::Image::ARGB, 1080, 720, true);
+            juce::Graphics g(img);
+            transport.paintEntireComponent(g, false);
+        }
+        eng.stop();
+    }
+
+    fs::remove_all(tmpDir, ec);
+}
+
 } // namespace
 
 int main() {
@@ -3881,6 +4272,9 @@ int main() {
         testSettingsViewRefreshPreservesPlayback();
         testKokoroGuideVoicesAndMigration();
         testSongAnnouncementKeyFormatting();
+        testAudioOutputDeviceHotPlugPolicy();
+        testPlayLiveTimeSignatureReadOnlyWithMeterChanges();
+        testGoToClickSeamlessFadeAndBarEndSwitch();
         testOpenSetViewOverridesSaveToLibraryAndAppend();
         testHeadlessAudioEngineBackToStartAndFadeOut();
         testAudioEngineMultiTrackRoutingPitchAndTempoStretch();

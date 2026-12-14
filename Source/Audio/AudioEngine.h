@@ -34,8 +34,12 @@ struct AudioDeviceInfo {
     bool isDefault = false;
 };
 
-class AudioEngine : public juce::AudioIODeviceCallback, private juce::AsyncUpdater {
+class AudioEngine : public juce::AudioIODeviceCallback,
+                    private juce::AsyncUpdater,
+                    private juce::ChangeListener {
 public:
+    static constexpr const char* kSystemDefaultDeviceId = "__system_default__";
+
     enum class TransitionTrigger : int {
         None = 0,
         CueNext = 1,
@@ -47,8 +51,20 @@ public:
     ~AudioEngine() override;
 
     // Device Management
+    static std::string resolveOutputDeviceSelection(bool followSystemDefault,
+                                                    const std::string& preferredDeviceName,
+                                                    const std::vector<std::string>& availableOutputDevices,
+                                                    const std::string& systemDefaultDeviceName);
     std::vector<AudioDeviceInfo> getAvailableOutputDevices();
     bool selectOutputDevice(const std::string& deviceName, int preferredChannels = 32);
+    void setFollowSystemDefaultOutput(bool follow);
+    bool isFollowingSystemDefaultOutput() const;
+    std::string getPreferredOutputDeviceName() const;
+    std::string getSystemDefaultOutputDeviceName();
+    std::string getCurrentOutputDeviceName() const;
+    bool checkForAudioDeviceChanges(bool forceNotify = false);
+    void triggerAudioDeviceReconcileFromHardware();
+    std::function<void()> onAudioDeviceChanged;
     int getCurrentOutputChannels() const { return currentOutputChannels_.load(std::memory_order_relaxed); }
     double getCurrentSampleRate() const { return currentSampleRate_.load(std::memory_order_relaxed); }
     juce::AudioDeviceManager& getDeviceManager() { return deviceManager_; }
@@ -170,6 +186,16 @@ public:
     void toggleClickRestart();
     bool isClickRestartQueued() const { return clickRestartQueued_.load(std::memory_order_relaxed); }
 
+    // Live "Go to Click": smoothly fades out backing tracks (extending by 1 bar if late in bar),
+    // speaks "Reverting to click loop" on the Guide channel, and seamlessly switches to endless
+    // Click Loop at the exact barline with no count-in and no lost beat.
+    static constexpr const char* kGoToClickAnnouncement = "Reverting to click loop";
+    void toggleGoToClick(bool announce = true);
+    bool isGoToClickPending() const { return goToClickPending_.load(std::memory_order_relaxed); }
+    int getGoToClickTargetBar() const { return goToClickTargetBarAtomic_.load(std::memory_order_relaxed); }
+    void prewarmGuideText(const std::string& text);
+    std::function<void(int lockedBpm, const std::string& lockedTimeSig)> onRevertedToClickLoop;
+
     // End-of-song / crossfade transitions between setlist songs
     void setTransitionConfig(SongTransitionMode mode, int crossfadeBars, bool hasNextSong);
     SongTransitionMode getTransitionMode() const {
@@ -182,7 +208,8 @@ public:
         return hasNextSongAtomic_.load(std::memory_order_relaxed);
     }
     bool isAudioDeviceOpen() const {
-        return deviceManager_.getCurrentAudioDevice() != nullptr;
+        auto* dev = deviceManager_.getCurrentAudioDevice();
+        return dev != nullptr && dev->isOpen();
     }
     void setPreserveCrossfadeOnNextLoad(bool preserve) {
         preserveCrossfadeOnNextLoad_.store(preserve, std::memory_order_relaxed);
@@ -205,6 +232,7 @@ public:
         std::vector<double> barPositions;       // Normalized [0..1] X positions for audio bars 0..trackBarCount (empty = uniform)
         double waveformStartFraction = 0.0;     // Normalized horizontal start offset of WAV sample 0 relative to audio Bar 1
         double waveformDurationFraction = 1.0;  // Normalized [0..1] fraction of track area occupied by audio file
+        std::vector<std::pair<int, std::string>> meterChanges; // (0-indexed audio bar, time signature label)
     };
 
     uint64_t getWaveformVersion() const { return waveformVersion_.load(std::memory_order_relaxed); }
@@ -214,6 +242,7 @@ public:
     int getTrackBarCount() const;
     bool hasLeadingCountSection() const { return hasLeadingCountSection_.load(std::memory_order_relaxed); }
     bool hasTempoAutomation() const { return hasTempoAutomation_.load(std::memory_order_relaxed); }
+    bool hasMeterChanges() const { return hasMeterChanges_.load(std::memory_order_relaxed); }
 
     // Metering
     std::vector<float> getOutputPeaks();
@@ -224,6 +253,7 @@ public:
     int getBeatsPerBar() const { return metronome_.getBeatsPerBar(); }
     double getTotalBarsElapsed() const { return metronome_.getTotalBarsElapsed(); }
     bool isCompoundMeter() const { return metronome_.isCompoundMeter(); }
+    std::string getCurrentTimeSignature() const { return metronome_.getCurrentTimeSignature(); }
 
     // AudioIODeviceCallback overrides
     void audioDeviceIOCallbackWithContext(const float* const* inputChannelData,
@@ -311,6 +341,13 @@ private:
     std::atomic<bool> isSectionStartCountInAtomic_{false};
     std::atomic<bool> clickLoopEnabled_{true};
     std::atomic<bool> clickRestartQueued_{false};
+    std::atomic<bool> goToClickPending_{false};
+    std::atomic<int> goToClickTargetBarAtomic_{-1};
+    std::atomic<bool> pendingGoToClickNotify_{false};
+    int64_t goToClickFadeStartFrame_ = 0;
+    int64_t goToClickTargetFrame_ = 0;
+    int revertedClickLoopBpm_ = 120;
+    std::string revertedClickLoopTimeSig_ = "4/4";
     std::atomic<int> transitionModeAtomic_{0};
     std::atomic<int> transitionCrossfadeBarsAtomic_{1};
     std::atomic<bool> hasNextSongAtomic_{false};
@@ -324,6 +361,7 @@ private:
     std::atomic<int> originalTrackTempo_{120};
     std::atomic<double> cachedTrackDurationBars_{0.0};
     std::atomic<bool> hasTempoAutomation_{false};
+    std::atomic<bool> hasMeterChanges_{false};
 
     std::vector<TempoPoint> activeTempoPoints_;
     double activeAudioAnchorSeconds_ = 0.0;
@@ -392,6 +430,7 @@ private:
         std::string voice;
         std::string text;
         int sampleRate = 44100;
+        bool playWhenReady = true;
     };
     struct GuideCueSynthJob {
         std::string voiceId;
@@ -415,6 +454,7 @@ private:
     bool ttsShuttingDown_ = false;
     std::string announcementVoice_ = "af_heart";
     std::optional<PendingTtsJob> pendingTtsJob_;
+    std::deque<PendingTtsJob> prewarmTtsQueue_;
     std::deque<GuideCueSynthJob> guideCueQueue_;
     std::set<std::string> queuedGuideCuePaths_;
     std::optional<GuideVoicePreloadJob> activePreloadJob_;
@@ -450,6 +490,8 @@ private:
     void armPreSongLoopLocked();
     void clearQueuedSectionLocked();
     void clearSelectedStartSectionLocked();
+    void clearGoToClickLocked();
+    void executeGoToClickAtBoundaryLocked(bool& shouldTriggerAsync);
     void renderSegmentLocked(int scratchOffset,
                              int segmentSamples,
                              int numOutputChannels,
@@ -481,6 +523,27 @@ private:
     std::vector<std::string> anchorPreviewCachePaths_;
     double anchorPreviewCacheSampleRate_ = 0.0;
     std::shared_ptr<const juce::AudioBuffer<float>> anchorPreviewCacheAudio_;
+
+    bool openAudioDevice_ = true;
+    mutable std::mutex deviceStateMutex_;
+    bool followSystemDefaultOutput_ = true;
+    std::string preferredOutputDeviceName_;
+    std::vector<std::string> lastKnownOutputDevices_;
+    std::string lastKnownSystemDefaultDevice_;
+    std::string lastActiveOutputDeviceName_;
+    int lastActiveOutputChannels_ = 0;
+    bool reconcilingAudioDevice_ = false;
+    std::atomic<bool> pendingDeviceReconcile_{false};
+    std::atomic<bool> delayedReconcileScheduled_{false};
+    std::shared_ptr<std::atomic<bool>> aliveFlag_ = std::make_shared<std::atomic<bool>>(true);
+    bool coreAudioListenersInstalled_ = false;
+
+    void changeListenerCallback(juce::ChangeBroadcaster* source) override;
+    void installCoreAudioDeviceListeners();
+    void removeCoreAudioDeviceListeners();
+    void scheduleDelayedDeviceReconcile();
+    bool openOutputDeviceByName(const std::string& deviceName, int preferredChannels);
+    bool reconcileAudioOutputDevice(bool forceNotify);
 
     void loadEmbeddedAssets();
     void loadEmbeddedClicksLocked();

@@ -21,6 +21,12 @@ void Metronome::reset() {
     currentBar_ = 0;
     overrideAnnouncementBar_ = -1;
     overrideAnnouncementKey_.clear();
+    suppressGuideCues_ = false;
+    const auto m = tempoMap_.getMeterAtBar(0);
+    beatsPerBar_ = m.beatsPerBar;
+    isCompoundAtomic_.store(m.isCompound, std::memory_order_relaxed);
+    currentMeterNumAtomic_.store(m.beatsPerBar, std::memory_order_relaxed);
+    currentMeterDenAtomic_.store(m.beatDivision, std::memory_order_relaxed);
     totalBarsElapsed_.store(0.0, std::memory_order_relaxed);
     activeSamples_.clear();
 }
@@ -37,12 +43,52 @@ void Metronome::jumpToFrame(int64_t newFrame) {
 
     metronomeFrame_ = clampedFrame;
     const double pulse = tempoMap_.frameToPulse(metronomeFrame_);
-    const int64_t beatIndex = std::max<int64_t>(0, static_cast<int64_t>(std::floor(pulse + 1e-6)));
-    currentBar_ = static_cast<int>(beatIndex / std::max(1, pulseCountPerBar_));
-    currentBeatInBar_ = static_cast<int>(beatIndex % std::max(1, pulseCountPerBar_));
+    int barIdx = 0;
+    double beatZero = 0.0;
+    TempoMap::MeterInfo activeMeter;
+    tempoMap_.pulseToBarAndBeat(pulse, barIdx, beatZero, &activeMeter);
+    currentBar_ = barIdx;
+    currentBeatInBar_ = std::clamp(static_cast<int>(std::floor(beatZero + 1e-6)), 0, std::max(0, activeMeter.pulseCountPerBar - 1));
+    beatsPerBar_ = activeMeter.beatsPerBar;
+    isCompoundAtomic_.store(activeMeter.isCompound, std::memory_order_relaxed);
+    currentMeterNumAtomic_.store(activeMeter.beatsPerBar, std::memory_order_relaxed);
+    currentMeterDenAtomic_.store(activeMeter.beatDivision, std::memory_order_relaxed);
 
-    totalBarsElapsed_.store(pulse / static_cast<double>(std::max(1, pulseCountPerBar_)),
+    totalBarsElapsed_.store(tempoMap_.pulseToBarDouble(pulse),
                             std::memory_order_relaxed);
+}
+
+void Metronome::enterClickLoopAtCurrentBar(int lockedBpm, const std::string& lockedTimeSig) {
+    const int64_t oldFrame = metronomeFrame_;
+    const int clampedBpm = std::clamp(lockedBpm > 0 ? lockedBpm : tempo_, 20, 300);
+
+    useSectionCountIn_ = false;
+    suppressGuideCues_ = false;
+    overrideAnnouncementBar_ = -1;
+    overrideAnnouncementKey_.clear();
+    tempo_ = clampedBpm;
+    baseTempo_ = clampedBpm;
+    timeSignature_ = lockedTimeSig.empty() ? "4/4" : lockedTimeSig;
+    tempoPoints_.clear();
+
+    updateTimingParameters();
+
+    // Jump straight to Bar 2 (post-count-in looping bar) so Click Loop plays immediately on Beat 1 with no count-in
+    const int64_t bar2Frame = std::max<int64_t>(0, tempoMap_.barToFrame(2.0));
+    const int64_t delta = bar2Frame - oldFrame;
+    for (auto& sample : activeSamples_) {
+        sample.startFrame += delta;
+    }
+
+    metronomeFrame_ = bar2Frame;
+    const auto activeMeter = tempoMap_.getMeterAtBar(2);
+    currentBar_ = 2;
+    currentBeatInBar_ = 0;
+    beatsPerBar_ = activeMeter.beatsPerBar;
+    isCompoundAtomic_.store(activeMeter.isCompound, std::memory_order_relaxed);
+    currentMeterNumAtomic_.store(activeMeter.beatsPerBar, std::memory_order_relaxed);
+    currentMeterDenAtomic_.store(activeMeter.beatDivision, std::memory_order_relaxed);
+    totalBarsElapsed_.store(2.0, std::memory_order_relaxed);
 }
 
 void Metronome::setTempo(int tempo) {
@@ -53,7 +99,7 @@ void Metronome::setTempo(int tempo) {
     const double prevBars = tempoMap_.frameToBarDouble(oldFrame);
 
     tempo_ = clamped;
-    if (tempoPoints_.empty()) {
+    if (!tempoMap_.hasTempoAutomation()) {
         baseTempo_ = clamped;
     }
     updateTimingParameters();
@@ -66,10 +112,17 @@ void Metronome::setTempo(int tempo) {
         }
         metronomeFrame_ = newFrame;
         const double pulse = tempoMap_.frameToPulse(metronomeFrame_);
-        const int64_t beatIndex = std::max<int64_t>(0, static_cast<int64_t>(std::floor(pulse + 1e-6)));
-        currentBar_ = static_cast<int>(beatIndex / std::max(1, pulseCountPerBar_));
-        currentBeatInBar_ = static_cast<int>(beatIndex % std::max(1, pulseCountPerBar_));
-        totalBarsElapsed_.store(pulse / static_cast<double>(std::max(1, pulseCountPerBar_)),
+        int barIdx = 0;
+        double beatZero = 0.0;
+        TempoMap::MeterInfo activeMeter;
+        tempoMap_.pulseToBarAndBeat(pulse, barIdx, beatZero, &activeMeter);
+        currentBar_ = barIdx;
+        currentBeatInBar_ = std::clamp(static_cast<int>(std::floor(beatZero + 1e-6)), 0, std::max(0, activeMeter.pulseCountPerBar - 1));
+        beatsPerBar_ = activeMeter.beatsPerBar;
+        isCompoundAtomic_.store(activeMeter.isCompound, std::memory_order_relaxed);
+        currentMeterNumAtomic_.store(activeMeter.beatsPerBar, std::memory_order_relaxed);
+        currentMeterDenAtomic_.store(activeMeter.beatDivision, std::memory_order_relaxed);
+        totalBarsElapsed_.store(tempoMap_.pulseToBarDouble(pulse),
                                 std::memory_order_relaxed);
     }
 }
@@ -91,10 +144,17 @@ void Metronome::setTempoMap(int baseTempo, const std::vector<TempoPoint>& points
         }
         metronomeFrame_ = newFrame;
         const double pulse = tempoMap_.frameToPulse(metronomeFrame_);
-        const int64_t beatIndex = std::max<int64_t>(0, static_cast<int64_t>(std::floor(pulse + 1e-6)));
-        currentBar_ = static_cast<int>(beatIndex / std::max(1, pulseCountPerBar_));
-        currentBeatInBar_ = static_cast<int>(beatIndex % std::max(1, pulseCountPerBar_));
-        totalBarsElapsed_.store(pulse / static_cast<double>(std::max(1, pulseCountPerBar_)),
+        int barIdx = 0;
+        double beatZero = 0.0;
+        TempoMap::MeterInfo activeMeter;
+        tempoMap_.pulseToBarAndBeat(pulse, barIdx, beatZero, &activeMeter);
+        currentBar_ = barIdx;
+        currentBeatInBar_ = std::clamp(static_cast<int>(std::floor(beatZero + 1e-6)), 0, std::max(0, activeMeter.pulseCountPerBar - 1));
+        beatsPerBar_ = activeMeter.beatsPerBar;
+        isCompoundAtomic_.store(activeMeter.isCompound, std::memory_order_relaxed);
+        currentMeterNumAtomic_.store(activeMeter.beatsPerBar, std::memory_order_relaxed);
+        currentMeterDenAtomic_.store(activeMeter.beatDivision, std::memory_order_relaxed);
+        totalBarsElapsed_.store(tempoMap_.pulseToBarDouble(pulse),
                                 std::memory_order_relaxed);
     }
 }
@@ -233,6 +293,9 @@ void Metronome::clearQueuedAnnouncementOverride() {
 }
 
 std::string Metronome::getScheduledGuideCueForBeat(int bar, int beatInBar) const {
+    if (suppressGuideCues_) {
+        return "";
+    }
     static const char* countWords[12] = {
         "one", "two", "three", "four", "five", "six",
         "seven", "eight", "nine", "ten", "eleven", "twelve"
@@ -279,7 +342,11 @@ std::string Metronome::getCountInVoiceWordForBeat(int bar, int beatInBar) const 
         int localBar = curBar - w.startBar;
         if (localBar < 0 || localBar >= w.lengthBars) return "";
 
-        if (pulseCountPerBar_ == 4) {
+        const auto barMeter = tempoMap_.getMeterAtBar(curBar);
+        const int barPulses = barMeter.pulseCountPerBar;
+        const bool barCompound = barMeter.isCompound;
+
+        if (barPulses == 4) {
             if (w.lengthBars == 1) {
                 const char* oneBar[4] = { "one", "two", "three", "four" };
                 return (curBeatInBar >= 0 && curBeatInBar < 4) ? oneBar[curBeatInBar] : "";
@@ -295,7 +362,7 @@ std::string Metronome::getCountInVoiceWordForBeat(int bar, int beatInBar) const 
             return "";
         }
 
-        if (isCompound_ && pulseCountPerBar_ == 6) {
+        if (barCompound && barPulses == 6) {
             if (w.lengthBars == 1) {
                 const char* oneBar[6] = { "one", "two", "three", "four", "five", "six" };
                 return (curBeatInBar >= 0 && curBeatInBar < 6) ? oneBar[curBeatInBar] : "";
@@ -314,7 +381,7 @@ std::string Metronome::getCountInVoiceWordForBeat(int bar, int beatInBar) const 
             return "";
         }
 
-        if (isCompound_ && pulseCountPerBar_ == 12) {
+        if (barCompound && barPulses == 12) {
             if (w.lengthBars == 1) {
                 const char* oneBar[12] = {
                     "one", "two", "three", "four", "five", "six",
@@ -429,15 +496,23 @@ void Metronome::updateTimingParameters() {
                                      ? (effectiveLeadingPreSong + effectivePostPreSongCount)
                                      : std::max(2, effectiveLeadingCount);
 
-    const double effectiveBase = tempoPoints_.empty()
+    const bool hasTempoPoints = std::any_of(tempoPoints_.begin(), tempoPoints_.end(),
+                                            [](const TempoPoint& p) { return p.hasTempoChange(); });
+    const double effectiveBase = !hasTempoPoints
                                      ? static_cast<double>(std::max(1, tempo_))
                                      : static_cast<double>(std::max(1, baseTempo_));
-    const double scale = tempoPoints_.empty()
+    const double scale = !hasTempoPoints
                              ? 1.0
                              : (static_cast<double>(std::max(1, tempo_)) / effectiveBase);
 
     tempoMap_.rebuild(sampleRate_, effectiveBase, scale, timeSignature_, prependedCountBars, tempoPoints_);
     originalTempoMap_.rebuild(sampleRate_, effectiveBase, 1.0, timeSignature_, prependedCountBars, tempoPoints_);
+
+    const auto curBarMeter = tempoMap_.getMeterAtBar(currentBar_);
+    beatsPerBar_ = curBarMeter.beatsPerBar;
+    isCompoundAtomic_.store(curBarMeter.isCompound, std::memory_order_relaxed);
+    currentMeterNumAtomic_.store(curBarMeter.beatsPerBar, std::memory_order_relaxed);
+    currentMeterDenAtomic_.store(curBarMeter.beatDivision, std::memory_order_relaxed);
 
     totalCountInFrames_ = tempoMap_.barToFrame(static_cast<double>(initialCountBars));
     int64_t framesPerBar = std::max<int64_t>(1, beatFrames_ * pulseCountPerBar_);
@@ -465,15 +540,23 @@ void Metronome::renderBlock(juce::AudioBuffer<float>& outputBuffer, int startSam
 
     for (int64_t beatIndex = firstBeatIndex; beatIndex <= lastBeatIndex; ++beatIndex) {
         int64_t beatStart = tempoMap_.pulseToFrame(static_cast<double>(beatIndex));
-        int beatInBar = static_cast<int>(beatIndex % pulseCountPerBar_);
+        int beatBar = 0;
+        double beatZero = 0.0;
+        TempoMap::MeterInfo beatMeter;
+        tempoMap_.pulseToBarAndBeat(static_cast<double>(beatIndex), beatBar, beatZero, &beatMeter);
+        int beatInBar = std::clamp(static_cast<int>(std::floor(beatZero + 1e-6)), 0, std::max(0, beatMeter.pulseCountPerBar - 1));
 
         if (beatStart >= blockStart && beatStart < blockEnd) {
             currentBeatInBar_ = beatInBar;
-            currentBar_ = static_cast<int>(beatIndex / pulseCountPerBar_);
+            currentBar_ = beatBar;
+            beatsPerBar_ = beatMeter.beatsPerBar;
+            isCompoundAtomic_.store(beatMeter.isCompound, std::memory_order_relaxed);
+            currentMeterNumAtomic_.store(beatMeter.beatsPerBar, std::memory_order_relaxed);
+            currentMeterDenAtomic_.store(beatMeter.beatDivision, std::memory_order_relaxed);
 
-            const bool isSixEight = isCompound_ && pulseCountPerBar_ == 6;
-            const bool isAccent = enableAccent_ && ((isCompound_ && !isSixEight) ? (beatInBar % 3 == 0) : (beatInBar == 0));
-            const bool isCompoundSubdivision = isCompound_ && (beatInBar % 3 != 0);
+            const bool isSixEight = beatMeter.isCompound && beatMeter.pulseCountPerBar == 6;
+            const bool isAccent = enableAccent_ && ((beatMeter.isCompound && !isSixEight) ? (beatInBar % 3 == 0) : (beatInBar == 0));
+            const bool isCompoundSubdivision = beatMeter.isCompound && (beatInBar % 3 != 0);
             if (numOutputChannels > 0) {
                 if (isAccent) {
                     if (accentClick_.getNumSamples() > 0) {
@@ -527,7 +610,7 @@ void Metronome::renderBlock(juce::AudioBuffer<float>& outputBuffer, int startSam
 
         // Eighth & sixteenth click subdivisions inside this beat
         if (numOutputChannels > 0 && (enableEighths_ || enableSixteenths_)) {
-            if (isCompound_) {
+            if (beatMeter.isCompound) {
                 // Compound meter (6/8, 12/8): 1 pulse is 1 eighth note; split in half for sixteenths
                 if (enableSixteenths_) {
                     int64_t subPos = tempoMap_.pulseToFrame(static_cast<double>(beatIndex) + 0.5);

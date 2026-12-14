@@ -365,19 +365,29 @@ SettingsView::SettingsView(DatabaseService& db,
     setupField(deviceLabel_);
     addAndMakeVisible(deviceBox_);
     deviceBox_.onChange = [this]() {
-        auto name = deviceBox_.getText().toStdString();
-        if (!name.empty()) {
-            audioEngine_.selectOutputDevice(name);
-            saveSetting("audio.device", name);
-            channelCountLabel_.setText("Available Channels: " + juce::String(audioEngine_.getCurrentOutputChannels()),
-                                       juce::dontSendNotification);
+        const int selId = deviceBox_.getSelectedId();
+        if (selId == 1) {
+            audioEngine_.setFollowSystemDefaultOutput(true);
+            saveSetting("audio.output_mode", "system_default");
+            saveSetting("audio.device", "");
             applySavedChannelRouting();
+            populateDevices();
+        } else if (selId >= 100) {
+            const size_t idx = static_cast<size_t>(selId - 100);
+            if (idx < cachedOutputDeviceNames_.size()) {
+                const std::string& name = cachedOutputDeviceNames_[idx];
+                audioEngine_.selectOutputDevice(name);
+                saveSetting("audio.output_mode", "manual");
+                saveSetting("audio.device", name);
+                applySavedChannelRouting();
+                populateDevices();
+            }
         }
     };
 
     refreshDevicesButton_.onClick = [this]() {
-        populateDevices();
-        applySavedChannelRouting();
+        audioEngine_.checkForAudioDeviceChanges(true);
+        refreshAudioDeviceState();
     };
     addAndMakeVisible(refreshDevicesButton_);
 
@@ -1023,19 +1033,72 @@ void SettingsView::handlePreloadSelectedGuideVoice() {
         });
 }
 
+void SettingsView::refreshAudioDeviceState() {
+    populateDevices();
+    applySavedChannelRouting();
+}
+
 void SettingsView::populateDevices() {
     deviceBox_.clear(juce::dontSendNotification);
+    cachedOutputDeviceNames_.clear();
+
     auto devices = audioEngine_.getAvailableOutputDevices();
+    const std::string sysDefault = audioEngine_.getSystemDefaultOutputDeviceName();
+    const std::string activeName = audioEngine_.getCurrentOutputDeviceName();
+    const bool followSystem = audioEngine_.isFollowingSystemDefaultOutput();
+    const std::string preferredName = audioEngine_.getPreferredOutputDeviceName();
+
+    juce::String sysLabel = "System Default";
+    if (!sysDefault.empty()) {
+        sysLabel += " (" + juce::String::fromUTF8(sysDefault.c_str()) + ")";
+    }
+    deviceBox_.addItem(sysLabel, 1);
+    if (!devices.empty()) {
+        deviceBox_.addSeparator();
+    }
+
     int selId = 1;
+    bool preferredFound = false;
     for (size_t i = 0; i < devices.size(); ++i) {
-        deviceBox_.addItem(devices[i].name, static_cast<int>(i + 1));
-        if (devices[i].isDefault) {
-            selId = static_cast<int>(i + 1);
+        const int itemId = 100 + static_cast<int>(i);
+        cachedOutputDeviceNames_.push_back(devices[i].name);
+        deviceBox_.addItem(juce::String::fromUTF8(devices[i].name.c_str()), itemId);
+        if (!followSystem && !preferredName.empty() && devices[i].name == preferredName) {
+            selId = itemId;
+            preferredFound = true;
         }
     }
+
+    if (!followSystem && !preferredName.empty() && !preferredFound) {
+        const int missingId = 9999;
+        deviceBox_.addSeparator();
+        deviceBox_.addItem(juce::String::fromUTF8(preferredName.c_str()) + " (Disconnected)", missingId);
+        selId = missingId;
+    }
+
     deviceBox_.setSelectedId(selId, juce::dontSendNotification);
-    channelCountLabel_.setText("Available Channels: " + juce::String(audioEngine_.getCurrentOutputChannels()),
-                               juce::dontSendNotification);
+
+    const int chCount = audioEngine_.getCurrentOutputChannels();
+    if (activeName.empty()) {
+        channelCountLabel_.setColour(juce::Label::textColourId, AppTheme::warningAmber);
+        channelCountLabel_.setText("No audio output device available (will auto-connect when plugged in)",
+                                   juce::dontSendNotification);
+    } else if (followSystem) {
+        channelCountLabel_.setColour(juce::Label::textColourId, AppTheme::accentGreen);
+        channelCountLabel_.setText("Active: " + juce::String::fromUTF8(activeName.c_str()) +
+                                       " (" + juce::String(chCount) + " ch) - Following macOS System Audio",
+                                   juce::dontSendNotification);
+    } else if (!preferredFound && !preferredName.empty()) {
+        channelCountLabel_.setColour(juce::Label::textColourId, AppTheme::warningAmber);
+        channelCountLabel_.setText("Using fallback: " + juce::String::fromUTF8(activeName.c_str()) +
+                                       " (" + juce::String(chCount) + " ch) - Waiting for " +
+                                       juce::String::fromUTF8(preferredName.c_str()),
+                                   juce::dontSendNotification);
+    } else {
+        channelCountLabel_.setColour(juce::Label::textColourId, AppTheme::accentGreen);
+        channelCountLabel_.setText("Available Channels: " + juce::String(chCount),
+                                   juce::dontSendNotification);
+    }
 }
 
 void SettingsView::applySavedChannelRouting() {

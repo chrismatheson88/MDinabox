@@ -33,6 +33,7 @@ public:
     void selectTab(SettingsTab tab);
     SettingsTab getActiveTab() const { return activeTab_; }
     void refreshSettings();
+    void refreshAudioDeviceState();
     void refreshMidiDeviceState();
     void refreshStageDisplayStatus();
     void addOptionalControlRow(ControlAction action);
@@ -74,6 +75,7 @@ private:
     juce::Label deviceSectionLabel_{{}, "AUDIO OUTPUT DEVICE"};
     juce::Label deviceLabel_{{}, "Output Device:"};
     juce::ComboBox deviceBox_;
+    std::vector<std::string> cachedOutputDeviceNames_;
     juce::TextButton refreshDevicesButton_{"Refresh"};
     juce::Label channelCountLabel_;
 

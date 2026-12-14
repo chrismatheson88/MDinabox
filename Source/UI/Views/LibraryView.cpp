@@ -824,8 +824,25 @@ void LibraryView::updateAttachmentStatusAndButtons() {
                   juce::String(totalBars) + " bars)";
     }
     if (!arr.tempoPoints.empty()) {
-        status += "  |  " + juce::String(arr.tempoPoints.size()) +
-                  (arr.tempoPoints.size() == 1 ? " tempo change" : " tempo changes");
+        int tempoCount = 0;
+        int meterCount = 0;
+        for (const auto& pt : arr.tempoPoints) {
+            if (pt.hasTempoChange()) ++tempoCount;
+            if (pt.hasTimeSignatureChange()) ++meterCount;
+        }
+        juce::String tmSummary;
+        if (tempoCount > 0) {
+            tmSummary += juce::String(tempoCount) + " tempo";
+        }
+        if (meterCount > 0) {
+            if (tmSummary.isNotEmpty()) tmSummary += ", ";
+            tmSummary += juce::String(meterCount) + " meter";
+        }
+        if (tmSummary.isEmpty()) {
+            tmSummary = juce::String(arr.tempoPoints.size());
+        }
+        status += "  |  " + tmSummary +
+                  ((tempoCount + meterCount == 1) ? " change" : " changes");
     }
     if (arr.audioAnchorSeconds > 1e-4 || arr.audioAnchorBar > 1) {
         status += "  |  Anchor: Bar " + juce::String(std::max(1, arr.audioAnchorBar)) +
@@ -1089,11 +1106,14 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                 timeSigBox_.addItem(s, sid++);
             }
             if (!initialArr.timeSignature.empty()) {
-                timeSigBox_.setText(initialArr.timeSignature, juce::dontSendNotification);
+                selectOrAddTimeSignature(timeSigBox_, initialArr.timeSignature);
             } else {
                 timeSigBox_.setSelectedId(1, juce::dontSendNotification);
             }
-            timeSigBox_.onChange = [this]() { syncAnchorWaveformMusicalContext(); };
+            timeSigBox_.onChange = [this]() {
+                updateSummary();
+                syncAnchorWaveformMusicalContext();
+            };
             addAndMakeVisible(timeSigBox_);
 
             currentTracksHeaderLabel_.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::bold)));
@@ -1171,6 +1191,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             setupColHdr(tempoColNumLabel_, juce::Justification::centredLeft);
             setupColHdr(tempoColPosLabel_, juce::Justification::centredLeft);
             setupColHdr(tempoColBpmLabel_, juce::Justification::centredLeft);
+            setupColHdr(tempoColMeterLabel_, juce::Justification::centredLeft);
             setupColHdr(tempoColTransLabel_, juce::Justification::centredRight);
 
             rowsContent_ = std::make_unique<RowsContainer>(*this);
@@ -1256,6 +1277,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                 selectedTempoRow_ = -1;
                 refreshTempoRowsLayout(false);
                 updateSummary();
+                syncAnchorWaveformMusicalContext();
             };
             addAndMakeVisible(removeTempoButton_);
 
@@ -1265,9 +1287,10 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                 tempoPoints_.clear();
                 selectedTempoRow_ = -1;
                 tempoStatusLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
-                tempoStatusLabel_.setText("Cleared tempo map (using constant base tempo).", juce::dontSendNotification);
+                tempoStatusLabel_.setText("Cleared tempo & meter changes (using base tempo & time signature).", juce::dontSendNotification);
                 refreshTempoRowsLayout(false);
                 updateSummary();
+                syncAnchorWaveformMusicalContext();
             };
             addAndMakeVisible(clearTempoButton_);
 
@@ -1441,11 +1464,11 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
 
             // Tabs row + right-aligned summary
             auto tabRow = area.removeFromTop(26);
-            sectionsTabButton_.setBounds(tabRow.removeFromLeft(140));
+            sectionsTabButton_.setBounds(tabRow.removeFromLeft(134));
             tabRow.removeFromLeft(5);
-            tempoTabButton_.setBounds(tabRow.removeFromLeft(120));
+            tempoTabButton_.setBounds(tabRow.removeFromLeft(144));
             tabRow.removeFromLeft(5);
-            anchorTabButton_.setBounds(tabRow.removeFromLeft(134));
+            anchorTabButton_.setBounds(tabRow.removeFromLeft(128));
             tabRow.removeFromLeft(8);
             summaryLabel_.setBounds(tabRow);
 
@@ -1479,8 +1502,9 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                 {
                     auto tpCols = colRow;
                     tempoColNumLabel_.setBounds(tpCols.removeFromLeft(34));
-                    tempoColPosLabel_.setBounds(tpCols.removeFromLeft(152));
-                    tempoColBpmLabel_.setBounds(tpCols.removeFromLeft(116));
+                    tempoColPosLabel_.setBounds(tpCols.removeFromLeft(134));
+                    tempoColBpmLabel_.setBounds(tpCols.removeFromLeft(102));
+                    tempoColMeterLabel_.setBounds(tpCols.removeFromLeft(72));
                     tempoColTransLabel_.setBounds(tpCols.withTrimmedRight(10));
                 }
 
@@ -2166,6 +2190,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                 setupTinyLbl(barLbl_);
                 setupTinyLbl(beatLbl_);
                 setupTinyLbl(bpmLbl_);
+                setupTinyLbl(meterLbl_);
 
                 barEd_.setJustification(juce::Justification::centred);
                 barEd_.setInputRestrictions(4, "0123456789");
@@ -2187,12 +2212,28 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
 
                 bpmEd_.setJustification(juce::Justification::centred);
                 bpmEd_.setInputRestrictions(6, "0123456789.");
-                bpmEd_.setTextToShowWhenEmpty("BPM", AppTheme::textMuted.withAlpha(0.55f));
+                bpmEd_.setTextToShowWhenEmpty("Keep", AppTheme::textMuted.withAlpha(0.55f));
+                bpmEd_.onTextChange = [this]() { updateRampEditorState(); };
                 bpmEd_.onReturnKey = [this]() { owner_.submitTempoInlineRow(); };
                 bpmEd_.onEscapeKey = [this]() {
                     if (owner_.editingTempoRow_ >= 0) owner_.cancelTempoInlineEdit(true);
                 };
                 addAndMakeVisible(bpmEd_);
+
+                meterBox_.addItem("Keep", 1);
+                const char* meterOpts[] = { "4/4", "3/4", "2/4", "6/8", "12/8", "5/4", "7/8" };
+                int mid = 2;
+                for (const char* m : meterOpts) {
+                    meterBox_.addItem(m, mid++);
+                }
+                meterBox_.setSelectedId(1, juce::dontSendNotification);
+                meterBox_.onChange = [this]() {
+                    if (meterBox_.getSelectedId() > 1) {
+                        beatEd_.setText("1", false);
+                    }
+                    updateRampEditorState();
+                };
+                addAndMakeVisible(meterBox_);
 
                 curveBox_.addItem("Ramp", 1);
                 curveBox_.addItem("Step", 2);
@@ -2234,16 +2275,24 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                 return juce::String(s);
             }
 
+            bool hasTempoInput() const { return bpmEd_.getText().trim().isNotEmpty(); }
+            std::string getTimeSignatureValue() const {
+                if (meterBox_.getSelectedId() <= 1) return {};
+                return meterBox_.getText().trim().toStdString();
+            }
             bool hasDraftEntry() const {
-                return barEd_.getText().trim().isNotEmpty() && bpmEd_.getText().trim().isNotEmpty();
+                return barEd_.getText().trim().isNotEmpty() &&
+                       (hasTempoInput() || !getTimeSignatureValue().empty());
             }
             int getBarValue() const { return barEd_.getText().trim().getIntValue(); }
             double getBeatValue() const {
                 auto t = beatEd_.getText().trim();
                 return t.isEmpty() ? 1.0 : t.getDoubleValue();
             }
-            double getBpmValue() const { return bpmEd_.getText().trim().getDoubleValue(); }
-            bool isRampSelected() const { return curveBox_.getSelectedId() == 1; }
+            double getBpmValue() const {
+                return hasTempoInput() ? bpmEd_.getText().trim().getDoubleValue() : 0.0;
+            }
+            bool isRampSelected() const { return hasTempoInput() && curveBox_.getSelectedId() == 1; }
             double getRampBarsValue() const {
                 if (!isRampSelected()) return 0.0;
                 return rampBarsEd_.getText().trim().getDoubleValue();
@@ -2252,7 +2301,16 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             void setPointValues(const TempoPoint& pt) {
                 barEd_.setText(juce::String(std::max(1, pt.bar)), false);
                 beatEd_.setText(formatCleanDecimal(std::max(1.0, pt.beat)), false);
-                bpmEd_.setText(formatCleanDecimal(pt.bpm), false);
+                if (pt.hasTempoChange()) {
+                    bpmEd_.setText(formatCleanDecimal(pt.bpm), false);
+                } else {
+                    bpmEd_.setText("", false);
+                }
+                if (pt.hasTimeSignatureChange()) {
+                    ArrangementDialogContent::selectOrAddTimeSignature(meterBox_, pt.timeSignature);
+                } else {
+                    meterBox_.setSelectedId(1, juce::dontSendNotification);
+                }
                 if (pt.isRamp()) {
                     curveBox_.setSelectedId(1, juce::dontSendNotification);
                     rampBarsEd_.setText(formatCleanDecimal(pt.rampBars), false);
@@ -2267,6 +2325,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                 barEd_.setText("", false);
                 beatEd_.setText("1", false);
                 bpmEd_.setText("", false);
+                meterBox_.setSelectedId(1, juce::dontSendNotification);
                 curveBox_.setSelectedId(1, juce::dontSendNotification);
                 rampBarsEd_.setText("4", false);
                 updateRampEditorState();
@@ -2286,6 +2345,8 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                 } else if (col == 2 && isRampSelected()) {
                     rampBarsEd_.grabKeyboardFocus();
                     rampBarsEd_.selectAll();
+                } else if (col == 3) {
+                    meterBox_.grabKeyboardFocus();
                 } else {
                     barEd_.grabKeyboardFocus();
                     barEd_.selectAll();
@@ -2293,13 +2354,19 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             }
 
             void updateRampEditorState() {
-                const bool ramp = isRampSelected();
+                const bool hasTempo = hasTempoInput();
+                const bool hasMeter = !getTimeSignatureValue().empty();
+                curveBox_.setEnabled(hasTempo);
+                curveBox_.setAlpha(hasTempo ? 1.0f : 0.38f);
+                const bool ramp = hasTempo && curveBox_.getSelectedId() == 1;
                 rampBarsEd_.setEnabled(ramp);
                 rampBarsEd_.setAlpha(ramp ? 1.0f : 0.38f);
                 barsUnitLbl_.setAlpha(ramp ? 1.0f : 0.38f);
                 if (ramp && rampBarsEd_.getText().trim().getDoubleValue() <= 0.0) {
                     rampBarsEd_.setText("4", false);
                 }
+                beatEd_.setEnabled(!hasMeter);
+                beatEd_.setAlpha(hasMeter ? 0.55f : 1.0f);
             }
 
             void layoutInlineRow() {
@@ -2308,28 +2375,33 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                 const int y = activeRow * kRowHeight;
                 auto row = juce::Rectangle<int>(0, y, getWidth(), kRowHeight).reduced(6, 4);
 
-                row.removeFromLeft(26); // Room for row number "N."
-                barLbl_.setBounds(row.removeFromLeft(24));
+                row.removeFromLeft(24); // Room for row number "N."
+                barLbl_.setBounds(row.removeFromLeft(22));
                 row.removeFromLeft(2);
-                barEd_.setBounds(row.removeFromLeft(44));
+                barEd_.setBounds(row.removeFromLeft(40));
+                row.removeFromLeft(4);
+
+                beatLbl_.setBounds(row.removeFromLeft(26));
+                row.removeFromLeft(2);
+                beatEd_.setBounds(row.removeFromLeft(34));
+                row.removeFromLeft(5);
+
+                bpmLbl_.setBounds(row.removeFromLeft(26));
+                row.removeFromLeft(2);
+                bpmEd_.setBounds(row.removeFromLeft(48));
+                row.removeFromLeft(5);
+
+                meterLbl_.setBounds(row.removeFromLeft(34));
+                row.removeFromLeft(2);
+                meterBox_.setBounds(row.removeFromLeft(70));
                 row.removeFromLeft(6);
 
-                beatLbl_.setBounds(row.removeFromLeft(30));
-                row.removeFromLeft(2);
-                beatEd_.setBounds(row.removeFromLeft(38));
-                row.removeFromLeft(8);
-
-                bpmLbl_.setBounds(row.removeFromLeft(30));
-                row.removeFromLeft(2);
-                bpmEd_.setBounds(row.removeFromLeft(52));
-                row.removeFromLeft(8);
-
-                auto addBounds = row.removeFromRight(58);
-                row.removeFromRight(6);
-                auto unitBounds = row.removeFromRight(32);
-                row.removeFromRight(3);
-                auto rampBounds = row.removeFromRight(42);
-                row.removeFromRight(6);
+                auto addBounds = row.removeFromRight(52);
+                row.removeFromRight(5);
+                auto unitBounds = row.removeFromRight(28);
+                row.removeFromRight(2);
+                auto rampBounds = row.removeFromRight(36);
+                row.removeFromRight(5);
                 auto curveBounds = row;
 
                 curveBox_.setBounds(curveBounds);
@@ -2341,6 +2413,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             void paint(juce::Graphics& g) override {
                 const int w = getWidth();
                 const int n = static_cast<int>(owner_.tempoPoints_.size());
+                const juce::Colour meterAccent(0xff38bdf8);
 
                 for (int i = 0; i < n; ++i) {
                     const int y = i * kRowHeight;
@@ -2364,26 +2437,52 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
 
                     if (!isEditingThis) {
                         juce::String posText = "Bar " + juce::String(pt.bar) + ", Beat " + formatCleanDecimal(pt.beat);
-                        g.setFont(juce::Font(12.5f, juce::Font::bold));
+                        g.setFont(juce::Font(12.0f, juce::Font::bold));
                         g.setColour(AppTheme::textLight);
-                        g.drawText(posText, 34, y, 152, kRowHeight, juce::Justification::centredLeft, true);
+                        g.drawText(posText, 34, y, 134, kRowHeight, juce::Justification::centredLeft, true);
 
-                        juce::String bpmText = juce::String::fromUTF8("\xE2\x86\x92 ") + formatCleanDecimal(pt.bpm) + " BPM";
-                        g.setFont(juce::Font(12.5f, juce::Font::bold));
-                        g.setColour(AppTheme::warningAmber);
-                        g.drawText(bpmText, 186, y, 116, kRowHeight, juce::Justification::centredLeft, true);
+                        if (pt.hasTempoChange()) {
+                            juce::String bpmText = juce::String::fromUTF8("\xE2\x86\x92 ") + formatCleanDecimal(pt.bpm) + " BPM";
+                            g.setFont(juce::Font(12.0f, juce::Font::bold));
+                            g.setColour(AppTheme::warningAmber);
+                            g.drawText(bpmText, 168, y, 102, kRowHeight, juce::Justification::centredLeft, true);
+                        } else {
+                            g.setFont(juce::Font(12.0f, juce::Font::plain));
+                            g.setColour(AppTheme::textMuted.withAlpha(0.55f));
+                            g.drawText(juce::String::fromUTF8("\xE2\x80\x94"), 168, y, 102, kRowHeight, juce::Justification::centredLeft, true);
+                        }
+
+                        if (pt.hasTimeSignatureChange()) {
+                            juce::Rectangle<float> pill(270.0f, static_cast<float>(y) + 7.0f, 52.0f, static_cast<float>(kRowHeight) - 14.0f);
+                            g.setColour(meterAccent.withAlpha(0.18f));
+                            g.fillRoundedRectangle(pill, 4.0f);
+                            g.setColour(meterAccent.withAlpha(0.75f));
+                            g.drawRoundedRectangle(pill, 4.0f, 1.0f);
+                            g.setFont(juce::Font(11.5f, juce::Font::bold));
+                            g.setColour(meterAccent.brighter(0.2f));
+                            g.drawText(juce::String::fromUTF8(pt.timeSignature.c_str()), pill, juce::Justification::centred, true);
+                        } else {
+                            g.setFont(juce::Font(12.0f, juce::Font::plain));
+                            g.setColour(AppTheme::textMuted.withAlpha(0.55f));
+                            g.drawText(juce::String::fromUTF8("\xE2\x80\x94"), 270, y, 72, kRowHeight, juce::Justification::centredLeft, true);
+                        }
 
                         juce::String transText;
-                        if (pt.isRamp()) {
-                            transText = "Ramp over " + formatCleanDecimal(pt.rampBars) +
-                                        (std::abs(pt.rampBars - 1.0) < 1e-4 ? " bar" : " bars");
-                            g.setColour(AppTheme::accentGreen);
+                        if (pt.hasTempoChange()) {
+                            if (pt.isRamp()) {
+                                transText = "Ramp over " + formatCleanDecimal(pt.rampBars) +
+                                            (std::abs(pt.rampBars - 1.0) < 1e-4 ? " bar" : " bars");
+                                g.setColour(AppTheme::accentGreen);
+                            } else {
+                                transText = "Instant (Step)";
+                                g.setColour(AppTheme::textMuted);
+                            }
                         } else {
-                            transText = "Instant (Step)";
-                            g.setColour(AppTheme::textMuted);
+                            transText = "Bar downbeat";
+                            g.setColour(meterAccent.withAlpha(0.85f));
                         }
                         g.setFont(juce::Font(11.5f, juce::Font::plain));
-                        g.drawText(transText, 304, y, std::max(0, w - 314), kRowHeight, juce::Justification::centredRight, true);
+                        g.drawText(transText, 342, y, std::max(0, w - 352), kRowHeight, juce::Justification::centredRight, true);
                     }
 
                     g.setColour(AppTheme::borderCol.withAlpha(0.55f));
@@ -2401,7 +2500,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                 if (!editorAtBottom) {
                     g.setFont(juce::Font(11.5f, juce::Font::italic));
                     g.setColour(AppTheme::textMuted.withAlpha(0.8f));
-                    g.drawText("Click here to add a new tempo change...", 34, nextY, w - 44, kRowHeight,
+                    g.drawText("Click here to add a tempo or meter change...", 34, nextY, w - 44, kRowHeight,
                                juce::Justification::centredLeft, true);
                 }
                 g.setColour(AppTheme::borderCol.withAlpha(0.45f));
@@ -2413,8 +2512,9 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                 const int clickedRow = e.y / kRowHeight;
                 if (clickedRow >= 0 && clickedRow < n) {
                     int focusCol = 0;
-                    if (e.x >= 186 && e.x < 304) focusCol = 1;
-                    else if (e.x >= 304) focusCol = 2;
+                    if (e.x >= 168 && e.x < 270) focusCol = 1;
+                    else if (e.x >= 270 && e.x < 342) focusCol = 3;
+                    else if (e.x >= 342) focusCol = 2;
                     owner_.beginTempoInlineEdit(clickedRow, focusCol);
                 } else {
                     owner_.commitTempoEditIfValid();
@@ -2438,6 +2538,8 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             juce::TextEditor beatEd_;
             juce::Label bpmLbl_{{}, "BPM"};
             juce::TextEditor bpmEd_;
+            juce::Label meterLbl_{{}, "Meter"};
+            juce::ComboBox meterBox_;
             juce::ComboBox curveBox_;
             juce::TextEditor rampBarsEd_;
             juce::Label barsUnitLbl_{{}, "bars"};
@@ -2504,7 +2606,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
         bool statusExpanded_ = false;
 
         juce::TextButton sectionsTabButton_{"Sections"};
-        juce::TextButton tempoTabButton_{"Tempo Map"};
+        juce::TextButton tempoTabButton_{"Tempo & Meter"};
         juce::TextButton anchorTabButton_{"Beat Grid"};
         juce::Label summaryLabel_;
 
@@ -2514,7 +2616,8 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
 
         juce::Label tempoColNumLabel_{{}, "#"};
         juce::Label tempoColPosLabel_{{}, "Start Position"};
-        juce::Label tempoColBpmLabel_{{}, "Target BPM"};
+        juce::Label tempoColBpmLabel_{{}, "Tempo"};
+        juce::Label tempoColMeterLabel_{{}, "Meter"};
         juce::Label tempoColTransLabel_{{}, "Transition"};
 
         SectionListViewport viewport_;
@@ -2548,11 +2651,28 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
         std::unique_ptr<juce::FileChooser> midiChooser_;
         std::function<void(SongArrangement, bool, const juce::String&)> onConfirm_;
 
+        static void selectOrAddTimeSignature(juce::ComboBox& box, const std::string& sig) {
+            juce::String target = juce::String::fromUTF8(sig.c_str()).trim();
+            if (target.isEmpty()) return;
+            for (int i = 0; i < box.getNumItems(); ++i) {
+                if (box.getItemText(i) == target) {
+                    box.setSelectedItemIndex(i, juce::dontSendNotification);
+                    return;
+                }
+            }
+            int nextId = 1;
+            for (int i = 0; i < box.getNumItems(); ++i) {
+                nextId = std::max(nextId, box.getItemId(i) + 1);
+            }
+            box.addItem(target, nextId);
+            box.setSelectedId(nextId, juce::dontSendNotification);
+        }
+
         void syncAnchorWaveformMusicalContext() {
             if (!anchorWaveform_) return;
             int bpm = tempoEditor_.getText().trim().getIntValue();
             if (bpm <= 0) bpm = 120;
-            anchorWaveform_->setMusicalContext(bpm, timeSigBox_.getText().toStdString(), sections_);
+            anchorWaveform_->setMusicalContext(bpm, timeSigBox_.getText().toStdString(), sections_, tempoPoints_);
         }
 
         void syncAnchorWaveformAudioFiles(const std::vector<std::string>& paths) {
@@ -2595,6 +2715,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             tempoColNumLabel_.setVisible(showTempo);
             tempoColPosLabel_.setVisible(showTempo);
             tempoColBpmLabel_.setVisible(showTempo);
+            tempoColMeterLabel_.setVisible(showTempo);
             tempoColTransLabel_.setVisible(showTempo);
             tempoViewport_.setVisible(showTempo);
             tempoStatusLabel_.setVisible(showTempo);
@@ -3064,8 +3185,8 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                     : ("Sections (" + juce::String(sections_.size()) + ")"));
             tempoTabButton_.setButtonText(
                 tempoPoints_.empty()
-                    ? "Tempo Map"
-                    : ("Tempo Map (" + juce::String(tempoPoints_.size()) + ")"));
+                    ? "Tempo & Meter"
+                    : ("Tempo & Meter (" + juce::String(tempoPoints_.size()) + ")"));
             anchorTabButton_.setButtonText(
                 (audioAnchorSeconds_ > 1e-4 || audioAnchorBar_ > 1)
                     ? ("Beat Grid (" + juce::String(AnchorWaveformComponent::formatTimestamp(audioAnchorSeconds_)) + ")")
@@ -3084,12 +3205,25 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             } else if (activeTab_ == 1) {
                 int baseTempo = tempoEditor_.getText().trim().getIntValue();
                 if (baseTempo <= 0) baseTempo = 120;
-                juce::String txt = "Base: " + juce::String(baseTempo) + " BPM  -  ";
+                juce::String baseSig = timeSigBox_.getText().trim();
+                if (baseSig.isEmpty()) baseSig = "4/4";
+                juce::String txt = "Base: " + juce::String(baseTempo) + " BPM, " + baseSig + "  -  ";
                 if (tempoPoints_.empty()) {
-                    txt += "Constant tempo";
+                    txt += "Constant";
                 } else {
-                    txt += juce::String(tempoPoints_.size()) +
-                           (tempoPoints_.size() == 1 ? " change" : " changes");
+                    int tempoCount = 0;
+                    int meterCount = 0;
+                    for (const auto& pt : tempoPoints_) {
+                        if (pt.hasTempoChange()) ++tempoCount;
+                        if (pt.hasTimeSignatureChange()) ++meterCount;
+                    }
+                    juce::String parts;
+                    if (tempoCount > 0) parts += juce::String(tempoCount) + " tempo";
+                    if (meterCount > 0) {
+                        if (parts.isNotEmpty()) parts += ", ";
+                        parts += juce::String(meterCount) + " meter";
+                    }
+                    txt += parts.isNotEmpty() ? parts : (juce::String(tempoPoints_.size()) + " changes");
                 }
                 summaryLabel_.setText(txt, juce::dontSendNotification);
             } else {
@@ -3152,11 +3286,18 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             }
         }
 
-        int getCurrentPulseCountPerBar() const {
-            int bpb = 4, div = 4, pulses = 4;
-            bool comp = false;
-            TempoMap::parseTimeSignature(timeSigBox_.getText().toStdString(), bpb, div, comp, pulses);
-            return std::max(1, pulses);
+        int getCurrentPulseCountPerBar(int forBar = 1) const {
+            TempoMap map;
+            int baseTempo = tempoEditor_.getText().trim().getIntValue();
+            if (baseTempo <= 0) baseTempo = 120;
+            map.rebuild(44100.0,
+                        static_cast<double>(baseTempo),
+                        1.0,
+                        timeSigBox_.getText().toStdString(),
+                        0,
+                        tempoPoints_);
+            const auto meter = map.getMeterAtBar(std::max(0, forBar - 1));
+            return std::max(1, meter.pulseCountPerBar);
         }
 
         void commitTempoEditIfValid() {
@@ -3165,21 +3306,27 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                 return;
             }
             const int bar = tempoRowsContent_->getBarValue();
-            const double beat = tempoRowsContent_->getBeatValue();
-            const double bpm = tempoRowsContent_->getBpmValue();
-            const double rampBars = tempoRowsContent_->isRampSelected() ? tempoRowsContent_->getRampBarsValue() : 0.0;
-            const int maxBeat = getCurrentPulseCountPerBar();
+            const std::string timeSig = tempoRowsContent_->getTimeSignatureValue();
+            const bool hasMeter = !timeSig.empty();
+            const double beat = hasMeter ? 1.0 : tempoRowsContent_->getBeatValue();
+            const bool hasTempo = tempoRowsContent_->hasTempoInput();
+            const double bpm = hasTempo ? tempoRowsContent_->getBpmValue() : 0.0;
+            const bool isRamp = hasTempo && tempoRowsContent_->isRampSelected();
+            const double rampBars = isRamp ? tempoRowsContent_->getRampBarsValue() : 0.0;
+            const int maxBeat = getCurrentPulseCountPerBar(bar);
 
-            if (bar >= 1 && beat >= 1.0 && beat < static_cast<double>(maxBeat) + 1.0 &&
-                bpm >= 20.0 && bpm <= 300.0 &&
-                (!tempoRowsContent_->isRampSelected() || rampBars > 0.0)) {
+            const bool tempoValid = !hasTempo || (bpm >= 20.0 && bpm <= 300.0 && (!isRamp || rampBars > 0.0));
+            if (bar >= 1 && (hasTempo || hasMeter) && tempoValid &&
+                beat >= 1.0 && beat < static_cast<double>(maxBeat) + 1.0) {
                 auto& pt = tempoPoints_[static_cast<size_t>(editingTempoRow_)];
                 pt.bar = bar;
                 pt.beat = beat;
-                pt.bpm = bpm;
-                pt.rampBars = rampBars;
+                pt.bpm = hasTempo ? bpm : 0.0;
+                pt.rampBars = hasTempo ? rampBars : 0.0;
+                pt.timeSignature = timeSig;
                 sortAndReindexTempoPoints();
                 updateSummary();
+                syncAnchorWaveformMusicalContext();
             }
             cancelTempoInlineEdit(false);
         }
@@ -3187,11 +3334,14 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
         void submitTempoInlineRow() {
             if (!tempoRowsContent_) return;
             const int bar = tempoRowsContent_->getBarValue();
-            const double beat = tempoRowsContent_->getBeatValue();
-            const double bpm = tempoRowsContent_->getBpmValue();
-            const bool isRamp = tempoRowsContent_->isRampSelected();
+            const std::string timeSig = tempoRowsContent_->getTimeSignatureValue();
+            const bool hasMeter = !timeSig.empty();
+            const double beat = hasMeter ? 1.0 : tempoRowsContent_->getBeatValue();
+            const bool hasTempo = tempoRowsContent_->hasTempoInput();
+            const double bpm = hasTempo ? tempoRowsContent_->getBpmValue() : 0.0;
+            const bool isRamp = hasTempo && tempoRowsContent_->isRampSelected();
             const double rampBars = isRamp ? tempoRowsContent_->getRampBarsValue() : 0.0;
-            const int maxBeat = getCurrentPulseCountPerBar();
+            const int maxBeat = getCurrentPulseCountPerBar(bar);
 
             tempoStatusLabel_.setColour(juce::Label::textColourId, AppTheme::dangerRed);
             if (bar < 1) {
@@ -3199,12 +3349,17 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                 tempoRowsContent_->focusField(0);
                 return;
             }
+            if (!hasTempo && !hasMeter) {
+                tempoStatusLabel_.setText("Enter a target BPM, choose a Meter, or set both.", juce::dontSendNotification);
+                tempoRowsContent_->focusField(1);
+                return;
+            }
             if (beat < 1.0 || beat >= static_cast<double>(maxBeat) + 1.0) {
                 tempoStatusLabel_.setText("Beat must be between 1 and " + juce::String(maxBeat) + ".", juce::dontSendNotification);
                 return;
             }
-            if (bpm < 20.0 || bpm > 300.0) {
-                tempoStatusLabel_.setText("Target BPM must be between 20 and 300.", juce::dontSendNotification);
+            if (hasTempo && (bpm < 20.0 || bpm > 300.0)) {
+                tempoStatusLabel_.setText("Target BPM must be between 20 and 300 (or leave blank to keep tempo).", juce::dontSendNotification);
                 tempoRowsContent_->focusField(1);
                 return;
             }
@@ -3220,27 +3375,31 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                 auto& pt = tempoPoints_[static_cast<size_t>(editingTempoRow_)];
                 pt.bar = bar;
                 pt.beat = beat;
-                pt.bpm = bpm;
-                pt.rampBars = rampBars;
+                pt.bpm = hasTempo ? bpm : 0.0;
+                pt.rampBars = hasTempo ? rampBars : 0.0;
+                pt.timeSignature = timeSig;
                 editingTempoRow_ = -1;
                 sortAndReindexTempoPoints();
                 tempoRowsContent_->resetToNewEntryDefaults();
                 refreshTempoRowsLayout(false);
                 updateSummary();
+                syncAnchorWaveformMusicalContext();
                 return;
             }
 
             TempoPoint pt;
             pt.bar = bar;
             pt.beat = beat;
-            pt.bpm = bpm;
-            pt.rampBars = rampBars;
+            pt.bpm = hasTempo ? bpm : 0.0;
+            pt.rampBars = hasTempo ? rampBars : 0.0;
+            pt.timeSignature = timeSig;
             tempoPoints_.push_back(pt);
             sortAndReindexTempoPoints();
             selectedTempoRow_ = static_cast<int>(tempoPoints_.size()) - 1;
             tempoRowsContent_->resetToNewEntryDefaults();
             refreshTempoRowsLayout(true);
             updateSummary();
+            syncAnchorWaveformMusicalContext();
             tempoRowsContent_->focusField(0);
         }
 
@@ -3457,6 +3616,9 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                 if (res.detectedBaseTempo.has_value()) {
                     safeThis->tempoEditor_.setText(juce::String(*res.detectedBaseTempo), false);
                 }
+                if (res.detectedBaseTimeSignature.has_value() && !res.detectedBaseTimeSignature->empty()) {
+                    selectOrAddTimeSignature(safeThis->timeSigBox_, *res.detectedBaseTimeSignature);
+                }
                 safeThis->tempoPoints_ = std::move(res.points);
                 safeThis->sortAndReindexTempoPoints();
                 safeThis->selectedTempoRow_ = -1;
@@ -3464,6 +3626,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                 safeThis->tempoStatusLabel_.setText(res.message, juce::dontSendNotification);
                 safeThis->refreshTempoRowsLayout(false);
                 safeThis->updateSummary();
+                safeThis->syncAnchorWaveformMusicalContext();
             });
         }
 
@@ -3954,37 +4117,47 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             arr.sections = std::move(finalSections);
             arr.chordFlow.clear();
 
-            // Build finalized tempo map points
+            // Build finalized tempo & meter map points
             std::vector<TempoPoint> finalTempoPoints = tempoPoints_;
             if (editingTempoRow_ >= 0 && editingTempoRow_ < static_cast<int>(finalTempoPoints.size()) && tempoRowsContent_) {
                 const int bar = tempoRowsContent_->getBarValue();
-                const double beat = tempoRowsContent_->getBeatValue();
-                const double bpm = tempoRowsContent_->getBpmValue();
-                const bool isRamp = tempoRowsContent_->isRampSelected();
+                const std::string timeSig = tempoRowsContent_->getTimeSignatureValue();
+                const bool hasMeter = !timeSig.empty();
+                const double beat = hasMeter ? 1.0 : tempoRowsContent_->getBeatValue();
+                const bool hasTempo = tempoRowsContent_->hasTempoInput();
+                const double bpm = hasTempo ? tempoRowsContent_->getBpmValue() : 0.0;
+                const bool isRamp = hasTempo && tempoRowsContent_->isRampSelected();
                 const double rampBars = isRamp ? tempoRowsContent_->getRampBarsValue() : 0.0;
-                const int maxBeat = getCurrentPulseCountPerBar();
-                if (bar >= 1 && beat >= 1.0 && beat < static_cast<double>(maxBeat) + 1.0 &&
-                    bpm >= 20.0 && bpm <= 300.0 && (!isRamp || rampBars > 0.0)) {
+                const int maxBeat = getCurrentPulseCountPerBar(bar);
+                const bool tempoValid = !hasTempo || (bpm >= 20.0 && bpm <= 300.0 && (!isRamp || rampBars > 0.0));
+                if (bar >= 1 && (hasTempo || hasMeter) && tempoValid &&
+                    beat >= 1.0 && beat < static_cast<double>(maxBeat) + 1.0) {
                     auto& pt = finalTempoPoints[static_cast<size_t>(editingTempoRow_)];
                     pt.bar = bar;
                     pt.beat = beat;
-                    pt.bpm = bpm;
-                    pt.rampBars = rampBars;
+                    pt.bpm = hasTempo ? bpm : 0.0;
+                    pt.rampBars = hasTempo ? rampBars : 0.0;
+                    pt.timeSignature = timeSig;
                 }
             } else if (tempoRowsContent_ && tempoRowsContent_->hasDraftEntry()) {
                 const int bar = tempoRowsContent_->getBarValue();
-                const double beat = tempoRowsContent_->getBeatValue();
-                const double bpm = tempoRowsContent_->getBpmValue();
-                const bool isRamp = tempoRowsContent_->isRampSelected();
+                const std::string timeSig = tempoRowsContent_->getTimeSignatureValue();
+                const bool hasMeter = !timeSig.empty();
+                const double beat = hasMeter ? 1.0 : tempoRowsContent_->getBeatValue();
+                const bool hasTempo = tempoRowsContent_->hasTempoInput();
+                const double bpm = hasTempo ? tempoRowsContent_->getBpmValue() : 0.0;
+                const bool isRamp = hasTempo && tempoRowsContent_->isRampSelected();
                 const double rampBars = isRamp ? tempoRowsContent_->getRampBarsValue() : 0.0;
-                const int maxBeat = getCurrentPulseCountPerBar();
-                if (bar >= 1 && beat >= 1.0 && beat < static_cast<double>(maxBeat) + 1.0 &&
-                    bpm >= 20.0 && bpm <= 300.0 && (!isRamp || rampBars > 0.0)) {
+                const int maxBeat = getCurrentPulseCountPerBar(bar);
+                const bool tempoValid = !hasTempo || (bpm >= 20.0 && bpm <= 300.0 && (!isRamp || rampBars > 0.0));
+                if (bar >= 1 && (hasTempo || hasMeter) && tempoValid &&
+                    beat >= 1.0 && beat < static_cast<double>(maxBeat) + 1.0) {
                     TempoPoint pt;
                     pt.bar = bar;
                     pt.beat = beat;
-                    pt.bpm = bpm;
-                    pt.rampBars = rampBars;
+                    pt.bpm = hasTempo ? bpm : 0.0;
+                    pt.rampBars = hasTempo ? rampBars : 0.0;
+                    pt.timeSignature = timeSig;
                     finalTempoPoints.push_back(pt);
                 }
             }

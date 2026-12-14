@@ -18,8 +18,10 @@ void BeatPlayheadComponent::setWaveformData(std::vector<float> peaks) {
 
 void BeatPlayheadComponent::setTimelineLayout(std::vector<double> barPositions,
                                               double waveformDurationFraction,
-                                              double waveformStartFraction) {
+                                              double waveformStartFraction,
+                                              std::vector<std::pair<int, std::string>> meterChanges) {
     barPositions_ = std::move(barPositions);
+    meterChanges_ = std::move(meterChanges);
     waveformDurationFraction_ = std::clamp(waveformDurationFraction, 0.0, 2.0);
     waveformStartFraction_ = std::clamp(waveformStartFraction, -1.0, 1.0);
     ++waveformCacheRev_;
@@ -773,6 +775,35 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
         if (hasPrependedCountIn) {
             g.setColour(AppTheme::primaryBlue.withAlpha(0.9f));
             g.fillRect(tracksX - 0.75f, trackY, 1.5f, trackH);
+        }
+
+        // Meter change markers along the bottom of the waveform
+        if (!meterChanges_.empty() && isExpanded && waveH >= 24.0f) {
+            const juce::Colour meterCol(0xff38bdf8);
+            juce::Font meterFont(9.0f, juce::Font::bold);
+            g.setFont(meterFont);
+            float lastBadgeRight = -1.0e6f;
+            for (const auto& mc : meterChanges_) {
+                const int barZeroIdx = mc.first;
+                if (barZeroIdx < 0 || barZeroIdx >= trackBarCount_ || mc.second.empty()) continue;
+                const float mx = audioBarToX(static_cast<double>(barZeroIdx));
+                g.setColour(meterCol.withAlpha(0.75f));
+                g.drawVerticalLine(static_cast<int>(std::round(mx)), waveTopY + 1.0f, trackY + trackH - 1.0f);
+
+                const juce::String sigTxt = juce::String::fromUTF8(mc.second.c_str());
+                const float pillW = std::max(22.0f, meterFont.getStringWidthFloat(sigTxt) + 8.0f);
+                const float pillH = 13.0f;
+                const float pillX = std::clamp(mx + 2.0f, tracksX + 2.0f, std::max(tracksX + 2.0f, tracksX + tracksW - pillW - 2.0f));
+                if (pillX < lastBadgeRight + 2.0f) continue;
+                juce::Rectangle<float> pill(pillX, trackY + trackH - pillH - 2.0f, pillW, pillH);
+                g.setColour(AppTheme::bgDark.withAlpha(0.86f));
+                g.fillRoundedRectangle(pill, 3.0f);
+                g.setColour(meterCol.withAlpha(0.85f));
+                g.drawRoundedRectangle(pill, 3.0f, 0.9f);
+                g.setColour(meterCol.brighter(0.25f));
+                g.drawText(sigTxt, pill, juce::Justification::centred, false);
+                lastBadgeRight = pill.getRight();
+            }
         }
 
         // Track outer border

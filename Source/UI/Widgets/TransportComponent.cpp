@@ -130,7 +130,94 @@ void styleMuteSoloButtons(juce::TextButton& muteBtn,
     soloBtn.repaint();
 }
 
+void selectOrAddComboText(juce::ComboBox& box, const std::string& value) {
+    juce::String target(value);
+    if (target.isEmpty()) return;
+    for (int i = 0; i < box.getNumItems(); ++i) {
+        if (box.getItemText(i) == target) {
+            box.setSelectedItemIndex(i, juce::dontSendNotification);
+            return;
+        }
+    }
+    int nextId = 1;
+    for (int i = 0; i < box.getNumItems(); ++i) {
+        nextId = std::max(nextId, box.getItemId(i) + 1);
+    }
+    box.addItem(target, nextId);
+    box.setSelectedId(nextId, juce::dontSendNotification);
+}
+
 } // namespace
+
+class TransportComponent::TimeSigLockOverlay : public juce::Component,
+                                               public juce::SettableTooltipClient {
+public:
+    TimeSigLockOverlay() {
+        setWantsKeyboardFocus(false);
+        setInterceptsMouseClicks(true, false);
+    }
+
+    void setLockMessage(const juce::String& title, const juce::String& detail) {
+        title_ = title;
+        detail_ = detail;
+        setTooltip(detail);
+    }
+
+    void paint(juce::Graphics& g) override {
+        if (hovered_) {
+            auto r = getLocalBounds().toFloat().reduced(0.5f);
+            g.setColour(juce::Colour(0xff38bdf8).withAlpha(0.10f));
+            g.fillRoundedRectangle(r, 4.0f);
+            g.setColour(juce::Colour(0xff38bdf8).withAlpha(0.45f));
+            g.drawRoundedRectangle(r, 4.0f, 1.0f);
+        }
+    }
+
+    void mouseEnter(const juce::MouseEvent&) override {
+        hovered_ = true;
+        repaint();
+    }
+
+    void mouseExit(const juce::MouseEvent&) override {
+        hovered_ = false;
+        repaint();
+    }
+
+    void mouseDown(const juce::MouseEvent&) override {
+        if (detail_.isEmpty()) return;
+
+        class LockHintContent : public juce::Component {
+        public:
+            LockHintContent(const juce::String& title, const juce::String& detail)
+                : title_(title), detail_(detail) {
+                setSize(310, 78);
+            }
+
+            void paint(juce::Graphics& g) override {
+                auto area = getLocalBounds().reduced(10, 8);
+                g.setFont(juce::Font(juce::FontOptions(12.0f, juce::Font::bold)));
+                g.setColour(juce::Colour(0xff38bdf8));
+                g.drawText(title_, area.removeFromTop(18), juce::Justification::centredLeft, true);
+                area.removeFromTop(3);
+                g.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::plain)));
+                g.setColour(AppTheme::textLight);
+                g.drawFittedText(detail_, area, juce::Justification::topLeft, 3, 1.0f);
+            }
+
+        private:
+            juce::String title_;
+            juce::String detail_;
+        };
+
+        auto content = std::make_unique<LockHintContent>(title_, detail_);
+        juce::CallOutBox::launchAsynchronously(std::move(content), getScreenBounds(), nullptr);
+    }
+
+private:
+    juce::String title_{"Time Signature Locked"};
+    juce::String detail_;
+    bool hovered_ = false;
+};
 
 class TransportComponent::TrackStripComponent : public juce::Component {
 public:
@@ -274,7 +361,7 @@ private:
 
 class TransportComponent::TransportIconButton : public juce::Button {
 public:
-    enum class IconType { BackToStart, Previous, SkipBack, Play, Pause, Stop, FadeOut, Repeat, SkipForward, Next };
+    enum class IconType { BackToStart, Previous, SkipBack, Play, Pause, Stop, FadeOut, Repeat, GoToClick, SkipForward, Next };
     enum class VisualStyle { DockedRect, HeroPlayCircle, StopCircle, FadeCircle, PrimaryCircle, OuterCircle, FadePill, PrimaryPill };
 
     TransportIconButton(const juce::String& name, IconType type, juce::Colour baseColour)
@@ -664,6 +751,31 @@ public:
                                     xLeft + ah, yBot + ah * 0.8f,
                                     xLeft - 1.0f * s, yBot);
                 g.fillPath(botHead);
+                break;
+            }
+            case IconType::GoToClick: {
+                // Classic metronome body + swinging pendulum arm
+                const float topW = iconH * 0.34f;
+                const float botW = iconH * 0.86f;
+                const float yTop = cy - halfH * 0.92f;
+                const float yBot = cy + halfH * 0.92f;
+                juce::Path body;
+                body.startNewSubPath(cx - topW * 0.5f, yTop);
+                body.lineTo(cx + topW * 0.5f, yTop);
+                body.lineTo(cx + botW * 0.5f, yBot);
+                body.lineTo(cx - botW * 0.5f, yBot);
+                body.closeSubPath();
+                g.strokePath(body, juce::PathStrokeType(1.55f * s, juce::PathStrokeType::mitered, juce::PathStrokeType::rounded));
+                // Pendulum arm angled up-right from bottom-center
+                const float armX0 = cx;
+                const float armY0 = yBot - 1.5f * s;
+                const float armX1 = cx + botW * 0.46f;
+                const float armY1 = yTop + 1.2f * s;
+                g.drawLine(armX0, armY0, armX1, armY1, 1.7f * s);
+                // Small weight dot on pendulum
+                const float dotX = armX0 + (armX1 - armX0) * 0.64f;
+                const float dotY = armY0 + (armY1 - armY0) * 0.64f;
+                g.fillEllipse(dotX - 1.8f * s, dotY - 1.8f * s, 3.6f * s, 3.6f * s);
                 break;
             }
             case IconType::Previous: {
@@ -1070,6 +1182,15 @@ TransportComponent::TransportComponent(AudioEngine& audioEngine)
     };
     addAndMakeVisible(repeatSectionButton_.get());
 
+    // Go to Click button (fades backing tracks out, announces "Reverting to click loop", switches to Click Loop at barline with no count-in)
+    goToClickButton_ = std::make_unique<TransportIconButton>("Go to Click", TransportIconButton::IconType::GoToClick, AppTheme::bgPanel);
+    goToClickButton_->setPillLabel("Go to Click");
+    goToClickButton_->setEnabled(false);
+    goToClickButton_->onClick = [this]() {
+        audioEngine_.toggleGoToClick();
+    };
+    addAndMakeVisible(goToClickButton_.get());
+
     // Skip forward section button (queues next section for when current section finishes)
     skipForwardButton_ = std::make_unique<TransportIconButton>("Skip Forward Section", TransportIconButton::IconType::SkipForward, AppTheme::bgPanel);
     skipForwardButton_->setEnabled(false);
@@ -1242,6 +1363,9 @@ TransportComponent::TransportComponent(AudioEngine& audioEngine)
         }
     };
     addAndMakeVisible(timeSigBox_);
+
+    timeSigLockOverlay_ = std::make_unique<TimeSigLockOverlay>();
+    addChildComponent(timeSigLockOverlay_.get());
 
     audioEngine_.setUseTracks(false);
     audioEngine_.setClickLoopMode(true);
@@ -1783,11 +1907,54 @@ void TransportComponent::notifySongParamsChanged() {
     }
 }
 
+bool TransportComponent::activeArrangementHasMeterChanges() const {
+    if (isEffectiveClickOnlyMode()) return false;
+    if (audioEngine_.hasMeterChanges()) return true;
+    if (currentArrangements_.empty()) return false;
+    const SongArrangement* activeArr = nullptr;
+    if (activeArrangementId_.has_value()) {
+        for (const auto& arr : currentArrangements_) {
+            if (arr.id.has_value() && *arr.id == *activeArrangementId_) {
+                activeArr = &arr;
+                break;
+            }
+        }
+    }
+    if (!activeArr) activeArr = &currentArrangements_.front();
+    return activeArr && activeArr->hasMeterChanges();
+}
+
 void TransportComponent::updateSongParamEditorsEnabled() {
     const bool usingTracks = isUsingTracks();
+    const bool meterLocked = activeArrangementHasMeterChanges();
+    const bool timeSigReadOnly = usingTracks || meterLocked;
+
     tempoEditor_.setEnabled(true); // Tempo can be varied live (limited to +/-10 BPM when tracks are enabled)
     keyBox_.setEnabled(true);      // Key can be transposed live via real-time pitch shifting (Drums & FX excluded)
-    timeSigBox_.setEnabled(!usingTracks);
+    timeSigBox_.setEnabled(!timeSigReadOnly);
+
+    juce::String lockTitle = "Time Signature Locked";
+    juce::String lockTip = "Time Signature";
+    if (meterLocked) {
+        lockTitle = "Meter Controlled by Arrangement";
+        lockTip = "Time signature is read-only because this arrangement has programmed meter changes. "
+                  "Edit meter changes in Song Library -> Edit Arrangement -> Tempo & Meter.";
+    } else if (usingTracks) {
+        lockTitle = "Locked to Backing Tracks";
+        lockTip = "Time signature is read-only while backing tracks are active. "
+                  "Switch USING to Click Loop to change it freely.";
+    }
+    timeSigBox_.setTooltip(lockTip);
+
+    if (timeSigLockOverlay_) {
+        timeSigLockOverlay_->setVisible(timeSigReadOnly);
+        timeSigLockOverlay_->setLockMessage(lockTitle, lockTip);
+        if (timeSigReadOnly) {
+            timeSigLockOverlay_->setBounds(timeSigBox_.getBounds());
+            timeSigLockOverlay_->toFront(false);
+        }
+    }
+
     updateTempoControlsUi();
 }
 
@@ -2023,6 +2190,7 @@ void TransportComponent::syncArrangements(const std::vector<SongArrangement>& ar
                                ? buildClickLoopSectionSpans(currentSections_)
                                : buildSectionSpans(currentSections_, lastSectionLeadingCount_);
     applyActiveModeSettings();
+    updateSongParamEditorsEnabled();
     updateTrackStripsEnabled();
     updateLiveChordPanelSection();
     resized();
@@ -2172,7 +2340,8 @@ void TransportComponent::syncTracksAvailability(std::optional<int64_t> songId,
     auto layout = audioEngine_.getTimelineLayout();
     beatPlayhead_.setTimelineLayout(std::move(layout.barPositions),
                                     layout.waveformDurationFraction,
-                                    layout.waveformStartFraction);
+                                    layout.waveformStartFraction,
+                                    std::move(layout.meterChanges));
     updateLiveChordPanelSection();
 }
 
@@ -2360,6 +2529,15 @@ void TransportComponent::refreshNowNextBanner() {
                                              clickRestartQueued,
                                              audioEngine_.getTransitionMode(),
                                              audioEngine_.hasNextSong());
+        if (playing && !fadingOut && audioEngine_.isGoToClickPending()) {
+            const int targetBar = audioEngine_.getGoToClickTargetBar();
+            const int barsLeft = std::max(1, targetBar - curBar);
+            updatedBanner.nextLabel = "GO TO CLICK";
+            updatedBanner.nextSectionBars = 0;
+            updatedBanner.nextCountdown = (barsLeft == 1) ? "in 1 bar" : ("in " + std::to_string(barsLeft) + " bars");
+            updatedBanner.nextKind = NowNextBannerInfo::NextKind::Repeat;
+            updatedBanner.isUrgent = (barsLeft <= 1);
+        }
     }
 
     const bool bannerChanged = (updatedBanner.nowLabel != nowNextBanner_.nowLabel) ||
@@ -2553,6 +2731,29 @@ void TransportComponent::applyMixerMuteAndSoloStates() {
     }
 }
 
+void TransportComponent::applyLiveRevertToClickLoop(int lockedBpm, const std::string& lockedTimeSig) {
+    selectedPlaybackMode_ = PlaybackMode::ClickLoop;
+    playbackModeBox_.setSelectedId(1, juce::dontSendNotification);
+
+    currentTempo_ = std::clamp(lockedBpm > 0 ? lockedBpm : currentTempo_, 20, 300);
+    if (!lockedTimeSig.empty()) {
+        currentTimeSig_ = lockedTimeSig;
+    }
+    tempoEditor_.setText(juce::String(currentTempo_), false);
+    selectOrAddComboText(timeSigBox_, currentTimeSig_);
+
+    lastSectionLeadingCount_ = audioEngine_.hasLeadingCountSection();
+    lastSectionClickLoopMode_ = audioEngine_.isClickLoopMode();
+    currentSectionSpans_ = buildClickLoopSectionSpans(currentSections_);
+
+    updateSongParamEditorsEnabled();
+    updateTrackStripsEnabled();
+    updateLiveChordPanelSection();
+    refreshNowNextBanner();
+    resized();
+    repaint();
+}
+
 void TransportComponent::updateTrackStripsEnabled() {
     const bool enabled = isUsingTracks();
     for (auto& strip : trackStrips_) {
@@ -2715,7 +2916,16 @@ void TransportComponent::timerCallback() {
         auto layout = audioEngine_.getTimelineLayout();
         beatPlayhead_.setTimelineLayout(std::move(layout.barPositions),
                                     layout.waveformDurationFraction,
-                                    layout.waveformStartFraction);
+                                    layout.waveformStartFraction,
+                                    std::move(layout.meterChanges));
+    }
+
+    // Live time-signature readout when arrangement has programmed meter changes
+    if (audioEngine_.hasMeterChanges()) {
+        const std::string displaySig = playing ? audioEngine_.getCurrentTimeSignature() : currentTimeSig_;
+        if (!displaySig.empty() && timeSigBox_.getText().toStdString() != displaySig) {
+            selectOrAddComboText(timeSigBox_, displaySig);
+        }
     }
 
     bool showWaveform = audioEngine_.isStructuredTimelineMode();
@@ -2769,6 +2979,7 @@ void TransportComponent::timerCallback() {
     const bool clickLoopOn = audioEngine_.isClickLoopEnabled();
     const bool clickRestartQueued = audioEngine_.isClickRestartQueued();
     const bool fadingOut = audioEngine_.isFadingOut();
+    const bool goToClickPending = audioEngine_.isGoToClickPending();
     if (backToStartButton_) {
         const bool shouldShowBackToStart = (layoutMode_ == LayoutMode::ExpandedPanel) && isEffectiveClickOnlyMode();
         if (backToStartButton_->isVisible() != shouldShowBackToStart) {
@@ -2814,6 +3025,18 @@ void TransportComponent::timerCallback() {
             }
             setBtnStateIfChanged(repeatSectionButton_.get(), true, withShortcutHint(tip, ControlAction::RepeatSection));
         }
+    }
+    if (goToClickButton_) {
+        const bool canGoToClick = playing && !paused && !fadingOut && !clickLoopMode;
+        goToClickButton_->setActiveHighlight(goToClickPending);
+        goToClickButton_->setBaseColour(goToClickPending ? juce::Colour(0xff0284c7) : AppTheme::bgPanel);
+        const juce::String tip = goToClickPending
+                                     ? "Reverting to Click Loop at bar end - Click to Cancel"
+                                     : (clickLoopMode
+                                            ? "Already in Click Loop"
+                                            : "Go to Click - fade out tracks & switch to Click Loop at bar end (no count-in)");
+        setBtnStateIfChanged(goToClickButton_.get(), canGoToClick,
+                             withShortcutHint(tip, ControlAction::GoToClick));
     }
 
     const bool loadingTracks = audioEngine_.isLoadingTracks();
@@ -3273,6 +3496,10 @@ void TransportComponent::resized() {
                 auto box = row1;
                 settingGroupBoxes_.push_back({ "TIME SIGNATURE", box });
                 timeSigBox_.setBounds(controlRowOf(box));
+                if (timeSigLockOverlay_) {
+                    timeSigLockOverlay_->setBounds(timeSigBox_.getBounds());
+                    if (timeSigLockOverlay_->isVisible()) timeSigLockOverlay_->toFront(false);
+                }
             }
         }
         leftCol.removeFromTop(kRowGap);
@@ -3380,6 +3607,10 @@ void TransportComponent::resized() {
         fadeOutButton_->setVisualStyle(TransportIconButton::VisualStyle::FadePill);
         repeatSectionButton_->setVisible(true);
         repeatSectionButton_->setVisualStyle(TransportIconButton::VisualStyle::PrimaryPill);
+        if (goToClickButton_) {
+            goToClickButton_->setVisible(true);
+            goToClickButton_->setVisualStyle(TransportIconButton::VisualStyle::PrimaryPill);
+        }
 
         transitionHeadingLabel_.setVisible(true);
         transitionBox_.setVisible(true);
@@ -3388,20 +3619,25 @@ void TransportComponent::resized() {
         if (crossfadeBarsStepper_) crossfadeBarsStepper_->setVisible(showCrossfadeInput);
         crossfadeBarsLabel_.setVisible(showCrossfadeInput);
 
-        // Tier 2 (bottom bar inside deck): [Fade Out] [Loop]   ...   AT END [Dropdown] [Bars]
+        // Tier 2 (bottom bar inside deck): [Fade Out] [Loop] [Go to Click]   ...   AT END [Dropdown] [Bars]
         auto tier2Row = deckInner.removeFromBottom(30);
         deckInner.removeFromBottom(6);
         transportDeckDividerY_ = deckInner.getBottom();
         deckInner.removeFromBottom(6);
 
         {
-            const int pillGap = 6;
-            const int fadeW = std::clamp(tier2Row.getWidth() * 21 / 100, 82, 102);
-            const int loopW = std::clamp(tier2Row.getWidth() * 16 / 100, 68, 84);
+            const int pillGap = 5;
+            const int fadeW = std::clamp(tier2Row.getWidth() * 18 / 100, 74, 92);
+            const int loopW = std::clamp(tier2Row.getWidth() * 14 / 100, 58, 72);
+            const int goClickW = std::clamp(tier2Row.getWidth() * 20 / 100, 82, 102);
             fadeOutButton_->setBounds(tier2Row.removeFromLeft(fadeW));
             tier2Row.removeFromLeft(pillGap);
             repeatSectionButton_->setBounds(tier2Row.removeFromLeft(loopW));
-            tier2Row.removeFromLeft(8);
+            tier2Row.removeFromLeft(pillGap);
+            if (goToClickButton_) {
+                goToClickButton_->setBounds(tier2Row.removeFromLeft(goClickW));
+            }
+            tier2Row.removeFromLeft(6);
 
             const int xfInputW = showCrossfadeInput ? (4 + 40 + 4 + 28) : 0;
             const int headingW = 42;
@@ -3706,6 +3942,7 @@ void TransportComponent::resized() {
     skipBackButton_->setVisible(true);
     fadeOutButton_->setVisible(true);
     repeatSectionButton_->setVisible(true);
+    if (goToClickButton_) goToClickButton_->setVisible(false);
     skipForwardButton_->setVisible(true);
     arrangementBox_.setVisible(true);
     playbackModeBox_.setVisible(false);
@@ -3758,6 +3995,10 @@ void TransportComponent::resized() {
     keyBox_.setBounds(badgeRow.removeFromLeft(50));
     badgeRow.removeFromLeft(4);
     timeSigBox_.setBounds(badgeRow.removeFromLeft(50));
+    if (timeSigLockOverlay_) {
+        timeSigLockOverlay_->setBounds(timeSigBox_.getBounds());
+        if (timeSigLockOverlay_->isVisible()) timeSigLockOverlay_->toFront(false);
+    }
     badgeRow.removeFromLeft(4);
     arrangementBox_.setBounds(badgeRow.removeFromLeft(90));
     badgeRow.removeFromLeft(2);

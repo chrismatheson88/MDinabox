@@ -3,6 +3,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include "../../Audio/AudioEngine.h"
+#include "../../Audio/TempoMap.h"
 #include "../../Models/Song.h"
 #include <functional>
 #include <optional>
@@ -23,7 +24,8 @@ public:
     void setAudioFiles(const std::vector<std::string>& filePaths);
     void setMusicalContext(int tempoBpm,
                            const std::string& timeSignature,
-                           const std::vector<SongSection>& sections);
+                           const std::vector<SongSection>& sections,
+                           const std::vector<TempoPoint>& tempoPoints = {});
     void setAnchor(double seconds, int bar, bool notify = false);
 
     double getAnchorSeconds() const { return anchorSeconds_; }
@@ -73,6 +75,8 @@ private:
     void updatePreviewButtonStates();
     double secondsPerBar() const;
     double secondsPerPulse(int& pulsesPerBar, bool& isCompound68, bool& isCompound128) const;
+    void rebuildAnchorTempoMap();
+    double musicalBarToSeconds(int musicalBarOneIdx) const;
     double timeToX(double sec, const juce::Rectangle<float>& waveArea) const;
     double xToTime(float x, const juce::Rectangle<float>& waveArea) const;
     std::string findSectionLabelForBar(int barOneIdx) const;
@@ -86,6 +90,8 @@ private:
     int tempoBpm_ = 120;
     std::string timeSignature_ = "4/4";
     std::vector<SongSection> sections_;
+    std::vector<TempoPoint> tempoPoints_;
+    TempoMap anchorTempoMap_;
 
     double anchorSeconds_ = 0.0;
     int anchorBar_ = 1;

@@ -20,15 +20,29 @@ public:
     void prepare(double sampleRate);
     void reset();
     void jumpToFrame(int64_t newFrame);
+    // Seamlessly switch into endless Click Loop mode at exact Bar 2 Beat 1 (no count-in),
+    // preserving any ringing click/guide tails across the barline transition.
+    void enterClickLoopAtCurrentBar(int lockedBpm, const std::string& lockedTimeSig);
 
     void setTempo(int tempo);
     void setTempoMap(int baseTempo, const std::vector<TempoPoint>& points);
     void clearTempoMap();
     bool hasTempoAutomation() const { return tempoMap_.hasTempoAutomation(); }
+    bool hasMeterChanges() const { return tempoMap_.hasMeterChanges(); }
+    bool hasAnyAutomation() const { return tempoMap_.hasAnyAutomation(); }
+    const TempoMap& getTempoMap() const { return tempoMap_; }
+    const TempoMap& getOriginalTempoMap() const { return originalTempoMap_; }
+    std::string getCurrentTimeSignature() const {
+        const int num = currentMeterNumAtomic_.load(std::memory_order_relaxed);
+        const int den = currentMeterDenAtomic_.load(std::memory_order_relaxed);
+        return std::to_string(std::max(1, num)) + "/" + std::to_string(std::max(1, den));
+    }
     void setTimeSignature(const std::string& timeSignature);
     void setSections(const std::vector<SongSection>& sections);
     void setQueuedAnnouncementOverride(int cueBar, const std::string& normalizedKey);
     void clearQueuedAnnouncementOverride();
+    void setSuppressGuideCues(bool suppress) { suppressGuideCues_ = suppress; }
+    bool isSuppressGuideCues() const { return suppressGuideCues_; }
     void setUseSectionCountIn(bool enabled);
     bool hasLeadingCountSection() const { return leadingCountBars_ > 0; }
     int getLeadingCountBars() const { return leadingCountBars_; }
@@ -135,6 +149,7 @@ private:
     std::vector<SectionAnnouncement> sectionAnnouncements_;
     int overrideAnnouncementBar_ = -1;
     std::string overrideAnnouncementKey_;
+    bool suppressGuideCues_ = false;
     bool useSectionCountIn_ = false;
     int leadingCountBars_ = 0;
     int leadingPreSongBars_ = 0;
@@ -145,6 +160,8 @@ private:
     std::atomic<double> sampleRateAtomic_{44100.0};
     std::atomic<int> pulseCountPerBarAtomic_{4};
     std::atomic<bool> isCompoundAtomic_{false};
+    std::atomic<int> currentMeterNumAtomic_{4};
+    std::atomic<int> currentMeterDenAtomic_{4};
 
     juce::AudioBuffer<float> quarterClick_;
     juce::AudioBuffer<float> accentClick_;

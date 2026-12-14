@@ -280,6 +280,32 @@ MainComponent::MainComponent(const std::string& dbPathOverride, bool headless) {
             openSetView_->executeSongTransition(trigger);
         }
     };
+    audioEngine_->onRevertedToClickLoop = [this](int lockedBpm, const std::string& lockedTimeSig) {
+        if (transport_) {
+            transport_->applyLiveRevertToClickLoop(lockedBpm, lockedTimeSig);
+        }
+        publishStageSongSnapshot();
+        publishStagePlaybackTick();
+    };
+    audioEngine_->onAudioDeviceChanged = [this]() {
+        if (settingsView_) {
+            settingsView_->refreshAudioDeviceState();
+        }
+        if (transport_) {
+            transport_->syncClickAndGuideChannels(audioEngine_->getClickChannel(),
+                                                  audioEngine_->getGuideChannel());
+        }
+        updateHardwareStatusPills();
+    };
+    if (!headless) {
+        const std::string outputMode = db_->getAppSetting("audio.output_mode", "system_default");
+        const std::string savedDev = db_->getAppSetting("audio.device", "");
+        if (outputMode == "manual" && !savedDev.empty() && savedDev != AudioEngine::kSystemDefaultDeviceId) {
+            audioEngine_->selectOutputDevice(savedDev);
+        } else {
+            audioEngine_->setFollowSystemDefaultOutput(true);
+        }
+    }
 
     // Keyboard & MIDI Controller Service
     controlSurface_ = std::make_unique<ControlSurfaceService>(*db_, !headless);
@@ -917,7 +943,9 @@ void MainComponent::publishStagePlaybackTick() {
     tick.compoundMeter = audioEngine_->isCompoundMeter();
     tick.tempo = transport_->getCurrentTempo();
     tick.key = transport_->getCurrentKey();
-    tick.timeSignature = transport_->getCurrentTimeSignature();
+    tick.timeSignature = (tick.playing && audioEngine_->hasMeterChanges())
+                             ? audioEngine_->getCurrentTimeSignature()
+                             : transport_->getCurrentTimeSignature();
     tick.selectedStartSection = audioEngine_->getSelectedStartSectionIndex();
     tick.queuedSection = audioEngine_->getQueuedSectionIndex();
     tick.inSectionStartCountIn = audioEngine_->isInSectionStartCountIn();
@@ -937,6 +965,15 @@ void MainComponent::publishStagePlaybackTick() {
                                        audioEngine_->isClickRestartQueued(),
                                        audioEngine_->getTransitionMode(),
                                        audioEngine_->hasNextSong());
+    if (tick.playing && !audioEngine_->isFadingOut() && audioEngine_->isGoToClickPending()) {
+        const int targetBar = audioEngine_->getGoToClickTargetBar();
+        const int barsLeft = std::max(1, targetBar - tick.currentBar);
+        tick.banner.nextLabel = "GO TO CLICK";
+        tick.banner.nextSectionBars = 0;
+        tick.banner.nextCountdown = (barsLeft == 1) ? "in 1 bar" : ("in " + std::to_string(barsLeft) + " bars");
+        tick.banner.nextKind = NowNextBannerInfo::NextKind::Repeat;
+        tick.banner.isUrgent = (barsLeft <= 1);
+    }
     tick.isCountIn = tick.banner.isCountIn;
 
     stageDisplayServer_->publishPlaybackTick(tick);
@@ -948,6 +985,9 @@ void MainComponent::timerCallback() {
     ++timerTickCounter_;
     if (timerTickCounter_ >= 10) {
         timerTickCounter_ = 0;
+        if (audioEngine_) {
+            audioEngine_->checkForAudioDeviceChanges();
+        }
         if (controlSurface_) {
             controlSurface_->checkForMidiDeviceChanges();
         }
@@ -965,7 +1005,7 @@ void MainComponent::updateHardwareStatusPills() {
         auto* dev = audioEngine_->getDeviceManager().getCurrentAudioDevice();
         const int ch = std::max(0, audioEngine_->getCurrentOutputChannels());
         const double sr = audioEngine_->getCurrentSampleRate();
-        if (dev != nullptr) {
+        if (dev != nullptr && dev->isOpen()) {
             juce::String devName = dev->getName();
             juce::String srLabel = (sr >= 1000.0)
                                        ? (juce::String(sr / 1000.0, (std::fmod(sr, 1000.0) < 1.0) ? 0 : 1) + "k")
@@ -1099,6 +1139,9 @@ void MainComponent::executeControlAction(ControlAction action) {
             break;
         case ControlAction::BackToStart:
             audioEngine_->toggleClickRestart();
+            break;
+        case ControlAction::GoToClick:
+            audioEngine_->toggleGoToClick();
             break;
         case ControlAction::TempoUp:
             if (transport_) transport_->nudgeTempo(1);
