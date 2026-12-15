@@ -1186,6 +1186,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             };
             setupColHdr(colNumLabel_, juce::Justification::centredLeft);
             setupColHdr(colNameLabel_, juce::Justification::centredLeft);
+            setupColHdr(colClickLabel_, juce::Justification::centred);
             setupColHdr(colBarsLabel_, juce::Justification::centredRight);
 
             setupColHdr(tempoColNumLabel_, juce::Justification::centredLeft);
@@ -1495,8 +1496,9 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                 {
                     auto secCols = colRow;
                     colNumLabel_.setBounds(secCols.removeFromLeft(42).withTrimmedLeft(12));
-                    auto barsHdrArea = secCols.removeFromRight(180);
+                    auto barsHdrArea = secCols.removeFromRight(172);
                     colBarsLabel_.setBounds(barsHdrArea.withTrimmedRight(10));
+                    colClickLabel_.setBounds(secCols.removeFromRight(68));
                     colNameLabel_.setBounds(secCols);
                 }
                 {
@@ -1875,12 +1877,42 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                     owner_.deleteEditingSection();
                 };
                 addChildComponent(deleteBtn_);
+
+                clickSubBox_.addItem("Keep", 1);
+                clickSubBox_.addItem("Quarter", 2);
+                clickSubBox_.addItem("+8ths", 3);
+                clickSubBox_.addItem("+16ths", 4);
+                clickSubBox_.addItem("+8 & 16", 5);
+                clickSubBox_.setSelectedId(1, juce::dontSendNotification);
+                clickSubBox_.setWantsKeyboardFocus(false);
+                clickSubBox_.setTooltip("Click subdivision from this section onward (Keep carries forward from previous section; first section uses song's 8ths/16ths checkboxes)");
+                clickSubBox_.onChange = [this]() {
+                    owner_.onInlineClickSubChanged();
+                };
+                addAndMakeVisible(clickSubBox_);
             }
 
             std::string getFilterText() const { return filterEditor_.getText().trim().toStdString(); }
             void setFilterText(const std::string& text) { filterEditor_.setText(text, false); }
             int getBarsValue() const { return barsEditor_.getText().trim().getIntValue(); }
             void setBarsValue(int bars) { barsEditor_.setText(juce::String(std::max(1, bars)), false); }
+            void getClickSubdivisionValues(int& outEighths, int& outSixteenths) const {
+                switch (clickSubBox_.getSelectedId()) {
+                    case 2: outEighths = 0; outSixteenths = 0; break;
+                    case 3: outEighths = 1; outSixteenths = 0; break;
+                    case 4: outEighths = 0; outSixteenths = 1; break;
+                    case 5: outEighths = 1; outSixteenths = 1; break;
+                    default: outEighths = -1; outSixteenths = -1; break;
+                }
+            }
+            void setClickSubdivisionValues(int clickEighths, int clickSixteenths) {
+                int id = 1;
+                if (clickEighths == 1 && clickSixteenths == 1) id = 5;
+                else if (clickEighths == 1) id = 3;
+                else if (clickSixteenths == 1) id = 4;
+                else if (clickEighths == 0 || clickSixteenths == 0) id = 2;
+                clickSubBox_.setSelectedId(id, juce::dontSendNotification);
+            }
             void stepBars(int delta) {
                 const int cur = getBarsValue();
                 const int next = std::clamp((cur > 0 ? cur : 1) + delta, 1, 999);
@@ -1920,9 +1952,9 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
 
                 row.removeFromLeft(36); // Room for drag grip + row number "N."
                 if (isEditingExisting) {
-                    auto delBounds = row.removeFromRight(56);
+                    auto delBounds = row.removeFromRight(54);
                     row.removeFromRight(4);
-                    auto dupBounds = row.removeFromRight(70);
+                    auto dupBounds = row.removeFromRight(68);
                     addBtn_.setVisible(false);
                     cancelNewBtn_.setVisible(false);
                     duplicateBtn_.setVisible(true);
@@ -1932,21 +1964,23 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                 } else {
                     duplicateBtn_.setVisible(false);
                     deleteBtn_.setVisible(false);
-                    auto cancelBounds = row.removeFromRight(58);
+                    auto cancelBounds = row.removeFromRight(56);
                     row.removeFromRight(4);
-                    auto addBounds = row.removeFromRight(50);
+                    auto addBounds = row.removeFromRight(48);
                     addBtn_.setVisible(true);
                     cancelNewBtn_.setVisible(true);
                     addBtn_.setBounds(addBounds);
                     cancelNewBtn_.setBounds(cancelBounds);
                 }
                 row.removeFromRight(6);
-                auto unitBounds = row.removeFromRight(32);
-                row.removeFromRight(4);
-                auto barsGroup = row.removeFromRight(58);
+                auto clickSubBounds = row.removeFromRight(78);
+                row.removeFromRight(6);
+                auto unitBounds = row.removeFromRight(30);
+                row.removeFromRight(3);
+                auto barsGroup = row.removeFromRight(56);
                 auto stepperCol = barsGroup.removeFromRight(15);
                 auto barsBounds = barsGroup;
-                row.removeFromRight(8);
+                row.removeFromRight(6);
 
                 auto dropBtnBounds = row.removeFromRight(24);
                 row.removeFromRight(2);
@@ -1959,12 +1993,16 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                 barsUpBtn_.setBounds(stepperCol.removeFromTop(halfH));
                 barsDownBtn_.setBounds(stepperCol);
                 barsUnitLabel_.setBounds(unitBounds);
+                clickSubBox_.setBounds(clickSubBounds);
             }
 
             void paint(juce::Graphics& g) override {
                 const int w = getWidth();
                 const int n = static_cast<int>(owner_.sections_.size());
                 int startBar = 1;
+                bool carried8 = owner_.originalArr_.clickEighths;
+                bool carried16 = owner_.originalArr_.clickSixteenths;
+                bool hasExplicitChange = false;
 
                 for (int i = 0; i < n; ++i) {
                     const int y = i * kRowHeight;
@@ -1973,6 +2011,13 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                     const int endBar = startBar + len - 1;
                     const bool isEditingThis = (i == owner_.editingRow_);
                     const bool isDraggedRow = (isDragging_ && i == dragPressedRow_);
+
+                    const bool isExplicit = sec.hasClickSubdivisionOverride();
+                    if (isExplicit) {
+                        carried8 = (sec.clickEighths == 1);
+                        carried16 = (sec.clickSixteenths == 1);
+                        hasExplicitChange = true;
+                    }
 
                     if (isDraggedRow) {
                         g.setColour(AppTheme::primaryBlue.withAlpha(0.32f));
@@ -2011,13 +2056,70 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                                                          ? AppTheme::tabLiveAccent.brighter(0.30f)
                                                          : (sec.isCountSection() ? AppTheme::warningAmber : AppTheme::textLight);
                         g.setColour(isDraggedRow ? nameCol.withAlpha(0.65f) : nameCol);
-                        g.drawText(sec.name, 42, y, w - 218, kRowHeight, juce::Justification::centredLeft, true);
+                        g.drawText(sec.name, 42, y, std::max(40, w - 284), kRowHeight, juce::Justification::centredLeft, true);
+
+                        // Click subdivision badge column (bright pill where changed; subtle carried-forward tag after)
+                        const int clickColX = w - 238;
+                        const int clickColW = 64;
+                        if (isExplicit) {
+                            juce::String badgeTxt;
+                            juce::Colour badgeCol = AppTheme::textMuted;
+                            if (carried8 && carried16) {
+                                badgeTxt = "8+16";
+                                badgeCol = juce::Colour(0xff818cf8);
+                            } else if (carried8) {
+                                badgeTxt = "8ths";
+                                badgeCol = juce::Colour(0xff38bdf8);
+                            } else if (carried16) {
+                                badgeTxt = "16ths";
+                                badgeCol = AppTheme::tabLiveAccent.brighter(0.25f);
+                            } else {
+                                badgeTxt = "Qtr";
+                                badgeCol = AppTheme::textMuted;
+                            }
+                            juce::Rectangle<float> pill(static_cast<float>(clickColX) + 6.0f,
+                                                        static_cast<float>(y) + 8.0f,
+                                                        static_cast<float>(clickColW) - 12.0f,
+                                                        static_cast<float>(kRowHeight) - 16.0f);
+                            g.setColour(badgeCol.withAlpha(0.18f));
+                            g.fillRoundedRectangle(pill, 4.0f);
+                            g.setColour(badgeCol.withAlpha(0.75f));
+                            g.drawRoundedRectangle(pill, 4.0f, 1.0f);
+                            g.setFont(juce::Font(10.5f, juce::Font::bold));
+                            g.setColour(badgeCol.brighter(0.2f));
+                            g.drawText(badgeTxt, pill, juce::Justification::centred, false);
+                        } else if (hasExplicitChange) {
+                            juce::String inheritTxt = juce::String::fromUTF8("\xE2\x86\xB3 ");
+                            juce::Colour inheritCol = AppTheme::textMuted;
+                            if (carried8 && carried16) {
+                                inheritTxt += "8+16";
+                                inheritCol = juce::Colour(0xff818cf8);
+                            } else if (carried8) {
+                                inheritTxt += "8ths";
+                                inheritCol = juce::Colour(0xff38bdf8);
+                            } else if (carried16) {
+                                inheritTxt += "16ths";
+                                inheritCol = AppTheme::tabLiveAccent.brighter(0.25f);
+                            } else {
+                                inheritTxt += "Qtr";
+                                inheritCol = AppTheme::textMuted;
+                            }
+                            g.setFont(juce::Font(10.0f, juce::Font::plain));
+                            g.setColour(inheritCol.withAlpha(0.58f));
+                            g.drawText(inheritTxt, clickColX, y, clickColW, kRowHeight,
+                                       juce::Justification::centred, false);
+                        } else {
+                            g.setFont(juce::Font(11.5f, juce::Font::plain));
+                            g.setColour(AppTheme::textMuted.withAlpha(0.45f));
+                            g.drawText(juce::String::fromUTF8("\xE2\x80\x94"), clickColX, y, clickColW, kRowHeight,
+                                       juce::Justification::centred, false);
+                        }
 
                         juce::String barInfo = juce::String(len) + (len == 1 ? " bar" : " bars") +
                                                "  (Bars " + juce::String(startBar) + "-" + juce::String(endBar) + ")";
                         g.setFont(juce::Font(11.5f, juce::Font::plain));
                         g.setColour(AppTheme::textMuted);
-                        g.drawText(barInfo, w - 180, y, 170, kRowHeight, juce::Justification::centredRight, true);
+                        g.drawText(barInfo, w - 172, y, 162, kRowHeight, juce::Justification::centredRight, true);
                     }
 
                     g.setColour(AppTheme::borderCol.withAlpha(0.55f));
@@ -2166,6 +2268,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             MiniStepArrowButton barsUpBtn_{true};
             MiniStepArrowButton barsDownBtn_{false};
             juce::Label barsUnitLabel_{{}, "bars"};
+            juce::ComboBox clickSubBox_;
             juce::TextButton addBtn_{"Add"};
             juce::TextButton cancelNewBtn_{"Cancel"};
             juce::TextButton duplicateBtn_{"Duplicate"};
@@ -2612,6 +2715,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
 
         juce::Label colNumLabel_{{}, "#"};
         juce::Label colNameLabel_{{}, "Section Name"};
+        juce::Label colClickLabel_{{}, "Click"};
         juce::Label colBarsLabel_{{}, "Length"};
 
         juce::Label tempoColNumLabel_{{}, "#"};
@@ -2704,6 +2808,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
 
             colNumLabel_.setVisible(showSections);
             colNameLabel_.setVisible(showSections);
+            colClickLabel_.setVisible(showSections);
             colBarsLabel_.setVisible(showSections);
             viewport_.setVisible(showSections);
             sectionErrorLabel_.setVisible(showSections);
@@ -2788,6 +2893,12 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             }
         }
 
+        void onInlineClickSubChanged() {
+            if (editingRow_ >= 0) {
+                applyLiveEditIfValid(false);
+            }
+        }
+
         void commitDropdownSelection(const std::string& canonicalName) {
             if (!rowsContent_) return;
             rowsContent_->setFilterText(canonicalName);
@@ -2809,6 +2920,14 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             const int bars = rowsContent_->getBarsValue();
             if (bars > 0 && sec.lengthBars != bars) {
                 sec.lengthBars = bars;
+                changed = true;
+            }
+
+            int c8 = -1, c16 = -1;
+            rowsContent_->getClickSubdivisionValues(c8, c16);
+            if (sec.clickEighths != c8 || sec.clickSixteenths != c16) {
+                sec.clickEighths = c8;
+                sec.clickSixteenths = c16;
                 changed = true;
             }
 
@@ -2865,6 +2984,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             if (rowsContent_) {
                 rowsContent_->setFilterText("");
                 rowsContent_->setBarsValue(4);
+                rowsContent_->setClickSubdivisionValues(-1, -1);
             }
             unfocusAllComponents();
         }
@@ -2887,6 +3007,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             if (rowsContent_) {
                 rowsContent_->setFilterText("");
                 rowsContent_->setBarsValue(4);
+                rowsContent_->setClickSubdivisionValues(-1, -1);
                 rowsContent_->setEditModeVisual(false);
             }
             refreshRowsLayout(false);
@@ -2940,6 +3061,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             const auto& sec = sections_[static_cast<size_t>(rowIdx)];
             rowsContent_->setFilterText(sec.name);
             rowsContent_->setBarsValue(sec.lengthBars);
+            rowsContent_->setClickSubdivisionValues(sec.clickEighths, sec.clickSixteenths);
             rowsContent_->setEditModeVisual(true);
             sectionErrorLabel_.setText("", juce::dontSendNotification);
             refreshRowsLayout(false);
@@ -2959,6 +3081,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             if (rowsContent_) {
                 rowsContent_->setFilterText("");
                 rowsContent_->setBarsValue(4);
+                rowsContent_->setClickSubdivisionValues(-1, -1);
                 rowsContent_->setEditModeVisual(false);
             }
             if (refreshUi) {
@@ -3043,8 +3166,12 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                         }
                     }
                 }
+                int c8 = -1, c16 = -1;
+                rowsContent_->getClickSubdivisionValues(c8, c16);
                 sections_[static_cast<size_t>(editingRow_)].name = secName;
                 sections_[static_cast<size_t>(editingRow_)].lengthBars = bars;
+                sections_[static_cast<size_t>(editingRow_)].clickEighths = c8;
+                sections_[static_cast<size_t>(editingRow_)].clickSixteenths = c16;
                 bool insertedCount = false;
                 if (isPreSong) {
                     size_t afterIdx = 0;
@@ -3064,6 +3191,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                 editingRow_ = -1;
                 rowsContent_->setFilterText("");
                 rowsContent_->setBarsValue(4);
+                rowsContent_->setClickSubdivisionValues(-1, -1);
                 rowsContent_->setEditModeVisual(false);
                 refreshRowsLayout(false);
                 updateSummary();
@@ -3084,6 +3212,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                 SongSection sec;
                 sec.name = secName;
                 sec.lengthBars = bars;
+                rowsContent_->getClickSubdivisionValues(sec.clickEighths, sec.clickSixteenths);
                 sections_.insert(sections_.begin() + static_cast<std::ptrdiff_t>(insertIdx), std::move(sec));
 
                 bool insertedCount = false;
@@ -3098,6 +3227,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                 reindexSections();
                 selectedRow_ = static_cast<int>(insertIdx);
                 rowsContent_->setFilterText("");
+                rowsContent_->setClickSubdivisionValues(-1, -1);
                 refreshRowsLayout(false);
                 viewport_.setViewPosition(0, 0);
                 updateSummary();
@@ -3115,11 +3245,13 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             SongSection sec;
             sec.name = secName;
             sec.lengthBars = bars;
+            rowsContent_->getClickSubdivisionValues(sec.clickEighths, sec.clickSixteenths);
             sec.orderIndex = static_cast<int>(sections_.size());
             sections_.push_back(std::move(sec));
 
             selectedRow_ = static_cast<int>(sections_.size()) - 1;
             rowsContent_->setFilterText("");
+            rowsContent_->setClickSubdivisionValues(-1, -1);
             refreshRowsLayout(true);
             updateSummary();
             syncAnchorWaveformMusicalContext();
@@ -3137,6 +3269,8 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             if (!editedName.empty() && editedBars > 0) {
                 sections_[static_cast<size_t>(srcRow)].name = editedName;
                 sections_[static_cast<size_t>(srcRow)].lengthBars = editedBars;
+                rowsContent_->getClickSubdivisionValues(sections_[static_cast<size_t>(srcRow)].clickEighths,
+                                                        sections_[static_cast<size_t>(srcRow)].clickSixteenths);
             }
 
             const int insertedIdx = duplicateSectionAt(sections_, srcRow);
@@ -3147,6 +3281,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             const auto& dup = sections_[static_cast<size_t>(insertedIdx)];
             rowsContent_->setFilterText(dup.name);
             rowsContent_->setBarsValue(dup.lengthBars);
+            rowsContent_->setClickSubdivisionValues(dup.clickEighths, dup.clickSixteenths);
             rowsContent_->setEditModeVisual(true);
             sectionErrorLabel_.setText("", juce::dontSendNotification);
             refreshRowsLayout(false);
@@ -4092,6 +4227,8 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                 if (!secName.empty() && bars > 0) {
                     finalSections[static_cast<size_t>(editingRow_)].name = secName;
                     finalSections[static_cast<size_t>(editingRow_)].lengthBars = bars;
+                    rowsContent_->getClickSubdivisionValues(finalSections[static_cast<size_t>(editingRow_)].clickEighths,
+                                                            finalSections[static_cast<size_t>(editingRow_)].clickSixteenths);
                 }
             } else if (rowsContent_) {
                 std::string pendingName = findCanonicalSectionName(rowsContent_->getFilterText());
@@ -4100,6 +4237,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
                     SongSection sec;
                     sec.name = pendingName;
                     sec.lengthBars = pendingBars;
+                    rowsContent_->getClickSubdivisionValues(sec.clickEighths, sec.clickSixteenths);
                     sec.orderIndex = static_cast<int>(finalSections.size());
                     finalSections.push_back(std::move(sec));
                 }

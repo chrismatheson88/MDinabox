@@ -3425,6 +3425,134 @@ void testTimeSignatureChangesTempoMapMetronomeAndMidi() {
     std::cout << "[Test] Variable Time Signatures verified!" << std::endl;
 }
 
+void testPerSectionClickSubdivisions() {
+    std::cout << "[Test] Per-Section Click Subdivisions (Sticky Carry-Forward, Quarter Reset & Live Override)..." << std::endl;
+    auto require = [](bool cond, const char* msg) {
+        if (!cond) throw std::runtime_error(std::string("PerSectionSubdivisions test failed: ") + msg);
+    };
+
+    const double sr = 44100.0; // 120 BPM 4/4 -> 22050 samples/beat, 88200 samples/bar
+    constexpr int kBar = 88200;
+    auto makeImpulse = [](float amp) {
+        juce::AudioBuffer<float> b(1, 32);
+        b.clear();
+        b.setSample(0, 0, amp);
+        return b;
+    };
+
+    tracks::Metronome met;
+    met.prepare(sr);
+    met.setTempo(120);
+    met.setTimeSignature("4/4");
+    met.setUseSectionCountIn(true);
+    met.setClickChannel(0);
+    met.setGuideChannel(1);
+    met.setClickGain(1.0f);
+    met.setEighthClickGain(1.0f);
+    met.setSixteenthClickGain(1.0f);
+    met.setGuideGain(0.0f);
+    // Distinct amplitudes: quarter=0.40, accent=0.90, eighth=0.25, sixteenth=0.12
+    met.loadClickSamples(makeImpulse(0.40f), makeImpulse(0.90f), makeImpulse(0.25f), makeImpulse(0.12f));
+
+    // Leading 2-bar Count -> prependedCountBars = 0.
+    // Bar 0..1: Count   (Keep -> inherits base tick box = OFF)
+    // Bar 2:    Intro   (+8ths -> turns 8ths ON)
+    // Bar 3:    Verse 1 (Keep -> CARRIES FORWARD 8ths ON!)
+    // Bar 4:    Chorus  (Quarter -> turns 8ths OFF)
+    // Bar 5:    Verse 2 (Keep -> CARRIES FORWARD Quarter OFF!)
+    // Bar 6:    Bridge  (+16ths -> turns 16ths ON)
+    // Bar 7:    Outro   (Keep -> CARRIES FORWARD 16ths ON!)
+    std::vector<tracks::SongSection> secs = {
+        { std::nullopt, "Count",   2, 0, -1, -1 },
+        { std::nullopt, "Intro",   1, 1,  1,  0 },
+        { std::nullopt, "Verse 1", 1, 2, -1, -1 },
+        { std::nullopt, "Chorus",  1, 3,  0,  0 },
+        { std::nullopt, "Verse 2", 1, 4, -1, -1 },
+        { std::nullopt, "Bridge",  1, 5,  0,  1 },
+        { std::nullopt, "Outro",   1, 6, -1, -1 }
+    };
+    met.setSections(secs);
+    met.setClickSubdivisions(false, false);
+    met.reset();
+    require(met.hasSectionSubdivisionAutomation(), "Metronome detects per-section subdivision overrides");
+
+    juce::AudioBuffer<float> out(2, kBar * 8);
+    out.clear();
+    bool eff8Intro = false, eff8Verse1 = false, eff8Chorus = true, eff8Verse2 = true, eff16Bridge = false, eff16Outro = false;
+    constexpr int kBlock = 512;
+    for (int off = 0; off < kBar * 8; off += kBlock) {
+        const int n = std::min(kBlock, kBar * 8 - off);
+        met.renderBlock(out, off, n);
+        if (off >= kBar * 2 + 1024 && off < kBar * 2 + 2048) eff8Intro = met.getEffectiveEighthsEnabled();
+        if (off >= kBar * 3 + 1024 && off < kBar * 3 + 2048) eff8Verse1 = met.getEffectiveEighthsEnabled();
+        if (off >= kBar * 4 + 1024 && off < kBar * 4 + 2048) eff8Chorus = met.getEffectiveEighthsEnabled();
+        if (off >= kBar * 5 + 1024 && off < kBar * 5 + 2048) eff8Verse2 = met.getEffectiveEighthsEnabled();
+        if (off >= kBar * 6 + 1024 && off < kBar * 6 + 2048) eff16Bridge = met.getEffectiveSixteenthsEnabled();
+        if (off >= kBar * 7 + 1024 && off < kBar * 7 + 2048) eff16Outro = met.getEffectiveSixteenthsEnabled();
+    }
+
+    require(eff8Intro && eff8Verse1 && !eff8Chorus && !eff8Verse2 && eff16Bridge && eff16Outro,
+            "Sticky carry-forward: Intro(+8) -> Verse1(8) -> Chorus(Qtr) -> Verse2(Qtr) -> Bridge(+16) -> Outro(16)");
+
+    // Check actual audio impulses at beat-1 '&' (+11025) and 'e' (+5512..5513):
+    require(std::abs(out.getSample(0, 11025)) < 1e-5f, "Count bar has no 8th click");
+    require(std::abs(out.getSample(0, kBar * 2 + 11025) - 0.25f) < 1e-4f, "Intro bar plays 8th click at '&'");
+    require(std::abs(out.getSample(0, kBar * 3 + 11025) - 0.25f) < 1e-4f, "Verse 1 (Keep) carries forward 8th click at '&'");
+    require(std::abs(out.getSample(0, kBar * 4 + 11025)) < 1e-5f, "Chorus (Quarter) turns 8ths OFF");
+    require(std::abs(out.getSample(0, kBar * 5 + 11025)) < 1e-5f, "Verse 2 (Keep) carries forward Quarter OFF");
+    const float bridgeE = std::max(std::abs(out.getSample(0, kBar * 6 + 5512)),
+                                   std::abs(out.getSample(0, kBar * 6 + 5513)));
+    const float outroE = std::max(std::abs(out.getSample(0, kBar * 7 + 5512)),
+                                  std::abs(out.getSample(0, kBar * 7 + 5513)));
+    require(std::abs(bridgeE - 0.12f) < 1e-4f, "Bridge bar plays 16th click at 'e'");
+    require(std::abs(outroE - 0.12f) < 1e-4f, "Outro (Keep) carries forward 16th click at 'e'");
+
+    // Direct jump straight into Verse 1 (Keep after Intro +8ths) immediately picks up carried-forward 8ths!
+    met.reset();
+    met.jumpToFrame(kBar * 3);
+    require(met.getEffectiveEighthsEnabled() && !met.getEffectiveSixteenthsEnabled(),
+            "Direct jump into Verse 1 (Keep) inherits carried-forward 8ths from Intro");
+
+    // Live manual override during Intro (+8ths -> forced OFF live):
+    // stays OFF through Verse 1 (Keep), then resumes programmed +16ths at Bridge (explicit change)!
+    met.reset();
+    met.jumpToFrame(kBar * 2 + 512); // Inside Intro
+    require(met.getEffectiveEighthsEnabled(), "Inside Intro starts with 8ths ON");
+    met.setClickSubdivisions(false, false, /*liveSectionOverride=*/true);
+    require(!met.getEffectiveEighthsEnabled(), "Live manual override turns 8ths OFF immediately inside Intro");
+    // Render into Verse 1 (Bar 3, Keep) -> live override stays sticky across Keep section!
+    juce::AudioBuffer<float> tmp1(2, kBar);
+    tmp1.clear();
+    met.renderBlock(tmp1, 0, kBar);
+    require(!met.getEffectiveEighthsEnabled() && !met.getEffectiveSixteenthsEnabled(),
+            "Live override stays sticky across following Keep section (Verse 1)");
+    // Render through Chorus (Quarter) and Verse 2 into Bridge (+16ths) -> explicit change resumes!
+    juce::AudioBuffer<float> tmp3(2, kBar * 3);
+    tmp3.clear();
+    met.renderBlock(tmp3, 0, kBar * 3);
+    require(met.getEffectiveSixteenthsEnabled() && !met.getEffectiveEighthsEnabled(),
+            "Next explicit programmed change (+16ths at Bridge) cleanly resumes automation");
+
+    // Base tick boxes (8ths ON) apply to start of song and carry through leading Keep sections
+    // until an explicit Quarter section turns them off for the rest of the song
+    met.setSections({
+        { std::nullopt, "Count",     2, 0, -1, -1 },
+        { std::nullopt, "Verse 1",   1, 1, -1, -1 },
+        { std::nullopt, "Breakdown", 1, 2,  0,  0 },
+        { std::nullopt, "Ending",    1, 3, -1, -1 }
+    });
+    met.setClickSubdivisions(true, false); // Base 8ths ON
+    met.reset();
+    met.jumpToFrame(kBar * 2); // Verse 1 (Keep) -> still base 8ths ON
+    require(met.getEffectiveEighthsEnabled(), "Base 8ths ON applies to initial Keep sections");
+    met.jumpToFrame(kBar * 3); // Breakdown (Quarter) -> 8ths OFF
+    require(!met.getEffectiveEighthsEnabled(), "Breakdown (Quarter) turns off base 8ths");
+    met.jumpToFrame(kBar * 4); // Ending (Keep) -> stays Quarter OFF!
+    require(!met.getEffectiveEighthsEnabled(), "Ending (Keep) carries forward Quarter OFF");
+
+    std::cout << "[Test] Per-Section Click Subdivisions verified!" << std::endl;
+}
+
 int main() {
     try {
         testMetronomeCalculations();
@@ -3447,6 +3575,7 @@ int main() {
         testPreSongSectionLoopAndAudioGate();
         testChordFlowArrangementsAndStageExpansion();
         testTimeSignatureChangesTempoMapMetronomeAndMidi();
+        testPerSectionClickSubdivisions();
         std::cout << "[Test] All AudioEngine tests passed!" << std::endl;
         return 0;
     } catch (const std::exception& e) {

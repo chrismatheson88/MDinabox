@@ -4260,6 +4260,66 @@ void testGoToClickSeamlessFadeAndBarEndSwitch() {
         eng.stop();
     }
 
+    // Case 4: Per-section 8th Click fader stays visible while stopped when any section enables 8ths,
+    // and Go to Click carries the active section's 8ths into Click Loop seamlessly!
+    {
+        AudioEngine eng(false);
+        Song subSong;
+        subSong.id = 9203;
+        subSong.title = "SubdivisionCarryTest";
+        subSong.tempo = 120;
+        subSong.key = "C";
+        subSong.timeSignature = "4/4";
+        subSong.activeArrangementId = 3;
+        SongArrangement arr;
+        arr.id = 3;
+        arr.name = "Guide";
+        arr.tempo = 120;
+        arr.key = "C";
+        arr.timeSignature = "4/4";
+        arr.clickEighths = false;
+        arr.clickSixteenths = false;
+        arr.sections = {
+            { std::nullopt, "Count", 2, 0, -1, -1 },
+            { std::nullopt, "Quiet Bridge", 4, 1, 1, 0 } // +8ths!
+        };
+        subSong.arrangements = { arr };
+        subSong.sections = arr.sections;
+
+        eng.setClickLoopMode(false);
+        eng.setUseTracks(false);
+        eng.loadSong(subSong);
+
+        TransportComponent transport(eng);
+        transport.setLayoutMode(TransportComponent::LayoutMode::ExpandedPanel);
+        transport.setBounds(0, 0, 1080, 720);
+        transport.setSongInfo("SubdivisionCarryTest", "Band", 120, "C", "4/4");
+        transport.syncArrangements(subSong.arrangements, 3, PlaybackMode::JustGuide,
+                                   120, "C", "4/4", false, false, 1.0f, 1.0f, true);
+        transport.syncTracksAvailability(subSong.id, {}, false, arr.sections);
+
+        require(transport.isEighthsFaderVisible() && !transport.isSixteenthsFaderVisible(),
+                "Case 4: 8th Click fader is visible while stopped because Quiet Bridge enables 8ths");
+
+        eng.onRevertedToClickLoop = [&](int bpm, const std::string& sig) {
+            transport.applyLiveRevertToClickLoop(bpm, sig);
+        };
+
+        eng.play();
+        std::vector<float> c0, c2;
+        renderCh0AndCh2(eng, kBarFrames * 2 + 12000, c0, c2);
+        require(eng.getEffectiveEighthsEnabled(), "Case 4: 8ths automatically turned ON inside Quiet Bridge");
+
+        eng.toggleGoToClick(/*announce=*/false);
+        renderCh0AndCh2(eng, kBarFrames, c0, c2);
+        require(eng.isClickLoopMode() && eng.getEffectiveEighthsEnabled(),
+                "Case 4: Go to Click preserved active 8ths feel into Click Loop");
+        pumpMessageLoop(60);
+        require(transport.isClickLoopMode() && transport.isEighthsToggleOn() && transport.isEighthsFaderVisible(),
+                "Case 4: Play Live synced Click Loop with 8ths ON and fader visible");
+        eng.stop();
+    }
+
     fs::remove_all(tmpDir, ec);
 }
 

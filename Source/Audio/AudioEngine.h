@@ -91,7 +91,10 @@ public:
     void setEighthClickGain(float gain);
     void setSixteenthClickGain(float gain);
     void setClickAccentEnabled(bool enabled);
-    void setClickSubdivisions(bool enableEighths, bool enableSixteenths);
+    void setClickSubdivisions(bool enableEighths, bool enableSixteenths, bool liveSectionOverride = false);
+    bool hasSectionSubdivisionAutomation() const { return metronome_.hasSectionSubdivisionAutomation(); }
+    bool getEffectiveEighthsEnabled() const { return metronome_.getEffectiveEighthsEnabled(); }
+    bool getEffectiveSixteenthsEnabled() const { return metronome_.getEffectiveSixteenthsEnabled(); }
     void setGuideGain(float gain);
     void setClickChannel(int channel);
     void setGuideChannel(int channel);

@@ -3036,9 +3036,9 @@ void AudioEngine::setClickAccentEnabled(bool enabled) {
     metronome_.setClickAccentEnabled(enabled);
 }
 
-void AudioEngine::setClickSubdivisions(bool enableEighths, bool enableSixteenths) {
+void AudioEngine::setClickSubdivisions(bool enableEighths, bool enableSixteenths, bool liveSectionOverride) {
     std::lock_guard<std::mutex> lock(audioMutex_);
-    metronome_.setClickSubdivisions(enableEighths, enableSixteenths);
+    metronome_.setClickSubdivisions(enableEighths, enableSixteenths, liveSectionOverride);
 }
 
 void AudioEngine::setGuideGain(float gain) {

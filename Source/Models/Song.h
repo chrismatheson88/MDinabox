@@ -43,6 +43,13 @@ struct SongSection {
     std::string name;
     int lengthBars = 4;
     int orderIndex = 0;
+    // Per-section click subdivision overrides: -1 = inherit arrangement default, 0 = force off, 1 = force on
+    int clickEighths = -1;
+    int clickSixteenths = -1;
+
+    bool hasClickSubdivisionOverride() const {
+        return clickEighths >= 0 || clickSixteenths >= 0;
+    }
 
     static std::string normalizeSectionName(const std::string& raw) {
         std::string out;
@@ -119,6 +126,27 @@ struct SongArrangement {
         return false;
     }
 
+    bool hasSectionSubdivisionAutomation() const {
+        for (const auto& sec : sections) {
+            if (sec.hasClickSubdivisionOverride()) return true;
+        }
+        return false;
+    }
+
+    bool anySectionEnablesEighths() const {
+        for (const auto& sec : sections) {
+            if (sec.clickEighths == 1) return true;
+        }
+        return false;
+    }
+
+    bool anySectionEnablesSixteenths() const {
+        for (const auto& sec : sections) {
+            if (sec.clickSixteenths == 1) return true;
+        }
+        return false;
+    }
+
     // Effective chord sheet section flow for this arrangement:
     // Derived directly from Sections (excluding Pre Song & Count),
     // falling back to legacy chordFlow if no sections are defined.
@@ -185,6 +213,27 @@ struct Song {
     bool hasMeterChanges() const {
         for (const auto& pt : tempoPoints) {
             if (pt.hasTimeSignatureChange()) return true;
+        }
+        return false;
+    }
+
+    bool hasSectionSubdivisionAutomation() const {
+        for (const auto& sec : sections) {
+            if (sec.hasClickSubdivisionOverride()) return true;
+        }
+        return false;
+    }
+
+    bool anySectionEnablesEighths() const {
+        for (const auto& sec : sections) {
+            if (sec.clickEighths == 1) return true;
+        }
+        return false;
+    }
+
+    bool anySectionEnablesSixteenths() const {
+        for (const auto& sec : sections) {
+            if (sec.clickSixteenths == 1) return true;
         }
         return false;
     }

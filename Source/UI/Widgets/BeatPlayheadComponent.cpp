@@ -3,6 +3,7 @@
 #include "../../Common/AppTheme.h"
 #include <algorithm>
 #include <cmath>
+#include <map>
 
 namespace tracks {
 
@@ -777,32 +778,92 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
             g.fillRect(tracksX - 0.75f, trackY, 1.5f, trackH);
         }
 
-        // Meter change markers along the bottom of the waveform
-        if (!meterChanges_.empty() && isExpanded && waveH >= 24.0f) {
+        // Meter & click-subdivision change pills stacked in the bottom-left of each changing section/bar
+        if (isExpanded && waveH >= 18.0f && (!meterChanges_.empty() || !sections_.empty())) {
+            struct ChangePill {
+                juce::String text;
+                juce::Colour colour;
+            };
+            std::map<int, std::vector<ChangePill>> pillsByBar;
             const juce::Colour meterCol(0xff38bdf8);
-            juce::Font meterFont(9.0f, juce::Font::bold);
-            g.setFont(meterFont);
-            float lastBadgeRight = -1.0e6f;
+
             for (const auto& mc : meterChanges_) {
                 const int barZeroIdx = mc.first;
                 if (barZeroIdx < 0 || barZeroIdx >= trackBarCount_ || mc.second.empty()) continue;
                 const float mx = audioBarToX(static_cast<double>(barZeroIdx));
                 g.setColour(meterCol.withAlpha(0.75f));
                 g.drawVerticalLine(static_cast<int>(std::round(mx)), waveTopY + 1.0f, trackY + trackH - 1.0f);
+                pillsByBar[barZeroIdx].push_back({ juce::String::fromUTF8(mc.second.c_str()), meterCol });
+            }
 
-                const juce::String sigTxt = juce::String::fromUTF8(mc.second.c_str());
-                const float pillW = std::max(22.0f, meterFont.getStringWidthFloat(sigTxt) + 8.0f);
-                const float pillH = 13.0f;
-                const float pillX = std::clamp(mx + 2.0f, tracksX + 2.0f, std::max(tracksX + 2.0f, tracksX + tracksW - pillW - 2.0f));
-                if (pillX < lastBadgeRight + 2.0f) continue;
-                juce::Rectangle<float> pill(pillX, trackY + trackH - pillH - 2.0f, pillW, pillH);
-                g.setColour(AppTheme::bgDark.withAlpha(0.86f));
-                g.fillRoundedRectangle(pill, 3.0f);
-                g.setColour(meterCol.withAlpha(0.85f));
-                g.drawRoundedRectangle(pill, 3.0f, 0.9f);
-                g.setColour(meterCol.brighter(0.25f));
-                g.drawText(sigTxt, pill, juce::Justification::centred, false);
-                lastBadgeRight = pill.getRight();
+            {
+                int secStartBar = 0;
+                for (const auto& sec : sections_) {
+                    const int len = std::max(1, sec.lengthBars);
+                    if (secStartBar >= trackBarCount_) break;
+                    if (sec.hasClickSubdivisionOverride()) {
+                        juce::String badgeTxt;
+                        juce::Colour badgeCol = AppTheme::warningAmber;
+                        if (sec.clickEighths == 1 && sec.clickSixteenths == 1) {
+                            badgeTxt = "8+16";
+                            badgeCol = juce::Colour(0xff818cf8);
+                        } else if (sec.clickEighths == 1) {
+                            badgeTxt = "8ths";
+                            badgeCol = juce::Colour(0xff34d399);
+                        } else if (sec.clickSixteenths == 1) {
+                            badgeTxt = "16ths";
+                            badgeCol = AppTheme::tabLiveAccent.brighter(0.25f);
+                        } else {
+                            badgeTxt = "Qtr";
+                            badgeCol = AppTheme::warningAmber;
+                        }
+                        pillsByBar[secStartBar].push_back({ badgeTxt, badgeCol });
+                    }
+                    secStartBar += len;
+                }
+            }
+
+            if (!pillsByBar.empty()) {
+                juce::Font pillFont(juce::FontOptions(8.8f, juce::Font::bold));
+                g.setFont(pillFont);
+                const float pillH = 12.5f;
+                const float stackGap = 2.0f;
+                const float bottomY = trackY + trackH - 2.5f;
+                std::vector<float> rowLastRight;
+
+                for (const auto& [barZeroIdx, pills] : pillsByBar) {
+                    const float bx = audioBarToX(static_cast<double>(barZeroIdx));
+                    float cursorBottom = bottomY;
+                    for (size_t rowIdx = 0; rowIdx < pills.size(); ++rowIdx) {
+                        const float pillY = cursorBottom - pillH;
+                        if (pillY < waveTopY + 1.0f) break;
+
+                        const auto& p = pills[rowIdx];
+                        const float textW = juce::GlyphArrangement::getStringWidth(pillFont, p.text);
+                        const float pillW = std::max(22.0f, textW + 8.0f);
+                        const float pillX = std::clamp(bx + 3.0f,
+                                                       tracksX + 2.0f,
+                                                       std::max(tracksX + 2.0f, tracksX + tracksW - pillW - 2.0f));
+                        if (rowIdx >= rowLastRight.size()) {
+                            rowLastRight.resize(rowIdx + 1, -1.0e6f);
+                        }
+                        if (pillX < rowLastRight[rowIdx] + 2.0f) {
+                            cursorBottom = pillY - stackGap;
+                            continue;
+                        }
+
+                        juce::Rectangle<float> pill(pillX, pillY, pillW, pillH);
+                        g.setColour(AppTheme::bgDark.withAlpha(0.88f));
+                        g.fillRoundedRectangle(pill, 3.0f);
+                        g.setColour(p.colour.withAlpha(0.85f));
+                        g.drawRoundedRectangle(pill, 3.0f, 0.9f);
+                        g.setColour(p.colour.brighter(0.25f));
+                        g.drawText(p.text, pill, juce::Justification::centred, false);
+
+                        rowLastRight[rowIdx] = pill.getRight();
+                        cursorBottom = pillY - stackGap;
+                    }
+                }
             }
         }
 

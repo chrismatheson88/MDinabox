@@ -70,6 +70,10 @@ public:
     const std::string& getCurrentTimeSignature() const { return currentTimeSig_; }
     bool isTimeSignatureReadOnly() const { return !timeSigBox_.isEnabled(); }
     std::string getTimeSignatureTooltip() { return timeSigBox_.getTooltip().toStdString(); }
+    bool isEighthsFaderVisible() const { return eighthClickSlider_.isVisible(); }
+    bool isSixteenthsFaderVisible() const { return sixteenthClickSlider_.isVisible(); }
+    bool isEighthsToggleOn() const { return eighthsToggle_.getToggleState(); }
+    bool isSixteenthsToggleOn() const { return sixteenthsToggle_.getToggleState(); }
     const NowNextBannerInfo& getNowNextBanner() const { return nowNextBanner_; }
     void syncArrangements(const std::vector<SongArrangement>& arrangements,
                           std::optional<int64_t> activeArrangementId,
@@ -201,6 +205,8 @@ private:
     juce::ToggleButton accentToggle_{"Accent"};
     juce::ToggleButton eighthsToggle_{"8ths"};
     juce::ToggleButton sixteenthsToggle_{"16ths"};
+    bool baseEighthsEnabled_ = false;
+    bool baseSixteenthsEnabled_ = false;
     int currentTempo_ = 120;
     std::string currentKey_ = "C";
     std::string currentTimeSig_ = "4/4";
@@ -310,6 +316,10 @@ private:
     void paintNowNextBanner(juce::Graphics& g, juce::Rectangle<int> bounds) const;
     juce::String withShortcutHint(const juce::String& baseTip, ControlAction action) const;
     void refreshStaticTransportTooltips();
+    bool anySectionUsesEighths() const;
+    bool anySectionUsesSixteenths() const;
+    bool shouldShowEighthsFader() const;
+    bool shouldShowSixteenthsFader() const;
     void updateSubdivisionFaderVisibility();
     void updateLiveChordPanelSection();
     void refreshNowNextBanner();

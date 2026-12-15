@@ -22,6 +22,7 @@ void Metronome::reset() {
     overrideAnnouncementBar_ = -1;
     overrideAnnouncementKey_.clear();
     suppressGuideCues_ = false;
+    manualSubdivisionOverrideSection_ = -2;
     const auto m = tempoMap_.getMeterAtBar(0);
     beatsPerBar_ = m.beatsPerBar;
     isCompoundAtomic_.store(m.isCompound, std::memory_order_relaxed);
@@ -29,6 +30,7 @@ void Metronome::reset() {
     currentMeterDenAtomic_.store(m.beatDivision, std::memory_order_relaxed);
     totalBarsElapsed_.store(0.0, std::memory_order_relaxed);
     activeSamples_.clear();
+    syncEffectiveSubdivisionAtomicsForBar(0);
 }
 
 void Metronome::jumpToFrame(int64_t newFrame) {
@@ -56,11 +58,17 @@ void Metronome::jumpToFrame(int64_t newFrame) {
 
     totalBarsElapsed_.store(tempoMap_.pulseToBarDouble(pulse),
                             std::memory_order_relaxed);
+    syncEffectiveSubdivisionAtomicsForBar(currentBar_);
 }
 
 void Metronome::enterClickLoopAtCurrentBar(int lockedBpm, const std::string& lockedTimeSig) {
     const int64_t oldFrame = metronomeFrame_;
     const int clampedBpm = std::clamp(lockedBpm > 0 ? lockedBpm : tempo_, 20, 300);
+
+    // Preserve whatever 8th/16th subdivision state was active right at the barline
+    enableEighths_ = effectiveEighthsAtomic_.load(std::memory_order_relaxed);
+    enableSixteenths_ = effectiveSixteenthsAtomic_.load(std::memory_order_relaxed);
+    manualSubdivisionOverrideSection_ = -2;
 
     useSectionCountIn_ = false;
     suppressGuideCues_ = false;
@@ -187,6 +195,8 @@ void Metronome::setTimeSignature(const std::string& timeSignature) {
 void Metronome::setSections(const std::vector<SongSection>& sections) {
     sectionCountWindows_.clear();
     sectionAnnouncements_.clear();
+    sectionSubdivisionSpans_.clear();
+    manualSubdivisionOverrideSection_ = -2;
     overrideAnnouncementBar_ = -1;
     overrideAnnouncementKey_.clear();
     leadingCountBars_ = 0;
@@ -223,9 +233,16 @@ void Metronome::setSections(const std::vector<SongSection>& sections) {
     }
 
     // Add count windows for every "count" section and announcements at bar (start - 1) for every non-count/non-pre-song section
+    bool anySubOverride = false;
     int cursorBar = audioStartBar;
     for (const auto& sec : sections) {
         int len = std::max(1, sec.lengthBars);
+        const int c8 = std::clamp(sec.clickEighths, -1, 1);
+        const int c16 = std::clamp(sec.clickSixteenths, -1, 1);
+        sectionSubdivisionSpans_.push_back({ cursorBar, cursorBar + len, c8, c16 });
+        if (c8 >= 0 || c16 >= 0) {
+            anySubOverride = true;
+        }
         if (sec.isPreSongSection()) {
             // Silent click loop before song audio; never spoken as a count-in or section cue
         } else if (sec.isCountSection()) {
@@ -243,8 +260,10 @@ void Metronome::setSections(const std::vector<SongSection>& sections) {
         }
         cursorBar += len;
     }
+    hasSectionSubdivisionOverrides_.store(anySubOverride, std::memory_order_relaxed);
 
     updateTimingParameters();
+    syncEffectiveSubdivisionAtomicsForBar(currentBar_);
 }
 
 void Metronome::clearSectionCues() {
@@ -334,7 +353,9 @@ std::string Metronome::getScheduledGuideCueForBeat(int bar, int beatInBar) const
 
 void Metronome::setUseSectionCountIn(bool enabled) {
     useSectionCountIn_ = enabled;
+    manualSubdivisionOverrideSection_ = -2;
     updateTimingParameters();
+    syncEffectiveSubdivisionAtomicsForBar(currentBar_);
 }
 
 std::string Metronome::getCountInVoiceWordForBeat(int bar, int beatInBar) const {
@@ -442,9 +463,102 @@ void Metronome::setClickAccentEnabled(bool enabled) {
     enableAccent_ = enabled;
 }
 
-void Metronome::setClickSubdivisions(bool enableEighths, bool enableSixteenths) {
-    enableEighths_ = enableEighths;
-    enableSixteenths_ = enableSixteenths;
+int Metronome::findSubdivisionSpanIndex(int bar) const {
+    for (size_t i = 0; i < sectionSubdivisionSpans_.size(); ++i) {
+        const auto& sp = sectionSubdivisionSpans_[i];
+        if (bar >= sp.startBar && bar < sp.endBar) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
+void Metronome::resolveEffectiveSubdivisionsForBar(int bar,
+                                                   bool& outEighths,
+                                                   bool& outSixteenths,
+                                                   bool clearOverrideOnSectionChange) {
+    if (!useSectionCountIn_ || sectionSubdivisionSpans_.empty()) {
+        outEighths = enableEighths_;
+        outSixteenths = enableSixteenths_;
+        return;
+    }
+
+    const int secIdx = findSubdivisionSpanIndex(bar);
+    const int n = static_cast<int>(sectionSubdivisionSpans_.size());
+
+    // Live manual override stays sticky from the overridden section forward across "Keep" sections,
+    // until playback reaches a later section with an explicit programmed change (or jumps earlier).
+    if (manualSubdivisionOverrideSection_ != -2) {
+        bool keepOverride = false;
+        if (secIdx == manualSubdivisionOverrideSection_) {
+            keepOverride = true;
+        } else if (secIdx > manualSubdivisionOverrideSection_ && manualSubdivisionOverrideSection_ >= -1) {
+            bool hitExplicitBetween = false;
+            const int startCheck = std::max(0, manualSubdivisionOverrideSection_ + 1);
+            const int endCheck = std::min(n - 1, secIdx);
+            for (int i = startCheck; i <= endCheck; ++i) {
+                const auto& sp = sectionSubdivisionSpans_[static_cast<size_t>(i)];
+                if (sp.clickEighths >= 0 || sp.clickSixteenths >= 0) {
+                    hitExplicitBetween = true;
+                    break;
+                }
+            }
+            keepOverride = !hitExplicitBetween;
+        }
+        if (keepOverride) {
+            outEighths = manualOverrideEighths_;
+            outSixteenths = manualOverrideSixteenths_;
+            return;
+        }
+        if (clearOverrideOnSectionChange) {
+            manualSubdivisionOverrideSection_ = -2;
+        }
+    }
+
+    // Start from the song/Play Live tick boxes for Count-In & Section 1,
+    // then carry forward every explicit section change to all following "Keep" sections.
+    bool cur8 = enableEighths_;
+    bool cur16 = enableSixteenths_;
+
+    int walkEnd = -1;
+    if (secIdx >= 0) {
+        walkEnd = secIdx;
+    } else if (!sectionSubdivisionSpans_.empty() && bar >= sectionSubdivisionSpans_.back().endBar) {
+        // Past final section (e.g. trailing audio): carry forward final section's active subdivision
+        walkEnd = n - 1;
+    }
+
+    for (int i = 0; i <= walkEnd && i < n; ++i) {
+        const auto& sp = sectionSubdivisionSpans_[static_cast<size_t>(i)];
+        if (sp.clickEighths >= 0 || sp.clickSixteenths >= 0) {
+            cur8 = (sp.clickEighths >= 0) ? (sp.clickEighths != 0) : cur8;
+            cur16 = (sp.clickSixteenths >= 0) ? (sp.clickSixteenths != 0) : cur16;
+        }
+    }
+
+    outEighths = cur8;
+    outSixteenths = cur16;
+}
+
+void Metronome::syncEffectiveSubdivisionAtomicsForBar(int bar) {
+    bool e8 = false;
+    bool e16 = false;
+    resolveEffectiveSubdivisionsForBar(bar, e8, e16, false);
+    effectiveEighthsAtomic_.store(e8, std::memory_order_relaxed);
+    effectiveSixteenthsAtomic_.store(e16, std::memory_order_relaxed);
+}
+
+void Metronome::setClickSubdivisions(bool enableEighths, bool enableSixteenths, bool liveSectionOverride) {
+    if (liveSectionOverride && useSectionCountIn_ && hasSectionSubdivisionOverrides_.load(std::memory_order_relaxed)) {
+        manualOverrideEighths_ = enableEighths;
+        manualOverrideSixteenths_ = enableSixteenths;
+        manualSubdivisionOverrideSection_ = findSubdivisionSpanIndex(currentBar_);
+    } else {
+        enableEighths_ = enableEighths;
+        enableSixteenths_ = enableSixteenths;
+        manualSubdivisionOverrideSection_ = -2;
+    }
+    syncEffectiveSubdivisionAtomicsForBar(currentBar_);
 }
 
 void Metronome::setGuideGain(float gain) {
@@ -546,13 +660,20 @@ void Metronome::renderBlock(juce::AudioBuffer<float>& outputBuffer, int startSam
         tempoMap_.pulseToBarAndBeat(static_cast<double>(beatIndex), beatBar, beatZero, &beatMeter);
         int beatInBar = std::clamp(static_cast<int>(std::floor(beatZero + 1e-6)), 0, std::max(0, beatMeter.pulseCountPerBar - 1));
 
-        if (beatStart >= blockStart && beatStart < blockEnd) {
+        bool beatEighths = enableEighths_;
+        bool beatSixteenths = enableSixteenths_;
+        const bool beatTriggersInBlock = (beatStart >= blockStart && beatStart < blockEnd);
+        resolveEffectiveSubdivisionsForBar(beatBar, beatEighths, beatSixteenths, beatTriggersInBlock);
+
+        if (beatTriggersInBlock) {
             currentBeatInBar_ = beatInBar;
             currentBar_ = beatBar;
             beatsPerBar_ = beatMeter.beatsPerBar;
             isCompoundAtomic_.store(beatMeter.isCompound, std::memory_order_relaxed);
             currentMeterNumAtomic_.store(beatMeter.beatsPerBar, std::memory_order_relaxed);
             currentMeterDenAtomic_.store(beatMeter.beatDivision, std::memory_order_relaxed);
+            effectiveEighthsAtomic_.store(beatEighths, std::memory_order_relaxed);
+            effectiveSixteenthsAtomic_.store(beatSixteenths, std::memory_order_relaxed);
 
             const bool isSixEight = beatMeter.isCompound && beatMeter.pulseCountPerBar == 6;
             const bool isAccent = enableAccent_ && ((beatMeter.isCompound && !isSixEight) ? (beatInBar % 3 == 0) : (beatInBar == 0));
@@ -562,7 +683,7 @@ void Metronome::renderBlock(juce::AudioBuffer<float>& outputBuffer, int startSam
                     if (accentClick_.getNumSamples() > 0) {
                         activeSamples_.push_back({ &accentClick_, beatStart, clickGain_, effClickCh });
                     }
-                } else if (isCompoundSubdivision && enableEighths_) {
+                } else if (isCompoundSubdivision && beatEighths) {
                     const auto& buf = resolveEighthBuf();
                     if (buf.getNumSamples() > 0) {
                         activeSamples_.push_back({ &buf, beatStart, eighthClickGain_, effClickCh });
@@ -609,10 +730,10 @@ void Metronome::renderBlock(juce::AudioBuffer<float>& outputBuffer, int startSam
         }
 
         // Eighth & sixteenth click subdivisions inside this beat
-        if (numOutputChannels > 0 && (enableEighths_ || enableSixteenths_)) {
+        if (numOutputChannels > 0 && (beatEighths || beatSixteenths)) {
             if (beatMeter.isCompound) {
                 // Compound meter (6/8, 12/8): 1 pulse is 1 eighth note; split in half for sixteenths
-                if (enableSixteenths_) {
+                if (beatSixteenths) {
                     int64_t subPos = tempoMap_.pulseToFrame(static_cast<double>(beatIndex) + 0.5);
                     if (subPos >= blockStart && subPos < blockEnd) {
                         const auto& buf = resolveSixteenthBuf();
@@ -629,18 +750,18 @@ void Metronome::renderBlock(juce::AudioBuffer<float>& outputBuffer, int startSam
                         continue;
 
                     if (sub == 2) {
-                        if (enableEighths_) {
+                        if (beatEighths) {
                             const auto& buf = resolveEighthBuf();
                             if (buf.getNumSamples() > 0) {
                                 activeSamples_.push_back({ &buf, subPos, eighthClickGain_, effClickCh });
                             }
-                        } else if (enableSixteenths_) {
+                        } else if (beatSixteenths) {
                             const auto& buf = resolveSixteenthBuf();
                             if (buf.getNumSamples() > 0) {
                                 activeSamples_.push_back({ &buf, subPos, sixteenthClickGain_, effClickCh });
                             }
                         }
-                    } else if (enableSixteenths_) {
+                    } else if (beatSixteenths) {
                         const auto& buf = resolveSixteenthBuf();
                         if (buf.getNumSamples() > 0) {
                             activeSamples_.push_back({ &buf, subPos, sixteenthClickGain_, effClickCh });

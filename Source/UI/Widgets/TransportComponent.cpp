@@ -1465,9 +1465,16 @@ TransportComponent::TransportComponent(AudioEngine& audioEngine)
 
     eighthsToggle_.setToggleState(false, juce::dontSendNotification);
     eighthsToggle_.onClick = [this]() {
-        audioEngine_.setClickSubdivisions(eighthsToggle_.getToggleState(), sixteenthsToggle_.getToggleState());
+        const bool e8 = eighthsToggle_.getToggleState();
+        const bool e16 = sixteenthsToggle_.getToggleState();
+        const bool liveOverride = audioEngine_.isPlaying() && audioEngine_.hasSectionSubdivisionAutomation();
+        audioEngine_.setClickSubdivisions(e8, e16, liveOverride);
+        if (!liveOverride) {
+            baseEighthsEnabled_ = e8;
+            baseSixteenthsEnabled_ = e16;
+            notifyClickSubdivisionsChanged();
+        }
         updateSubdivisionFaderVisibility();
-        notifyClickSubdivisionsChanged();
         resized();
         repaint();
     };
@@ -1475,9 +1482,16 @@ TransportComponent::TransportComponent(AudioEngine& audioEngine)
 
     sixteenthsToggle_.setToggleState(false, juce::dontSendNotification);
     sixteenthsToggle_.onClick = [this]() {
-        audioEngine_.setClickSubdivisions(eighthsToggle_.getToggleState(), sixteenthsToggle_.getToggleState());
+        const bool e8 = eighthsToggle_.getToggleState();
+        const bool e16 = sixteenthsToggle_.getToggleState();
+        const bool liveOverride = audioEngine_.isPlaying() && audioEngine_.hasSectionSubdivisionAutomation();
+        audioEngine_.setClickSubdivisions(e8, e16, liveOverride);
+        if (!liveOverride) {
+            baseEighthsEnabled_ = e8;
+            baseSixteenthsEnabled_ = e16;
+            notifyClickSubdivisionsChanged();
+        }
         updateSubdivisionFaderVisibility();
-        notifyClickSubdivisionsChanged();
         resized();
         repaint();
     };
@@ -2117,6 +2131,8 @@ void TransportComponent::applyActiveModeSettings() {
     updateTempoControlsUi();
 
     accentToggle_.setToggleState(targetAccent, juce::dontSendNotification);
+    baseEighthsEnabled_ = target8;
+    baseSixteenthsEnabled_ = target16;
     eighthsToggle_.setToggleState(target8, juce::dontSendNotification);
     sixteenthsToggle_.setToggleState(target16, juce::dontSendNotification);
     eighthClickSlider_.setValue(linearToSliderDb(target8Gain), juce::dontSendNotification);
@@ -2222,6 +2238,8 @@ void TransportComponent::syncClickSubdivisions(std::optional<int64_t> songId,
                                                bool enableAccent) {
     lastSongId_ = songId;
     accentToggle_.setToggleState(enableAccent, juce::dontSendNotification);
+    baseEighthsEnabled_ = enableEighths;
+    baseSixteenthsEnabled_ = enableSixteenths;
     eighthsToggle_.setToggleState(enableEighths, juce::dontSendNotification);
     sixteenthsToggle_.setToggleState(enableSixteenths, juce::dontSendNotification);
     eighthClickSlider_.setValue(linearToSliderDb(eighthsGain), juce::dontSendNotification);
@@ -2269,9 +2287,33 @@ void TransportComponent::notifyClickSubdivisionsChanged() {
     onSongClickSubdivisionsChanged(*lastSongId_, targetArrId, e8, e16, g8, g16, accent);
 }
 
+bool TransportComponent::anySectionUsesEighths() const {
+    if (isEffectiveClickOnlyMode()) return false;
+    for (const auto& sec : currentSections_) {
+        if (sec.clickEighths == 1) return true;
+    }
+    return false;
+}
+
+bool TransportComponent::anySectionUsesSixteenths() const {
+    if (isEffectiveClickOnlyMode()) return false;
+    for (const auto& sec : currentSections_) {
+        if (sec.clickSixteenths == 1) return true;
+    }
+    return false;
+}
+
+bool TransportComponent::shouldShowEighthsFader() const {
+    return eighthsToggle_.getToggleState() || baseEighthsEnabled_ || anySectionUsesEighths();
+}
+
+bool TransportComponent::shouldShowSixteenthsFader() const {
+    return sixteenthsToggle_.getToggleState() || baseSixteenthsEnabled_ || anySectionUsesSixteenths();
+}
+
 void TransportComponent::updateSubdivisionFaderVisibility() {
-    const bool showEighths = eighthsToggle_.getToggleState();
-    const bool showSixteenths = sixteenthsToggle_.getToggleState();
+    const bool showEighths = shouldShowEighthsFader();
+    const bool showSixteenths = shouldShowSixteenthsFader();
     eighthClickSlider_.setVisible(showEighths);
     eighthClickLabel_.setVisible(showEighths);
     sixteenthClickSlider_.setVisible(showSixteenths);
@@ -2292,6 +2334,7 @@ void TransportComponent::syncTracksAvailability(std::optional<int64_t> songId,
                                                 bool hasLoadedTracks,
                                                 const std::vector<SongSection>& sections) {
     currentSections_ = sections;
+    updateSubdivisionFaderVisibility();
     lastSectionLeadingCount_ = audioEngine_.hasLeadingCountSection();
     lastSectionClickLoopMode_ = audioEngine_.isClickLoopMode();
     currentSectionSpans_ = lastSectionClickLoopMode_
@@ -2742,6 +2785,12 @@ void TransportComponent::applyLiveRevertToClickLoop(int lockedBpm, const std::st
     tempoEditor_.setText(juce::String(currentTempo_), false);
     selectOrAddComboText(timeSigBox_, currentTimeSig_);
 
+    baseEighthsEnabled_ = audioEngine_.getEffectiveEighthsEnabled();
+    baseSixteenthsEnabled_ = audioEngine_.getEffectiveSixteenthsEnabled();
+    eighthsToggle_.setToggleState(baseEighthsEnabled_, juce::dontSendNotification);
+    sixteenthsToggle_.setToggleState(baseSixteenthsEnabled_, juce::dontSendNotification);
+    updateSubdivisionFaderVisibility();
+
     lastSectionLeadingCount_ = audioEngine_.hasLeadingCountSection();
     lastSectionClickLoopMode_ = audioEngine_.isClickLoopMode();
     currentSectionSpans_ = buildClickLoopSectionSpans(currentSections_);
@@ -2925,6 +2974,22 @@ void TransportComponent::timerCallback() {
         const std::string displaySig = playing ? audioEngine_.getCurrentTimeSignature() : currentTimeSig_;
         if (!displaySig.empty() && timeSigBox_.getText().toStdString() != displaySig) {
             selectOrAddComboText(timeSigBox_, displaySig);
+        }
+    }
+
+    // Live 8th/16th readout when arrangement has per-section click subdivision overrides
+    if (audioEngine_.hasSectionSubdivisionAutomation()) {
+        const bool target8 = playing ? audioEngine_.getEffectiveEighthsEnabled() : baseEighthsEnabled_;
+        const bool target16 = playing ? audioEngine_.getEffectiveSixteenthsEnabled() : baseSixteenthsEnabled_;
+        if (eighthsToggle_.getToggleState() != target8 || sixteenthsToggle_.getToggleState() != target16) {
+            const bool prevShow8 = eighthClickSlider_.isVisible();
+            const bool prevShow16 = sixteenthClickSlider_.isVisible();
+            eighthsToggle_.setToggleState(target8, juce::dontSendNotification);
+            sixteenthsToggle_.setToggleState(target16, juce::dontSendNotification);
+            updateSubdivisionFaderVisibility();
+            if (eighthClickSlider_.isVisible() != prevShow8 || sixteenthClickSlider_.isVisible() != prevShow16) {
+                resized();
+            }
         }
     }
 
@@ -3750,8 +3815,8 @@ void TransportComponent::resized() {
         // Bottom area: Vertical Mixer Faders + Output Peak Meters on the left,
         // with collapsible right-side Lyrics / Chords Panel + attached vertical tab handle
         const bool hasTrackStrips = !trackStrips_.empty() && isUsingTracks();
-        const bool showEighths = eighthsToggle_.getToggleState();
-        const bool showSixteenths = sixteenthsToggle_.getToggleState();
+        const bool showEighths = shouldShowEighthsFader();
+        const bool showSixteenths = shouldShowSixteenthsFader();
         clickChannelBox_.setVisible(true);
         clickMuteButton_.setVisible(true);
         clickSoloButton_.setVisible(true);
@@ -4033,8 +4098,8 @@ void TransportComponent::resized() {
 
     slidersArea.removeFromTop(gap);
     auto row2 = slidersArea.removeFromTop(sliderH);
-    const bool showEighths = eighthsToggle_.getToggleState();
-    const bool showSixteenths = sixteenthsToggle_.getToggleState();
+    const bool showEighths = shouldShowEighthsFader();
+    const bool showSixteenths = shouldShowSixteenthsFader();
     const int clickCols = 1 + (showEighths ? 1 : 0) + (showSixteenths ? 1 : 0);
     if (clickCols == 1) {
         clickLabel_.setBounds(row2.removeFromLeft(45));

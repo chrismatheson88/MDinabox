@@ -60,9 +60,14 @@ public:
     void setSixteenthClickGain(float gain);
     void setClickAccentEnabled(bool enabled);
     bool isClickAccentEnabled() const { return enableAccent_; }
-    void setClickSubdivisions(bool enableEighths, bool enableSixteenths);
+    void setClickSubdivisions(bool enableEighths, bool enableSixteenths, bool liveSectionOverride = false);
     bool isEighthsEnabled() const { return enableEighths_; }
     bool isSixteenthsEnabled() const { return enableSixteenths_; }
+    bool hasSectionSubdivisionAutomation() const {
+        return useSectionCountIn_ && hasSectionSubdivisionOverrides_.load(std::memory_order_relaxed);
+    }
+    bool getEffectiveEighthsEnabled() const { return effectiveEighthsAtomic_.load(std::memory_order_relaxed); }
+    bool getEffectiveSixteenthsEnabled() const { return effectiveSixteenthsAtomic_.load(std::memory_order_relaxed); }
     void setGuideGain(float gain);
     void setClickChannel(int channel);
     void setGuideChannel(int channel);
@@ -145,8 +150,28 @@ private:
         int cueBar = 0;
         std::string normalizedKey;
     };
+    struct SectionSubdivisionSpan {
+        int startBar = 0;
+        int endBar = 0;
+        int clickEighths = -1;
+        int clickSixteenths = -1;
+    };
     std::vector<CountWindow> sectionCountWindows_;
     std::vector<SectionAnnouncement> sectionAnnouncements_;
+    std::vector<SectionSubdivisionSpan> sectionSubdivisionSpans_;
+    int manualSubdivisionOverrideSection_ = -2;
+    bool manualOverrideEighths_ = false;
+    bool manualOverrideSixteenths_ = false;
+    std::atomic<bool> hasSectionSubdivisionOverrides_{false};
+    std::atomic<bool> effectiveEighthsAtomic_{false};
+    std::atomic<bool> effectiveSixteenthsAtomic_{false};
+
+    int findSubdivisionSpanIndex(int bar) const;
+    void resolveEffectiveSubdivisionsForBar(int bar,
+                                            bool& outEighths,
+                                            bool& outSixteenths,
+                                            bool clearOverrideOnSectionChange);
+    void syncEffectiveSubdivisionAtomicsForBar(int bar);
     int overrideAnnouncementBar_ = -1;
     std::string overrideAnnouncementKey_;
     bool suppressGuideCues_ = false;
