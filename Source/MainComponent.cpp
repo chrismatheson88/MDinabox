@@ -663,6 +663,19 @@ MainComponent::MainComponent(const std::string& dbPathOverride, bool headless) {
             openSetView_->selectArrangementForCurrentSong(arrangementId);
         }
     };
+    transport_->onEditArrangementClicked = [this](std::optional<int64_t> songId, std::optional<int64_t> arrangementId) {
+        if (!libraryView_ || !songId.has_value()) return;
+        libraryView_->openEditArrangementDialogForSong(*songId, arrangementId, [this]() {
+            if (openSetView_) {
+                const bool prevSuppress = suppressSongAnnouncement_;
+                suppressSongAnnouncement_ = true;
+                openSetView_->refreshSetlists();
+                suppressSongAnnouncement_ = prevSuppress;
+            }
+            publishStageSongSnapshot();
+            publishStagePlaybackTick();
+        });
+    };
     transport_->onPlaybackModeChanged = [this](PlaybackMode mode) {
         if (openSetView_) {
             openSetView_->setPlaybackModeForCurrentSong(mode);

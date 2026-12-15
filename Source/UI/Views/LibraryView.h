@@ -44,6 +44,9 @@ public:
     std::string getCurrentChordSheetDisplayName() const;
     int getCurrentChordSheetCount() const;
     void selectChordSheetIndex(int index);
+    bool openEditArrangementDialogForSong(int64_t songId,
+                                          std::optional<int64_t> arrangementId,
+                                          std::function<void()> onSaved = nullptr);
 
     std::function<void(const Song&)> onSongLoadedForPlayback;
     std::function<void(int64_t)> onSongAddedToSetlist;
@@ -158,7 +161,7 @@ private:
     void setAttachmentWarning(const juce::String& warningText);
     void rebuildTrackWidgets();
     void saveCurrentSong(bool refreshTrackPanel = false, bool forceFallbackForEmptyFields = false);
-    void openArrangementDialog(std::optional<int> editIndex);
+    void openArrangementDialog(std::optional<int> editIndex, std::function<void()> onSaved = nullptr);
     void handleChooseFolder();
     void handleEditArrangement();
     void handleRemoveArrangement();

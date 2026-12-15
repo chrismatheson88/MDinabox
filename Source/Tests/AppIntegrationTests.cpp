@@ -3992,6 +3992,8 @@ void testPlayLiveTimeSignatureReadOnlyWithMeterChanges() {
     transport.setSongInfo("Meter Change Test", "Band", 120, "G", "4/4");
     transport.syncArrangements(s.arrangements, 101, PlaybackMode::JustGuide,
                                120, "G", "4/4", false, false, 1.0f, 1.0f, true);
+    require(transport.isEditArrangementButtonVisible() && transport.isEditArrangementButtonEnabled(),
+            "Edit Arrangement button is visible and enabled on Play Live when arrangements exist");
     require(transport.isTimeSignatureReadOnly(),
             "Time Signature dropdown is read-only in Guide mode when arrangement has meter changes");
     require(transport.getTimeSignatureTooltip().find("Tempo & Meter") != std::string::npos,

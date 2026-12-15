@@ -934,7 +934,40 @@ void LibraryView::handleEditArrangement() {
     openArrangementDialog(selectedArrangementIndex_);
 }
 
-void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
+bool LibraryView::openEditArrangementDialogForSong(int64_t songId,
+                                                   std::optional<int64_t> arrangementId,
+                                                   std::function<void()> onSaved) {
+    flushPendingAutoSave();
+    refreshSongList();
+    selectSong(songId);
+    if (!currentSong_.has_value() || !currentSong_->id.has_value() || *currentSong_->id != songId) {
+        setSearchQuery("");
+        selectSong(songId);
+    }
+    if (!currentSong_.has_value() || !currentSong_->id.has_value() || *currentSong_->id != songId) {
+        return false;
+    }
+    if (pendingArrangements_.empty()) {
+        return false;
+    }
+
+    int targetIdx = 0;
+    if (arrangementId.has_value()) {
+        for (size_t i = 0; i < pendingArrangements_.size(); ++i) {
+            if (pendingArrangements_[i].id.has_value() && *pendingArrangements_[i].id == *arrangementId) {
+                targetIdx = static_cast<int>(i);
+                break;
+            }
+        }
+    }
+    selectedArrangementIndex_ = targetIdx;
+    arrangementPicker_.setSelectedId(targetIdx + 1, juce::dontSendNotification);
+    updateAttachmentStatusAndButtons();
+    openArrangementDialog(targetIdx, std::move(onSaved));
+    return true;
+}
+
+void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::function<void()> onSaved) {
     const bool isEditMode = editIndex.has_value() &&
                             *editIndex >= 0 &&
                             *editIndex < static_cast<int>(pendingArrangements_.size());
@@ -4453,7 +4486,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
         initialDir,
         std::move(copySources),
         songChordSheetPath,
-        [safeView, editIndex, isEditMode](SongArrangement updatedArr, bool filesChanged, const juce::String& warningStatus) {
+        [safeView, editIndex, isEditMode, onSaved = std::move(onSaved)](SongArrangement updatedArr, bool filesChanged, const juce::String& warningStatus) {
             if (safeView == nullptr) return;
             if (isEditMode && *editIndex >= 0 && *editIndex < static_cast<int>(safeView->pendingArrangements_.size())) {
                 safeView->pendingArrangements_[static_cast<size_t>(*editIndex)] = std::move(updatedArr);
@@ -4468,6 +4501,9 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex) {
             safeView->stopTimer();
             safeView->saveCurrentSong(true, false);
             safeView->setAttachmentWarning(warningStatus);
+            if (onSaved) {
+                onSaved();
+            }
         });
 
     juce::DialogWindow::LaunchOptions options;

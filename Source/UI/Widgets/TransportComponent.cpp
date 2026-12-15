@@ -1397,6 +1397,17 @@ TransportComponent::TransportComponent(AudioEngine& audioEngine)
     };
     addAndMakeVisible(arrangementBox_);
 
+    editArrangementButton_.setWantsKeyboardFocus(false);
+    editArrangementButton_.setColour(juce::TextButton::buttonColourId, AppTheme::bgPanel);
+    editArrangementButton_.setTooltip("Edit this arrangement (sections, click subdivisions, tempo & meter, beat grid, tracks)");
+    editArrangementButton_.setEnabled(false);
+    editArrangementButton_.onClick = [this]() {
+        if (onEditArrangementClicked && lastSongId_.has_value() && !currentArrangements_.empty()) {
+            onEditArrangementClicked(lastSongId_, activeArrangementId_);
+        }
+    };
+    addChildComponent(editArrangementButton_);
+
     playbackModeBox_.addItem("Click Loop", 1);
     playbackModeBox_.addItem("Guide", 2);
     playbackModeBox_.addItem("Tracks", 3);
@@ -2180,6 +2191,7 @@ void TransportComponent::syncArrangements(const std::vector<SongArrangement>& ar
 
     if (currentArrangements_.empty()) {
         arrangementBox_.setEnabled(false);
+        editArrangementButton_.setEnabled(false);
         arrangementBox_.setSelectedId(0, juce::dontSendNotification);
         activeArrangementId_ = std::nullopt;
         selectedPlaybackMode_ = PlaybackMode::ClickLoop;
@@ -2188,6 +2200,7 @@ void TransportComponent::syncArrangements(const std::vector<SongArrangement>& ar
         audioEngine_.setUseTracks(false);
     } else {
         arrangementBox_.setEnabled(true);
+        editArrangementButton_.setEnabled(true);
         arrangementBox_.setSelectedId(selectedIdx + 1, juce::dontSendNotification);
         const auto& selArr = currentArrangements_[static_cast<size_t>(selectedIdx)];
         activeArrangementId_ = selArr.id;
@@ -3503,6 +3516,7 @@ void TransportComponent::resized() {
         tapTempoButton_.setVisible(true);
         keyPrefixLabel_.setVisible(false);
         arrangementBox_.setVisible(true);
+        editArrangementButton_.setVisible(true);
         playbackModeBox_.setVisible(true);
         chordSheetBox_.setVisible(true);
         chordSheetBox_.setEnabled(currentChordSheets_.size() > 1);
@@ -3582,14 +3596,19 @@ void TransportComponent::resized() {
             auto row2 = leftCol.removeFromTop(kBoxH);
             auto leftPair = row2.removeFromLeft(colLeftW);
 
-            const int modeBoxW = std::clamp(leftPair.getWidth() * 38 / 100, 104, 122);
-            const int arrBoxW = std::max(68, leftPair.getWidth() - g23 - modeBoxW);
+            const int modeBoxW = std::clamp(leftPair.getWidth() * 35 / 100, 94, 114);
+            const int arrBoxW = std::max(84, leftPair.getWidth() - g23 - modeBoxW);
 
             // 4a. ARRANGEMENT
             {
                 auto box = leftPair.removeFromLeft(arrBoxW);
                 settingGroupBoxes_.push_back({ "ARRANGEMENT", box });
-                arrangementBox_.setBounds(controlRowOf(box));
+                auto r = controlRowOf(box);
+                const int editW = std::clamp(r.getWidth() * 26 / 100, 36, 44);
+                auto editBounds = r.removeFromRight(editW);
+                r.removeFromRight(4);
+                arrangementBox_.setBounds(r);
+                editArrangementButton_.setBounds(editBounds);
             }
             leftPair.removeFromLeft(g23);
 
@@ -4010,6 +4029,7 @@ void TransportComponent::resized() {
     if (goToClickButton_) goToClickButton_->setVisible(false);
     skipForwardButton_->setVisible(true);
     arrangementBox_.setVisible(true);
+    editArrangementButton_.setVisible(false);
     playbackModeBox_.setVisible(false);
     chordSheetBox_.setVisible(false);
     clickChannelBox_.setVisible(false);

@@ -46,6 +46,8 @@ public:
                                std::optional<int64_t> activeChordSheetId);
     bool isChordSheetPickerVisible() const { return chordSheetBox_.isVisible(); }
     bool isChordSheetPickerEnabled() const { return chordSheetBox_.isEnabled(); }
+    bool isEditArrangementButtonVisible() const { return editArrangementButton_.isVisible(); }
+    bool isEditArrangementButtonEnabled() const { return editArrangementButton_.isEnabled(); }
     int getChordSheetOptionCount() const { return static_cast<int>(currentChordSheets_.size()); }
     void selectChordSheetOptionByIndex(int index);
     void setLiveChordDisplayMode(LiveChordDisplayMode mode);
@@ -151,6 +153,7 @@ public:
     std::function<void(int64_t, std::optional<int64_t>, bool, bool, float, float, bool)> onSongClickSubdivisionsChanged;
     std::function<void(std::optional<int64_t>, int, const std::string&, const std::string&)> onSongParamsChanged;
     std::function<void(std::optional<int64_t>)> onArrangementChanged;
+    std::function<void(std::optional<int64_t>, std::optional<int64_t>)> onEditArrangementClicked;
     std::function<void(PlaybackMode)> onPlaybackModeChanged;
     std::function<void(std::optional<int64_t>)> onChordSheetChanged;
     std::function<void(LiveChordDisplayMode)> onLiveChordDisplayModeChanged;
@@ -199,6 +202,7 @@ private:
     class TimeSigLockOverlay;
     std::unique_ptr<TimeSigLockOverlay> timeSigLockOverlay_;
     juce::ComboBox arrangementBox_;
+    juce::TextButton editArrangementButton_{"Edit"};
     juce::ComboBox playbackModeBox_;
     juce::ComboBox chordSheetBox_;
     PlaybackMode selectedPlaybackMode_ = PlaybackMode::ClickLoop;
