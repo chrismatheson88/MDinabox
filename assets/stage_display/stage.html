@@ -164,6 +164,32 @@
   }
   #waveformCanvas { width: 100%; height: 100%; display: block; }
 
+  /* MD Notes Callout (auto-hidden when empty) */
+  .md-notes-bar {
+    display: flex; align-items: flex-start; gap: 10px;
+    padding: 8px 13px; border-radius: 8px; flex-shrink: 0;
+    background: rgba(245, 158, 11, 0.14);
+    border: 1px solid rgba(245, 158, 11, 0.58);
+    max-height: 92px; overflow-y: auto;
+  }
+  .md-notes-tag {
+    padding: 2px 7px; border-radius: 4px; font-size: 10px; font-weight: 800;
+    letter-spacing: 0.05em; text-transform: uppercase;
+    background: var(--amber); color: #11131a; flex-shrink: 0; margin-top: 2px;
+  }
+  .md-notes-text {
+    font-size: 15px; font-weight: 600; color: #fef3c7;
+    line-height: 1.32; white-space: pre-wrap; word-break: break-word; flex: 1;
+  }
+  .sheet-md-note {
+    display: flex; align-items: flex-start; gap: 8px;
+    padding: 6px 20px; flex-shrink: 0;
+    background: rgba(245, 158, 11, 0.12);
+    border-bottom: 1px solid rgba(245, 158, 11, 0.42);
+  }
+  .sheet-md-note .md-notes-tag { font-size: 9.5px; padding: 1.5px 6px; margin-top: 2px; }
+  .sheet-md-note .md-notes-text { font-size: 13.5px; }
+
   /* Teleprompter Lyrics / Chords */
   .teleprompter-wrap {
     flex: 1; min-height: 0; position: relative; overflow: hidden;
@@ -620,6 +646,11 @@
         </div>
       </div>
 
+      <div id="mdNotesBar" class="md-notes-bar hidden">
+        <span class="md-notes-tag">NOTE</span>
+        <div id="mdNotesText" class="md-notes-text"></div>
+      </div>
+
       <div id="waveformWrap" class="waveform-wrap hidden">
         <canvas id="waveformCanvas"></canvas>
       </div>
@@ -708,6 +739,13 @@
       <button id="spacingDownBtn">&minus;</button>
       <button id="spacingResetBtn">1.0x</button>
       <button id="spacingUpBtn">+</button>
+    </div>
+  </div>
+  <div id="mdNotesRow" class="drawer-row">
+    <label>MD Notes</label>
+    <div class="drawer-scope-group">
+      <button id="mdNotesShowBtn" class="active">Show</button>
+      <button id="mdNotesHideBtn">Hide</button>
     </div>
   </div>
   <div class="drawer-row">
@@ -1088,9 +1126,14 @@
     const rawCols = (!locked && (localPrefs.sheetCols === '1' || localPrefs.sheetCols === '2' || localPrefs.sheetCols === 'auto'))
       ? localPrefs.sheetCols
       : 'auto';
+    const presetShowNotes = (typeof preset.showMdNotes === 'boolean') ? preset.showMdNotes : true;
+    const showMdNotes = (!locked && typeof localPrefs.showMdNotes === 'boolean')
+      ? localPrefs.showMdNotes
+      : presetShowNotes;
     const cfg = {
       ...preset,
       sheetMode: !!preset.sheetMode,
+      showMdNotes,
       chordMode,
       sheetCols: rawCols,
       fontScale: locked ? 1.0 : (parseFloat(localPrefs.fontScale || '1.0') || 1.0),
@@ -1218,6 +1261,12 @@
     if (spacingRow) {
       spacingRow.classList.toggle('hidden', !preset.showLyricsChords && !preset.sheetMode);
     }
+    const showNotesBtn = document.getElementById('mdNotesShowBtn');
+    const hideNotesBtn = document.getElementById('mdNotesHideBtn');
+    if (showNotesBtn && hideNotesBtn) {
+      showNotesBtn.classList.toggle('active', !!cfg.showMdNotes);
+      hideNotesBtn.classList.toggle('active', !cfg.showMdNotes);
+    }
   }
 
   function renderLauncher() {
@@ -1251,6 +1300,7 @@
         if (p.showLyricsChords) parts.push(p.chordMode === 'lyrics' ? 'Lyrics Only' : (p.chordMode === 'chords' ? 'Chords Only' : 'Lyrics & Chords'));
         if (p.showWaveformTimeline) parts.push('Waveform');
         if (p.showBeatPulse) parts.push('Beat Pulse');
+        if (p.showMdNotes) parts.push('MD Notes');
         if (p.showSetlistSidebar) parts.push('Setlist');
       }
       card.innerHTML = `<div class="preset-card-top"><h3>${esc(p.name)}</h3><span class="arrow">&#8594;</span></div>` +
@@ -1297,6 +1347,7 @@
     document.getElementById('beatStrip').classList.toggle('hidden', inSheetMode || !cfg.showBeatPulse);
     document.getElementById('setlistSidebar').classList.toggle('hidden', !cfg.showSetlistSidebar);
     document.getElementById('nowNextBanner').classList.toggle('hidden', inSheetMode || !cfg.showNowNextBanner);
+    document.getElementById('mdNotesBar').classList.toggle('hidden', inSheetMode || !cfg.showMdNotes || !songData || !String(songData.notes || '').trim());
     document.getElementById('waveformWrap').classList.toggle('hidden', inSheetMode || !cfg.showWaveformTimeline);
     document.getElementById('teleprompterWrap').classList.toggle('hidden', inSheetMode || !cfg.showLyricsChords);
     document.getElementById('sheetsDeck').classList.toggle('hidden', !inSheetMode);
@@ -1391,6 +1442,16 @@
     const sigEl = document.getElementById('sigPill');
     sigEl.textContent = liveSig;
     sigEl.classList.toggle('hidden', !liveSig);
+
+    // MD Notes Callout (teleprompter views; auto-hidden when empty or disabled)
+    const notesBar = document.getElementById('mdNotesBar');
+    const notesTextEl = document.getElementById('mdNotesText');
+    if (notesBar && notesTextEl) {
+      const noteStr = String(songData.notes || '').trim();
+      const showBar = !cfg.sheetMode && !!cfg.showMdNotes && noteStr.length > 0;
+      notesBar.classList.toggle('hidden', !showBar);
+      if (showBar) notesTextEl.textContent = noteStr;
+    }
 
     // Setlist
     document.getElementById('setlistHeader').textContent = (songData.setlistName || 'SETLIST').toUpperCase();
@@ -1649,6 +1710,15 @@
       }
       pageEl.appendChild(hdr);
 
+      // MD Notes Callout inside Chord Sheet card (auto-hidden when empty or disabled)
+      const sheetNoteStr = String(item.notes || '').trim();
+      if (cfg.showMdNotes && sheetNoteStr.length > 0) {
+        const noteEl = document.createElement('div');
+        noteEl.className = 'sheet-md-note';
+        noteEl.innerHTML = `<span class="md-notes-tag">NOTE</span><div class="md-notes-text">${esc(sheetNoteStr)}</div>`;
+        pageEl.appendChild(noteEl);
+      }
+
       // Flow Roadmap strip (mirrors Printable View's Flow: strip)
       const flowSteps = Array.isArray(item.flowSteps) ? item.flowSteps : [];
       if (flowSteps.length > 0) {
@@ -1785,8 +1855,11 @@
     const { pageEl, bodyEl, colsEl, item } = entry;
     const deckH = deck ? deck.clientHeight : window.innerHeight;
     const hdrEl = pageEl.querySelector('.sheet-header');
+    const noteEl = pageEl.querySelector('.sheet-md-note');
     const flowEl = pageEl.querySelector('.sheet-flow');
-    const chromeH = (hdrEl ? hdrEl.offsetHeight : 48) + (flowEl ? flowEl.offsetHeight : 0) + 34;
+    const chromeH = (hdrEl ? hdrEl.offsetHeight : 48) +
+                    (noteEl ? noteEl.offsetHeight : 0) +
+                    (flowEl ? flowEl.offsetHeight : 0) + 34;
     const availH = Math.max(220, deckH - chromeH);
     const availW = bodyEl.clientWidth;
     if (availW < 120) return;
@@ -2644,6 +2717,14 @@
     applyPresetAndRender(false);
     requestAnimationFrame(measureTeleprompterBoundaries);
   };
+  const setLocalShowMdNotes = (val) => {
+    localPrefs.showMdNotes = !!val;
+    saveLocalPrefs();
+    applyPresetAndRender(true);
+    requestAnimationFrame(measureTeleprompterBoundaries);
+  };
+  document.getElementById('mdNotesShowBtn').onclick = () => setLocalShowMdNotes(true);
+  document.getElementById('mdNotesHideBtn').onclick = () => setLocalShowMdNotes(false);
   document.getElementById('allViewsBtn').onclick = () => {
     document.getElementById('settingsDrawer').classList.add('hidden');
     activeSlug = '';

@@ -810,6 +810,7 @@ void OpenSetView::addSongToCurrentSet(int64_t songId) {
     SetlistEntry entry;
     entry.songId = songId;
     entry.orderIndex = static_cast<int>(currentSetlist_->entries.size());
+    entry.customNotes = songOpt->notes;
     entry.song = *songOpt;
     currentSetlist_->entries.push_back(entry);
 
@@ -823,6 +824,7 @@ void OpenSetView::addSongToCurrentSet(int64_t songId) {
 
 Song OpenSetView::buildEffectiveSongForEntry(const SetlistEntry& entry) const {
     Song effectiveSong = entry.song.value_or(Song{});
+    effectiveSong.notes = entry.getEffectiveNotes();
     const PlaybackMode effMode = entry.getEffectivePlaybackMode();
     effectiveSong.playbackMode = effMode;
     effectiveSong.justClickMode = (effMode == PlaybackMode::ClickLoop);
@@ -1414,6 +1416,43 @@ std::optional<int64_t> OpenSetView::getSelectedChordSheetIdForCurrentSong() cons
     return currentSetlist_->entries[static_cast<size_t>(selectedEntryIndex_)].chordSheetId;
 }
 
+void OpenSetView::updateNotesForCurrentSong(const std::string& newNotes) {
+    if (!currentSetlist_ || selectedEntryIndex_ < 0 ||
+        selectedEntryIndex_ >= static_cast<int>(currentSetlist_->entries.size())) {
+        return;
+    }
+    auto& entry = currentSetlist_->entries[static_cast<size_t>(selectedEntryIndex_)];
+    if (entry.customNotes.has_value() && *entry.customNotes == newNotes) {
+        return;
+    }
+    entry.customNotes = newNotes;
+    if (entry.id.has_value()) {
+        db_.updateSetlistItemNotes(*entry.id, newNotes);
+    } else {
+        saveCurrentSetlist();
+    }
+    if (onNotesUpdatedForCurrentSong) {
+        onNotesUpdatedForCurrentSong(newNotes);
+    }
+}
+
+std::string OpenSetView::getEffectiveNotesForCurrentSong() const {
+    if (!currentSetlist_ || selectedEntryIndex_ < 0 ||
+        selectedEntryIndex_ >= static_cast<int>(currentSetlist_->entries.size())) {
+        return "";
+    }
+    return currentSetlist_->entries[static_cast<size_t>(selectedEntryIndex_)].getEffectiveNotes();
+}
+
+std::string OpenSetView::getLibraryNotesForCurrentSong() const {
+    if (!currentSetlist_ || selectedEntryIndex_ < 0 ||
+        selectedEntryIndex_ >= static_cast<int>(currentSetlist_->entries.size())) {
+        return "";
+    }
+    const auto& entry = currentSetlist_->entries[static_cast<size_t>(selectedEntryIndex_)];
+    return entry.song.has_value() ? entry.song->notes : "";
+}
+
 bool OpenSetView::canSelectPreviousSong() const {
     return currentSetlist_.has_value() && selectedEntryIndex_ > 0 &&
            selectedEntryIndex_ < static_cast<int>(currentSetlist_->entries.size());
@@ -1460,6 +1499,7 @@ std::vector<StageSetlistItemSnapshot> OpenSetView::getCurrentSetlistItemsSnapsho
         snap.tempo = e.getEffectiveTempo();
         snap.key = e.getEffectiveKey();
         snap.timeSignature = e.getEffectiveTimeSignature();
+        snap.notes = e.getEffectiveNotes();
         if (e.song.has_value()) {
             const std::string effChartPath = e.getEffectiveChordSheetPath();
             if (!effChartPath.empty()) {

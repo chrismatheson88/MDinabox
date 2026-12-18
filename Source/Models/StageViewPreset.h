@@ -16,6 +16,7 @@ struct StageViewPreset {
     bool showBeatPulse = true;         // Beat indicator dots / count-in pulse
     bool showWaveformTimeline = false; // Read-only waveform + section blocks + playhead
     bool showLyricsChords = true;      // Scrolling boundary-synced lyrics/chords teleprompter
+    bool showMdNotes = true;           // Per-song set-specific MD notes callout (auto-hidden when empty)
     bool sheetMode = false;            // Printable-style one-screen-per-song chord sheet view (manual song scroll, no autoscroll)
     std::string chordMode = "both";    // "both", "lyrics", "chords"
     bool showSetlistSidebar = false;   // Read-only setlist panel
@@ -79,6 +80,7 @@ struct StageViewPreset {
             << "\"showBeatPulse\":" << (showBeatPulse ? "true" : "false") << ","
             << "\"showWaveformTimeline\":" << (showWaveformTimeline ? "true" : "false") << ","
             << "\"showLyricsChords\":" << (showLyricsChords ? "true" : "false") << ","
+            << "\"showMdNotes\":" << (showMdNotes ? "true" : "false") << ","
             << "\"sheetMode\":" << (sheetMode ? "true" : "false") << ","
             << "\"chordMode\":\"" << jsonEscape(chordMode) << "\","
             << "\"showSetlistSidebar\":" << (showSetlistSidebar ? "true" : "false") << ","
@@ -99,6 +101,7 @@ inline StageViewPreset makeDefaultChordSheetsPreset() {
     p.showBeatPulse = false;
     p.showWaveformTimeline = false;
     p.showLyricsChords = true;
+    p.showMdNotes = true;
     p.sheetMode = true;
     p.chordMode = "both";
     p.showSetlistSidebar = false;
@@ -120,6 +123,7 @@ inline std::vector<StageViewPreset> getDefaultStageViewPresets() {
         p.showBeatPulse = false;
         p.showWaveformTimeline = false;
         p.showLyricsChords = true;
+        p.showMdNotes = true;
         p.chordMode = "lyrics";
         p.showSetlistSidebar = false;
         p.theme = "black";

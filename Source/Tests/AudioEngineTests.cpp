@@ -2697,7 +2697,43 @@ void testStageDisplayServerPresetsAndState() {
         require(!server.isRunning(), "server stopped cleanly");
     }
 
-    // 5. Offline ISO/IEC 18004 QR code generator verification (Versions 1-5)
+    // 5. StageViewPreset showMdNotes default & JSON serialization + StageSongSnapshot notes publishing
+    {
+        const auto defaults = tracks::getDefaultStageViewPresets();
+        bool foundLyrics = false, foundChords = false;
+        for (const auto& p : defaults) {
+            if (p.id == "lyrics") {
+                foundLyrics = true;
+                require(p.showMdNotes, "Confidence Lyrics defaults showMdNotes to true");
+            } else if (p.id == "chords") {
+                foundChords = true;
+                require(p.showMdNotes, "Band Chords defaults showMdNotes to true");
+            }
+        }
+        require(foundLyrics && foundChords, "default presets include lyrics and chords");
+
+        const auto roundTripped = tracks::StageDisplayServer::parsePresetsFromJson(
+            tracks::serializeStageViewPresetsToJson(defaults));
+        require(roundTripped.size() == defaults.size(), "showMdNotes preset JSON round-trip preserves count");
+        for (size_t i = 0; i < defaults.size(); ++i) {
+            require(roundTripped[i].showMdNotes == defaults[i].showMdNotes,
+                    "showMdNotes survives JSON round-trip");
+        }
+
+        tracks::StageSongSnapshot noteSnap;
+        noteSnap.title = "Living Hope";
+        noteSnap.notes = "Acoustic solo intro\nBig build at Bridge";
+        tracks::StageSetlistItemSnapshot item;
+        item.title = "Living Hope";
+        item.notes = "Acoustic solo intro\nBig build at Bridge";
+        noteSnap.setlist.push_back(item);
+        server.publishSongSnapshot(noteSnap);
+        const std::string json = server.buildFullStateJson();
+        require(json.find("\"notes\":\"Acoustic solo intro\\nBig build at Bridge\"") != std::string::npos,
+                "StageDisplayServer serializes song and setlist MD notes into state JSON");
+    }
+
+    // 6. Offline ISO/IEC 18004 QR code generator verification (Versions 1-5)
     auto verifyQr = [&](const std::string& payload, int expectedVersion, int expectedSize) {
         const auto qr = tracks::QrCodeGenerator::encodeText(payload);
         require(!qr.empty(), "QR matrix non-empty");

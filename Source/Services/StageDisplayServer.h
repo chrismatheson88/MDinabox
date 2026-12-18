@@ -23,6 +23,7 @@ struct StageSetlistItemSnapshot {
     int tempo = 120;
     std::string key = "C";
     std::string timeSignature = "4/4";
+    std::string notes;           // Set-specific MD note (auto-hidden on Stage Display when empty)
     std::string rawChordProText; // Attached ChordPro text for one-screen Chord Sheets stage view
     std::string chordFlow;       // Effective arrangement section order (Just Click chordFlow or Guided sections)
     int printColumns = -1;       // -1 = auto (1 col if fits on 1 screen, else 2 cols), 1 = 1 col, 2 = 2 cols
@@ -35,6 +36,7 @@ struct StageSongSnapshot {
     std::string key = "C";
     std::string timeSignature = "4/4";
     int tempo = 120;
+    std::string notes; // Set-specific MD note for the active song
     std::string setlistName;
     int activeSetlistIndex = -1;
     std::vector<StageSetlistItemSnapshot> setlist;

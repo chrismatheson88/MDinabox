@@ -2412,6 +2412,7 @@ void SettingsView::openStagePresetEditorDialog() {
             wireToggle(showBannerToggle_, &StageViewPreset::showNowNextBanner);
             wireToggle(showBeatToggle_, &StageViewPreset::showBeatPulse);
             wireToggle(showWaveformToggle_, &StageViewPreset::showWaveformTimeline);
+            wireToggle(showMdNotesToggle_, &StageViewPreset::showMdNotes);
             wireToggle(showLyricsToggle_, &StageViewPreset::showLyricsChords);
             wireToggle(sheetModeToggle_, &StageViewPreset::sheetMode);
             wireToggle(showSetlistToggle_, &StageViewPreset::showSetlistSidebar);
@@ -2522,6 +2523,7 @@ void SettingsView::openStagePresetEditorDialog() {
             showBannerToggle_.setBounds(area.removeFromTop(24));
             showBeatToggle_.setBounds(area.removeFromTop(24));
             showWaveformToggle_.setBounds(area.removeFromTop(24));
+            showMdNotesToggle_.setBounds(area.removeFromTop(24));
 
             auto lyricsRow = area.removeFromTop(26);
             showLyricsToggle_.setBounds(lyricsRow.removeFromLeft(205));
@@ -2582,6 +2584,7 @@ void SettingsView::openStagePresetEditorDialog() {
             showBannerToggle_.setToggleState(p.showNowNextBanner, juce::dontSendNotification);
             showBeatToggle_.setToggleState(p.showBeatPulse, juce::dontSendNotification);
             showWaveformToggle_.setToggleState(p.showWaveformTimeline, juce::dontSendNotification);
+            showMdNotesToggle_.setToggleState(p.showMdNotes, juce::dontSendNotification);
             showLyricsToggle_.setToggleState(p.showLyricsChords, juce::dontSendNotification);
             sheetModeToggle_.setToggleState(p.sheetMode, juce::dontSendNotification);
             showSetlistToggle_.setToggleState(p.showSetlistSidebar, juce::dontSendNotification);
@@ -2629,6 +2632,7 @@ void SettingsView::openStagePresetEditorDialog() {
         juce::ToggleButton showBannerToggle_{"NOW / NEXT Section Banner & Countdown"};
         juce::ToggleButton showBeatToggle_{"Beat / Count-In Pulse Indicator"};
         juce::ToggleButton showWaveformToggle_{"Waveform & Section Timeline"};
+        juce::ToggleButton showMdNotesToggle_{"MD Notes Callout (auto-hidden when empty)"};
         juce::ToggleButton showLyricsToggle_{"Scrolling Lyrics / Chords"};
         juce::ToggleButton sheetModeToggle_{"One-Screen Chord Sheets (Manual Scroll, No Auto-Scroll)"};
         juce::Label chordModeLabel_{{}, "Mode:"};
@@ -2682,7 +2686,7 @@ void SettingsView::openStagePresetEditorDialog() {
     });
     stagePresetEditorWindow_->setUsingNativeTitleBar(true);
     stagePresetEditorWindow_->setResizable(true, true);
-    stagePresetEditorWindow_->setResizeLimits(580, 440, 1000, 760);
+    stagePresetEditorWindow_->setResizeLimits(580, 468, 1000, 780);
     content->setSize(680, 524);
     stagePresetEditorWindow_->setContentOwned(content.release(), true);
     stagePresetEditorWindow_->centreAroundComponent(this, 680, 524);

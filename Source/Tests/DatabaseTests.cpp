@@ -664,6 +664,67 @@ void runDatabaseTests() {
         db.deleteSong(*meterSong.id);
     }
 
+    // Set-specific MD Notes persistence (copied on add, independent edit/clear, legacy NULL fallback)
+    {
+        auto require = [](bool cond, const char* msg) {
+            if (!cond) throw std::runtime_error(std::string("Set-specific MD Notes DB test failed: ") + msg);
+        };
+
+        tracks::Song noteSong;
+        noteSong.title = "Note Independence Song";
+        noteSong.artist = "Worship Band";
+        noteSong.tempo = 74;
+        noteSong.key = "G";
+        noteSong.timeSignature = "4/4";
+        noteSong.notes = "Acoustic starts solo, drums in at Verse 2";
+        noteSong = db.saveSong(noteSong);
+        require(noteSong.id.has_value(), "noteSong saved");
+
+        tracks::Setlist noteSet;
+        noteSet.name = "MD Notes Set";
+        tracks::SetlistEntry eLegacy;
+        eLegacy.songId = *noteSong.id;
+        eLegacy.orderIndex = 0;
+        // customNotes left nullopt to simulate pre-migration row
+        tracks::SetlistEntry eCopied;
+        eCopied.songId = *noteSong.id;
+        eCopied.orderIndex = 1;
+        eCopied.customNotes = noteSong.notes;
+        noteSet.entries = { eLegacy, eCopied };
+
+        tracks::Setlist savedNoteSet = db.saveSetlist(noteSet);
+        auto loadedNoteSet = db.loadSetlist(*savedNoteSet.id);
+        require(loadedNoteSet.has_value() && loadedNoteSet->entries.size() == 2, "noteSet loaded with 2 entries");
+        require(!loadedNoteSet->entries[0].customNotes.has_value(), "legacy row preserves NULL custom_notes");
+        require(loadedNoteSet->entries[0].getEffectiveNotes() == noteSong.notes, "legacy NULL falls back to song.notes");
+        require(loadedNoteSet->entries[1].customNotes.has_value() &&
+                    *loadedNoteSet->entries[1].customNotes == noteSong.notes,
+                "copied entry persists song.notes into custom_notes");
+
+        // Targeted in-place edit on entry 1: leaves song.notes untouched!
+        db.updateSetlistItemNotes(*loadedNoteSet->entries[1].id, "Keys pad intro tonight — skip Verse 1");
+        auto afterEdit = db.loadSetlist(*savedNoteSet.id);
+        auto reloadedSong = db.loadSong(*noteSong.id);
+        require(afterEdit.has_value() && afterEdit->entries[1].getEffectiveNotes() == "Keys pad intro tonight — skip Verse 1",
+                "in-place updateSetlistItemNotes persists custom set note");
+        require(reloadedSong.has_value() && reloadedSong->notes == "Acoustic starts solo, drums in at Verse 2",
+                "editing set note leaves Library song.notes untouched");
+
+        // Explicitly clearing set note stores non-NULL empty string (must NOT fall back to song.notes)
+        db.updateSetlistItemNotes(*loadedNoteSet->entries[1].id, "");
+        auto afterClear = db.loadSetlist(*savedNoteSet.id);
+        require(afterClear.has_value() && afterClear->entries[1].customNotes.has_value() &&
+                    afterClear->entries[1].customNotes->empty() &&
+                    afterClear->entries[1].getEffectiveNotes().empty(),
+                "clearing set note persists empty string without falling back to song.notes");
+        auto reloadedSong2 = db.loadSong(*noteSong.id);
+        require(reloadedSong2.has_value() && reloadedSong2->notes == "Acoustic starts solo, drums in at Verse 2",
+                "clearing set note still leaves Library song.notes attached");
+
+        db.deleteSetlist(*savedNoteSet.id);
+        db.deleteSong(*noteSong.id);
+    }
+
     // Clean up
     if (fs::exists(testDbPath)) {
         fs::remove(testDbPath);

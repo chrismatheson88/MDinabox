@@ -459,6 +459,12 @@ MainComponent::MainComponent(const std::string& dbPathOverride, bool headless) {
         }
         publishStageSongSnapshot();
     };
+    openSetView_->onNotesUpdatedForCurrentSong = [this](const std::string& newNotes) {
+        if (lastStageSong_.has_value()) {
+            lastStageSong_->notes = newNotes;
+        }
+        publishStageSongSnapshot();
+    };
     openSetView_->onSongNavigationStateChanged = [this](bool canPrev, bool canNext) {
         if (transport_) {
             transport_->setSongNavigationState(canPrev, canNext);
@@ -587,6 +593,7 @@ MainComponent::MainComponent(const std::string& dbPathOverride, bool headless) {
             transport_->syncTracksAvailability(std::nullopt, {}, false, {});
             transport_->syncChordSheet(std::nullopt, "");
             transport_->syncChordSheetOptions({}, std::nullopt);
+            transport_->syncSetNotes("", "", false);
             transport_->syncArrangements({}, std::nullopt, PlaybackMode::ClickLoop, 120, "C", "4/4", false, false, 1.0f, 1.0f);
             transport_->syncClickAndGuideChannels(audioEngine_->getClickChannel(), audioEngine_->getGuideChannel());
             if (openSetView_) {
@@ -709,6 +716,11 @@ MainComponent::MainComponent(const std::string& dbPathOverride, bool headless) {
             openSetView_->selectChordSheetForCurrentSong(chordSheetId);
         }
     };
+    transport_->onSetNoteChanged = [this](const std::string& newNote) {
+        if (openSetView_) {
+            openSetView_->updateNotesForCurrentSong(newNote);
+        }
+    };
     transport_->onSongParamsChanged = [this](std::optional<int64_t>, int tempo, const std::string& key, const std::string& timeSignature) {
         audioEngine_->setTempo(tempo);
         audioEngine_->setTimeSignature(timeSignature);
@@ -782,6 +794,9 @@ void MainComponent::playSong(const Song& song) {
     }
     lastAnnouncedSongKey_ = songKey;
     transport_->setSongInfo(song.title, song.artist, song.tempo, song.key, song.timeSignature);
+    transport_->syncSetNotes(song.notes,
+                             openSetView_ ? openSetView_->getLibraryNotesForCurrentSong() : song.notes,
+                             song.id.has_value() || !song.title.empty());
     transport_->syncTracksAvailability(song.id, song.tracks, audioEngine_->hasLoadedTracks(), song.sections);
     transport_->syncChordSheet(song.id, song.chordSheetPath, song.activeChordFlow);
     transport_->syncChordSheetOptions(song.chordSheets, song.activeChordSheetId);
@@ -928,6 +943,7 @@ void MainComponent::publishStageSongSnapshot() {
         snap.tempo = transport_->getCurrentTempo();
         snap.key = transport_->getCurrentKey();
         snap.timeSignature = transport_->getCurrentTimeSignature();
+        snap.notes = lastStageSong_->notes;
         if (!lastStageSong_->chordSheetPath.empty()) {
             if (auto textOpt = ChordProService::readChordSheetText(lastStageSong_->chordSheetPath); textOpt.has_value()) {
                 snap.rawChordProText = *textOpt;

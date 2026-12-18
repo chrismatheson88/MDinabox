@@ -752,6 +752,9 @@ void DatabaseService::ensureSchema() {
     if (!columnExists("setlist_items", "print_included")) {
         executeSimple("ALTER TABLE setlist_items ADD COLUMN print_included INTEGER NOT NULL DEFAULT 1;");
     }
+    if (!columnExists("setlist_items", "custom_notes")) {
+        executeSimple("ALTER TABLE setlist_items ADD COLUMN custom_notes TEXT;");
+    }
 
     executeSimple(
         "CREATE TABLE IF NOT EXISTS app_settings ("
@@ -2496,7 +2499,7 @@ Setlist DatabaseService::saveSetlist(Setlist setlist) {
 
         // Insert items
         sqlite3_stmt* itemStmt = nullptr;
-        const char* insertItemSql = "INSERT INTO setlist_items (setlist_id, song_id, order_index, override_tempo, override_key, override_time_signature, arrangement_id, just_click, transition_mode, transition_crossfade_bars, print_columns_override, print_font_size_override, print_capo_override, print_key_override, print_included, chord_sheet_id, playback_mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);";
+        const char* insertItemSql = "INSERT INTO setlist_items (setlist_id, song_id, order_index, override_tempo, override_key, override_time_signature, arrangement_id, just_click, transition_mode, transition_crossfade_bars, print_columns_override, print_font_size_override, print_capo_override, print_key_override, print_included, chord_sheet_id, playback_mode, custom_notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);";
         if (sqlite3_prepare_v2(db_, insertItemSql, -1, &itemStmt, nullptr) != SQLITE_OK)
             throw std::runtime_error("Prepare failed for INSERT INTO setlist_items");
 
@@ -2560,6 +2563,11 @@ Setlist DatabaseService::saveSetlist(Setlist setlist) {
 
             sqlite3_bind_int(itemStmt, 17, static_cast<int>(savedMode));
 
+            if (entry.customNotes.has_value())
+                sqlite3_bind_text(itemStmt, 18, entry.customNotes->c_str(), -1, SQLITE_TRANSIENT);
+            else
+                sqlite3_bind_null(itemStmt, 18);
+
             if (sqlite3_step(itemStmt) == SQLITE_DONE) {
                 entry.id = sqlite3_last_insert_rowid(db_);
                 entry.setlistId = *setlist.id;
@@ -2582,7 +2590,7 @@ std::vector<SetlistEntry> DatabaseService::listSetlistEntries(int64_t setlistId)
     std::vector<SetlistEntry> entries;
     {
         std::lock_guard<std::mutex> lock(dbMutex_);
-        const char* sql = "SELECT id, setlist_id, song_id, order_index, override_tempo, override_key, override_time_signature, arrangement_id, just_click, transition_mode, transition_crossfade_bars, print_columns_override, print_font_size_override, print_capo_override, print_key_override, print_included, chord_sheet_id, playback_mode FROM setlist_items WHERE setlist_id = ? ORDER BY order_index ASC, id ASC;";
+        const char* sql = "SELECT id, setlist_id, song_id, order_index, override_tempo, override_key, override_time_signature, arrangement_id, just_click, transition_mode, transition_crossfade_bars, print_columns_override, print_font_size_override, print_capo_override, print_key_override, print_included, chord_sheet_id, playback_mode, custom_notes FROM setlist_items WHERE setlist_id = ? ORDER BY order_index ASC, id ASC;";
         sqlite3_stmt* stmt = nullptr;
         if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
             sqlite3_bind_int64(stmt, 1, setlistId);
@@ -2636,6 +2644,10 @@ std::vector<SetlistEntry> DatabaseService::listSetlistEntries(int64_t setlistId)
                 } else {
                     e.setPlaybackMode(e.justClick ? PlaybackMode::ClickLoop : PlaybackMode::Tracks);
                 }
+                if (sqlite3_column_type(stmt, 18) != SQLITE_NULL) {
+                    const unsigned char* cn = sqlite3_column_text(stmt, 18);
+                    e.customNotes = cn ? reinterpret_cast<const char*>(cn) : "";
+                }
                 entries.push_back(e);
             }
             sqlite3_finalize(stmt);
@@ -2677,6 +2689,18 @@ void DatabaseService::updateSetlistItemPrintSettings(int64_t entryId, const Setl
 
         sqlite3_bind_int(stmt, 5, entry.printIncluded ? 1 : 0);
         sqlite3_bind_int64(stmt, 6, entryId);
+        sqlite3_step(stmt);
+        sqlite3_finalize(stmt);
+    }
+}
+
+void DatabaseService::updateSetlistItemNotes(int64_t entryId, const std::string& notes) {
+    std::lock_guard<std::mutex> lock(dbMutex_);
+    const char* sql = "UPDATE setlist_items SET custom_notes = ? WHERE id = ?;";
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
+        sqlite3_bind_text(stmt, 1, notes.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int64(stmt, 2, entryId);
         sqlite3_step(stmt);
         sqlite3_finalize(stmt);
     }

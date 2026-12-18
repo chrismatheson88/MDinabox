@@ -37,6 +37,9 @@ public:
     void setClickLoopForCurrentSong(bool clickLoop);
     void selectChordSheetForCurrentSong(std::optional<int64_t> chordSheetId);
     std::optional<int64_t> getSelectedChordSheetIdForCurrentSong() const;
+    void updateNotesForCurrentSong(const std::string& newNotes);
+    std::string getEffectiveNotesForCurrentSong() const;
+    std::string getLibraryNotesForCurrentSong() const;
     void applySongParameters(int tempo, const std::string& key, const std::string& timeSignature);
     bool saveCurrentSongChangesToLibrary();
     bool resetCurrentSongToDefaults();
@@ -54,6 +57,7 @@ public:
 
     std::function<void(const Song&)> onSongSelectedForPlayback;
     std::function<void(const Song&)> onChordSheetSelectedForCurrentSong;
+    std::function<void(const std::string&)> onNotesUpdatedForCurrentSong;
     std::function<void(const Song&)> onSongResetToDefaults;
     std::function<void(bool, bool)> onSongNavigationStateChanged;
     std::function<void(bool, const std::string&)> onSaveLibraryStateChanged;

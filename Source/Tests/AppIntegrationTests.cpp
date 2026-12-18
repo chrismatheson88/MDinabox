@@ -4861,6 +4861,115 @@ void testSectionBarToggleAndBarLevelScrubbing() {
     }
 }
 
+void testLiveMdNotesSetSpecificLifecycleAndUi() {
+    std::cout << "[Test] Live MD Notes (Auto-Copy on Add to Set, Set-Specific Edit/Clear, Option A Pill)..." << std::endl;
+
+    using namespace tracks;
+    namespace fs = std::filesystem;
+    const fs::path tmpDir = fs::temp_directory_path() / "mdinabox_md_notes_test";
+    std::error_code ec;
+    fs::remove_all(tmpDir, ec);
+    fs::create_directories(tmpDir, ec);
+    const std::string dbPath = (tmpDir / "test.sqlite3").string();
+
+    {
+        DatabaseService db(dbPath);
+        db.ensureSchema();
+
+        Song song;
+        song.title = "Gratitude";
+        song.artist = "Brandon Lake";
+        song.tempo = 78;
+        song.key = "B";
+        song.timeSignature = "6/8";
+        song.notes = "Keys pad only on Verse 1";
+        song = db.saveSong(song);
+        require(song.id.has_value(), "Song saved");
+
+        Setlist set;
+        set.name = "Sunday PM";
+        set = db.saveSetlist(set);
+        require(set.id.has_value(), "Setlist saved");
+
+        AudioEngine audio(false);
+        OpenSetView openSet(db, audio);
+        openSet.setSize(1024, 720);
+        openSet.refreshSetlists();
+        openSet.selectSetlist(*set.id);
+
+        std::string lastPublishedNote;
+        int noteUpdates = 0;
+        openSet.onNotesUpdatedForCurrentSong = [&](const std::string& n) {
+            lastPublishedNote = n;
+            ++noteUpdates;
+        };
+
+        // Adding song to set automatically copies song.notes into entry.customNotes
+        openSet.addSongToCurrentSet(*song.id);
+        openSet.selectedRowsChanged(0);
+        require(openSet.getEffectiveNotesForCurrentSong() == "Keys pad only on Verse 1",
+                "Adding song to set auto-copies song note into set entry");
+        require(openSet.getLibraryNotesForCurrentSong() == "Keys pad only on Verse 1",
+                "Library note matches song note");
+
+        auto stageItems = openSet.getCurrentSetlistItemsSnapshot();
+        require(stageItems.size() == 1 && stageItems[0].notes == "Keys pad only on Verse 1",
+                "Stage Display setlist snapshot carries effective set note");
+
+        // Editing set note updates setlist only; Song Library note stays untouched
+        openSet.updateNotesForCurrentSong("Acoustic solo intro tonight — hold Bridge");
+        require(noteUpdates == 1 && lastPublishedNote == "Acoustic solo intro tonight — hold Bridge",
+                "onNotesUpdatedForCurrentSong fires with edited note");
+        require(openSet.getEffectiveNotesForCurrentSong() == "Acoustic solo intro tonight — hold Bridge",
+                "Effective set note reflects edit");
+        require(openSet.getLibraryNotesForCurrentSong() == "Keys pad only on Verse 1",
+                "Library note in memory stays untouched after set edit");
+        auto songInDb = db.loadSong(*song.id);
+        require(songInDb.has_value() && songInDb->notes == "Keys pad only on Verse 1",
+                "Library note in DB stays untouched after set edit");
+
+        // Removing/clearing note from set leaves it empty in the set, still attached to Song Library
+        openSet.updateNotesForCurrentSong("");
+        require(openSet.getEffectiveNotesForCurrentSong().empty(),
+                "Cleared set note stays empty (does not revert to song note)");
+        auto reloadedSet = db.loadSetlist(*set.id);
+        require(reloadedSet.has_value() && reloadedSet->entries.size() == 1 &&
+                    reloadedSet->entries[0].getEffectiveNotes().empty(),
+                "Cleared set note persists empty in DB");
+        auto songInDb2 = db.loadSong(*song.id);
+        require(songInDb2.has_value() && songInDb2->notes == "Keys pad only on Verse 1",
+                "Song note remains attached in Song Library after removing from set");
+
+        // Option A TransportComponent title-row note pill layout & offscreen paint
+        TransportComponent transport(audio);
+        transport.setLayoutMode(TransportComponent::LayoutMode::ExpandedPanel);
+        transport.setSize(980, 620);
+        transport.setSongInfo(song.title, song.artist, song.tempo, song.key, song.timeSignature);
+        transport.syncSetNotes("Acoustic solo intro\nBig build at Bridge", song.notes, true);
+        require(transport.isMdNotePillVisible(), "Option A MD note pill is visible in Play Live ExpandedPanel");
+        require(transport.getMdNotePillBounds().getWidth() >= 140 &&
+                    transport.getMdNotePillBounds().getHeight() >= 22,
+                "MD note pill sizes cleanly inside title bar when note is present");
+        {
+            juce::Image img(juce::Image::ARGB, 980, 620, true);
+            juce::Graphics g(img);
+            transport.paintEntireComponent(g, false);
+        }
+
+        // Empty set note collapses pill cleanly to compact "+ Note" button
+        transport.syncSetNotes("", song.notes, true);
+        require(transport.isMdNotePillVisible() && transport.getMdNotePillBounds().getWidth() <= 80,
+                "Empty set note collapses pill to compact '+ Note' button");
+        {
+            juce::Image img(juce::Image::ARGB, 980, 620, true);
+            juce::Graphics g(img);
+            transport.paintEntireComponent(g, false);
+        }
+    }
+
+    fs::remove_all(tmpDir, ec);
+}
+
 } // namespace
 
 int main() {
@@ -4892,6 +5001,7 @@ int main() {
         testHelpDialogAndGuidedOnboardingTour();
         testVisualChordEditorAndSourceModeToggle();
         testSectionBarToggleAndBarLevelScrubbing();
+        testLiveMdNotesSetSpecificLifecycleAndUi();
         std::cout << "[Test] All AppIntegrationTests passed!" << std::endl;
         return 0;
     } catch (const std::exception& e) {

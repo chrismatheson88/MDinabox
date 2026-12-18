@@ -87,6 +87,7 @@ public:
     std::optional<Setlist> loadSetlist(int64_t setlistId);
     std::vector<SetlistEntry> listSetlistEntries(int64_t setlistId);
     void updateSetlistItemPrintSettings(int64_t entryId, const SetlistEntry& entry);
+    void updateSetlistItemNotes(int64_t entryId, const std::string& notes);
     void deleteSetlist(int64_t setlistId);
 
     // App Settings

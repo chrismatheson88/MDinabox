@@ -53,6 +53,10 @@ struct SetlistEntry {
     std::optional<std::string> printKeyOverride; // Non-empty overrides set effective key for printing
     bool printIncluded = true;
 
+    // Set-specific MD note (copied from song.notes when added to a set; independent thereafter,
+    // including when explicitly cleared to ""). nullopt = legacy row inheriting song.notes.
+    std::optional<std::string> customNotes;
+
     std::optional<Song> song;
 
     bool hasAnyPrintOverride() const {
@@ -146,6 +150,12 @@ struct SetlistEntry {
         if (const auto* arr = getSelectedArrangement(); arr != nullptr && !arr->timeSignature.empty())
             return arr->timeSignature;
         return song ? song->timeSignature : "4/4";
+    }
+
+    std::string getEffectiveNotes() const {
+        if (customNotes.has_value())
+            return *customNotes;
+        return song ? song->notes : "";
     }
 };
 

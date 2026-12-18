@@ -44,6 +44,12 @@ public:
                         const std::string& chordFlow = "");
     void syncChordSheetOptions(const std::vector<SongChordSheet>& chordSheets,
                                std::optional<int64_t> activeChordSheetId);
+    void syncSetNotes(const std::string& setNote,
+                      const std::string& libraryNote,
+                      bool hasActiveSong);
+    std::string getCurrentSetNote() const { return currentSetNote_; }
+    bool isMdNotePillVisible() const;
+    juce::Rectangle<int> getMdNotePillBounds() const;
     bool isChordSheetPickerVisible() const { return chordSheetBox_.isVisible(); }
     bool isChordSheetPickerEnabled() const { return chordSheetBox_.isEnabled(); }
     bool isEditArrangementButtonVisible() const { return editArrangementButton_.isVisible(); }
@@ -159,6 +165,7 @@ public:
     std::function<void(std::optional<int64_t>, std::optional<int64_t>)> onEditArrangementClicked;
     std::function<void(PlaybackMode)> onPlaybackModeChanged;
     std::function<void(std::optional<int64_t>)> onChordSheetChanged;
+    std::function<void(const std::string&)> onSetNoteChanged;
     std::function<void(LiveChordDisplayMode)> onLiveChordDisplayModeChanged;
     std::function<void(bool)> onLyricsPanelExpandedChanged;
 
@@ -189,6 +196,12 @@ private:
     juce::Label dockedHeaderLabel_{{}, "CURRENT LIVE SET"};
     juce::Label songTitleLabel_;
     juce::Label songArtistLabel_;
+    class MdNotePillButton;
+    std::unique_ptr<MdNotePillButton> mdNotePill_;
+    std::string currentSetNote_;
+    std::string currentLibraryNote_;
+    bool hasActiveSongForNote_ = false;
+    void openSetNotePopover();
     juce::TextButton resetToDefaultsButton_{"Reset"};
     juce::TextButton saveToLibraryButton_{"Save to Library"};
 

@@ -5238,6 +5238,7 @@ bool LibraryView::addSongToSetlist(int64_t songId, int64_t setlistId) {
     SetlistEntry entry;
     entry.songId = *targetSong->id;
     entry.orderIndex = static_cast<int>(loadedSet->entries.size());
+    entry.customNotes = targetSong->notes;
     if (isCurrentSong &&
         selectedArrangementIndex_ >= 0 &&
         selectedArrangementIndex_ < static_cast<int>(pendingArrangements_.size()) &&

@@ -165,6 +165,9 @@ std::vector<StageViewPreset> StageDisplayServer::parsePresetsFromJson(const std:
         p.sheetMode = obj->hasProperty("sheetMode") ? static_cast<bool>(obj->getProperty("sheetMode")) : false;
         std::string cm = obj->getProperty("chordMode").toString().toStdString();
         p.chordMode = (cm == "lyrics" || cm == "chords" || cm == "both") ? cm : "both";
+        p.showMdNotes = obj->hasProperty("showMdNotes")
+                            ? static_cast<bool>(obj->getProperty("showMdNotes"))
+                            : true;
         p.showSetlistSidebar = obj->hasProperty("showSetlistSidebar") ? static_cast<bool>(obj->getProperty("showSetlistSidebar")) : false;
         std::string th = obj->getProperty("theme").toString().toStdString();
         p.theme = (th == "black" || th == "dark") ? th : "dark";
@@ -311,6 +314,7 @@ std::string StageDisplayServer::buildSongJsonLocked() const {
         << "\"key\":\"" << StageViewPreset::jsonEscape(currentSong_.key) << "\","
         << "\"timeSignature\":\"" << StageViewPreset::jsonEscape(currentSong_.timeSignature) << "\","
         << "\"tempo\":" << currentSong_.tempo << ","
+        << "\"notes\":\"" << StageViewPreset::jsonEscape(currentSong_.notes) << "\","
         << "\"setlistName\":\"" << StageViewPreset::jsonEscape(currentSong_.setlistName) << "\","
         << "\"activeSetlistIndex\":" << currentSong_.activeSetlistIndex << ","
         << "\"hasStructuredTimeline\":" << (currentSong_.hasStructuredTimeline ? "true" : "false") << ","
@@ -428,6 +432,7 @@ std::string StageDisplayServer::buildSongJsonLocked() const {
             << "\"tempo\":" << it.tempo << ","
             << "\"key\":\"" << StageViewPreset::jsonEscape(it.key) << "\","
             << "\"timeSignature\":\"" << StageViewPreset::jsonEscape(it.timeSignature) << "\","
+            << "\"notes\":\"" << StageViewPreset::jsonEscape(it.notes) << "\","
             << "\"printColumns\":" << it.printColumns << ","
             << "\"printCapoFret\":" << it.printCapoFret << ",";
         writePrintableSheetFields(it.rawChordProText, it.key, it.chordFlow);

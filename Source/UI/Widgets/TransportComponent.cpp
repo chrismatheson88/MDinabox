@@ -1111,6 +1111,240 @@ private:
     }
 };
 
+class TransportComponent::MdNotePillButton : public juce::Button {
+public:
+    MdNotePillButton() : juce::Button("Set Note") {
+        setWantsKeyboardFocus(false);
+        setMouseCursor(juce::MouseCursor::PointingHandCursor);
+        setTooltip("Add a set-specific note for this song");
+    }
+
+    void setNoteText(const std::string& note) {
+        if (rawNote_ == note) return;
+        rawNote_ = note;
+        // Collapse multi-line note into a clean single-line summary for the title-bar pill
+        juce::String s = juce::String::fromUTF8(rawNote_.c_str()).trim();
+        singleLineSummary_ = s.replace("\r\n", "\n")
+                              .replace("\r", "\n")
+                              .replace("\n", juce::String::fromUTF8(" \xC2\xB7 "));
+        while (singleLineSummary_.contains("  ")) {
+            singleLineSummary_ = singleLineSummary_.replace("  ", " ");
+        }
+        if (singleLineSummary_.isNotEmpty()) {
+            setTooltip(s + "\n\nClick to view or edit set note");
+        } else {
+            setTooltip("Add a set-specific note for this song");
+        }
+        repaint();
+    }
+
+    bool hasNote() const { return singleLineSummary_.isNotEmpty(); }
+
+    int getPreferredWidth(int maxWidth) const {
+        if (!hasNote()) {
+            return std::min(maxWidth, 74);
+        }
+        const juce::Font textFont(juce::FontOptions(12.0f, juce::Font::plain));
+        const float textW = juce::GlyphArrangement::getStringWidth(textFont, singleLineSummary_);
+        // 40px NOTE badge + 10px left/right padding + 8px gap + 18px right edit indicator
+        const int desired = static_cast<int>(std::ceil(textW)) + 84;
+        return std::clamp(desired, std::min(maxWidth, 148), std::max(74, maxWidth));
+    }
+
+    void paintButton(juce::Graphics& g, bool isHovered, bool isDown) override {
+        auto r = getLocalBounds().toFloat().reduced(0.5f, 0.5f);
+        if (!hasNote()) {
+            const juce::Colour bg = isDown ? AppTheme::bgPanel.brighter(0.18f)
+                                           : (isHovered ? AppTheme::bgPanel.brighter(0.10f) : AppTheme::bgPanel.withAlpha(0.75f));
+            g.setColour(bg);
+            g.fillRoundedRectangle(r, 6.0f);
+            g.setColour(isHovered ? AppTheme::warningAmber.withAlpha(0.65f) : AppTheme::borderCol);
+            g.drawRoundedRectangle(r, 6.0f, 1.0f);
+            g.setFont(juce::FontOptions(11.5f, juce::Font::bold));
+            g.setColour(isHovered ? AppTheme::warningAmber.brighter(0.25f) : AppTheme::textMuted);
+            g.drawText("+ Note", r, juce::Justification::centred, false);
+            return;
+        }
+
+        const float bgAlpha = isDown ? 0.28f : (isHovered ? 0.21f : 0.14f);
+        g.setColour(AppTheme::warningAmber.withAlpha(bgAlpha));
+        g.fillRoundedRectangle(r, 6.0f);
+        g.setColour(AppTheme::warningAmber.withAlpha(isHovered ? 0.92f : 0.65f));
+        g.drawRoundedRectangle(r, 6.0f, isHovered ? 1.25f : 1.0f);
+
+        auto inner = r.reduced(6.0f, 3.0f);
+        auto tagRect = inner.removeFromLeft(38.0f);
+        g.setColour(AppTheme::warningAmber);
+        g.fillRoundedRectangle(tagRect.reduced(0.0f, 1.0f), 3.5f);
+        g.setFont(juce::FontOptions(9.5f, juce::Font::bold));
+        g.setColour(AppTheme::bgDark);
+        g.drawText("NOTE", tagRect, juce::Justification::centred, false);
+
+        inner.removeFromLeft(7.0f);
+
+        // Subtle right chevron/edit affordance
+        auto rightHint = inner.removeFromRight(14.0f);
+        g.setFont(juce::FontOptions(11.0f, juce::Font::bold));
+        g.setColour(AppTheme::warningAmber.withAlpha(isHovered ? 1.0f : 0.65f));
+        g.drawText(juce::String::fromUTF8("\xE2\x80\xA6"), rightHint, juce::Justification::centred, false);
+
+        g.setFont(juce::FontOptions(12.0f, juce::Font::plain));
+        g.setColour(AppTheme::textLight);
+        g.drawText(singleLineSummary_, inner.toNearestInt(), juce::Justification::centredLeft, true);
+    }
+
+private:
+    std::string rawNote_;
+    juce::String singleLineSummary_;
+};
+
+namespace {
+
+class SetNotePopoverContent : public juce::Component, private juce::Timer {
+public:
+    SetNotePopoverContent(const std::string& initialSetNote,
+                          const std::string& libraryNote,
+                          std::function<void(const std::string&)> onCommit)
+        : libraryNote_(libraryNote),
+          lastCommitted_(initialSetNote),
+          onCommit_(std::move(onCommit)) {
+        setSize(410, 226);
+
+        titleLabel_.setText("SET NOTE", juce::dontSendNotification);
+        titleLabel_.setFont(juce::FontOptions(12.0f, juce::Font::bold));
+        titleLabel_.setColour(juce::Label::textColourId, AppTheme::warningAmber.brighter(0.2f));
+        titleLabel_.setBorderSize(juce::BorderSize<int>(0));
+        addAndMakeVisible(titleLabel_);
+
+        hintLabel_.setText("Set-specific (Song Library note stays untouched)", juce::dontSendNotification);
+        hintLabel_.setFont(juce::FontOptions(10.5f, juce::Font::plain));
+        hintLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
+        hintLabel_.setJustificationType(juce::Justification::centredRight);
+        hintLabel_.setBorderSize(juce::BorderSize<int>(0));
+        addAndMakeVisible(hintLabel_);
+
+        editor_.setMultiLine(true, true);
+        editor_.setReturnKeyStartsNewLine(true);
+        editor_.setScrollbarsShown(true);
+        editor_.setFont(juce::FontOptions(13.5f, juce::Font::plain));
+        editor_.setColour(juce::TextEditor::backgroundColourId, AppTheme::bgInput);
+        editor_.setColour(juce::TextEditor::textColourId, AppTheme::textLight);
+        editor_.setColour(juce::TextEditor::outlineColourId, AppTheme::borderCol);
+        editor_.setColour(juce::TextEditor::focusedOutlineColourId, AppTheme::warningAmber);
+        editor_.setTextToShowWhenEmpty("Add performance notes for this set (e.g. Acoustic starts solo, big build into Bridge 2)...",
+                                       AppTheme::textMuted.withAlpha(0.75f));
+        editor_.setText(juce::String::fromUTF8(initialSetNote.c_str()), false);
+        editor_.onTextChange = [this]() {
+            dirty_ = true;
+            updateButtonStates();
+            startTimer(180);
+        };
+        addAndMakeVisible(editor_);
+
+        clearBtn_.setButtonText("Clear");
+        clearBtn_.setTooltip("Remove note from this set only");
+        clearBtn_.onClick = [this]() {
+            editor_.setText("", false);
+            dirty_ = true;
+            flushCommit();
+            updateButtonStates();
+        };
+        addAndMakeVisible(clearBtn_);
+
+        resetToSongBtn_.setButtonText("Reset to Song Note");
+        resetToSongBtn_.setTooltip("Restore this song's default note from Song Library");
+        resetToSongBtn_.onClick = [this]() {
+            editor_.setText(juce::String::fromUTF8(libraryNote_.c_str()), false);
+            dirty_ = true;
+            flushCommit();
+            updateButtonStates();
+        };
+        addAndMakeVisible(resetToSongBtn_);
+
+        doneBtn_.setButtonText("Done");
+        doneBtn_.setColour(juce::TextButton::buttonColourId, AppTheme::primaryBlue);
+        doneBtn_.onClick = [this]() {
+            flushCommit();
+            if (auto* box = findParentComponentOfClass<juce::CallOutBox>()) {
+                box->dismiss();
+            }
+        };
+        addAndMakeVisible(doneBtn_);
+
+        updateButtonStates();
+        juce::MessageManager::callAsync([safe = juce::Component::SafePointer<SetNotePopoverContent>(this)]() {
+            if (safe != nullptr) {
+                safe->editor_.grabKeyboardFocus();
+                safe->editor_.moveCaretToEnd();
+            }
+        });
+    }
+
+    ~SetNotePopoverContent() override {
+        stopTimer();
+        flushCommit();
+    }
+
+    void paint(juce::Graphics& g) override {
+        g.fillAll(AppTheme::bgDark);
+    }
+
+    void resized() override {
+        auto r = getLocalBounds().reduced(12, 10);
+        auto header = r.removeFromTop(20);
+        titleLabel_.setBounds(header.removeFromLeft(84));
+        hintLabel_.setBounds(header);
+
+        r.removeFromTop(6);
+        auto footer = r.removeFromBottom(28);
+        clearBtn_.setBounds(footer.removeFromLeft(66));
+        footer.removeFromLeft(6);
+        resetToSongBtn_.setBounds(footer.removeFromLeft(138));
+        doneBtn_.setBounds(footer.removeFromRight(68));
+
+        r.removeFromBottom(8);
+        editor_.setBounds(r);
+    }
+
+private:
+    void timerCallback() override {
+        stopTimer();
+        flushCommit();
+    }
+
+    void flushCommit() {
+        if (!dirty_) return;
+        dirty_ = false;
+        const std::string text = editor_.getText().toStdString();
+        if (text != lastCommitted_) {
+            lastCommitted_ = text;
+            if (onCommit_) {
+                onCommit_(text);
+            }
+        }
+    }
+
+    void updateButtonStates() {
+        const std::string cur = editor_.getText().toStdString();
+        clearBtn_.setEnabled(!cur.empty());
+        resetToSongBtn_.setEnabled(cur != libraryNote_);
+    }
+
+    std::string libraryNote_;
+    std::string lastCommitted_;
+    std::function<void(const std::string&)> onCommit_;
+    bool dirty_ = false;
+
+    juce::Label titleLabel_;
+    juce::Label hintLabel_;
+    juce::TextEditor editor_;
+    juce::TextButton clearBtn_;
+    juce::TextButton resetToSongBtn_;
+    juce::TextButton doneBtn_;
+};
+
+} // namespace
+
 TransportComponent::TransportComponent(AudioEngine& audioEngine)
     : audioEngine_(audioEngine),
       sleepAssertion_(audioEngine.isAudioDeviceOpen()) {
@@ -1659,12 +1893,65 @@ TransportComponent::TransportComponent(AudioEngine& audioEngine)
     };
     addChildComponent(lyricsToggleTab_.get());
 
+    mdNotePill_ = std::make_unique<MdNotePillButton>();
+    mdNotePill_->onClick = [this]() {
+        openSetNotePopover();
+    };
+    addChildComponent(mdNotePill_.get());
+
     currentTimerHz_ = 10;
     startTimerHz(currentTimerHz_); // Adaptive timer: 30 Hz during playback/metering, 5 Hz when idle
 }
 
 TransportComponent::~TransportComponent() {
     stopTimer();
+}
+
+void TransportComponent::syncSetNotes(const std::string& setNote,
+                                      const std::string& libraryNote,
+                                      bool hasActiveSong) {
+    currentSetNote_ = setNote;
+    currentLibraryNote_ = libraryNote;
+    hasActiveSongForNote_ = hasActiveSong;
+    if (mdNotePill_) {
+        mdNotePill_->setNoteText(currentSetNote_);
+    }
+    if (layoutMode_ == LayoutMode::ExpandedPanel) {
+        resized();
+    }
+}
+
+bool TransportComponent::isMdNotePillVisible() const {
+    return mdNotePill_ && mdNotePill_->isVisible();
+}
+
+juce::Rectangle<int> TransportComponent::getMdNotePillBounds() const {
+    return mdNotePill_ ? mdNotePill_->getBounds() : juce::Rectangle<int>{};
+}
+
+void TransportComponent::openSetNotePopover() {
+    if (!hasActiveSongForNote_ || !mdNotePill_) return;
+    juce::Component::SafePointer<TransportComponent> safeThis(this);
+    auto content = std::make_unique<SetNotePopoverContent>(
+        currentSetNote_,
+        currentLibraryNote_,
+        [safeThis](const std::string& updatedNote) {
+            if (safeThis == nullptr) return;
+            safeThis->currentSetNote_ = updatedNote;
+            if (safeThis->mdNotePill_) {
+                safeThis->mdNotePill_->setNoteText(updatedNote);
+            }
+            if (safeThis->layoutMode_ == LayoutMode::ExpandedPanel) {
+                safeThis->resized();
+            }
+            if (safeThis->onSetNoteChanged) {
+                safeThis->onSetNoteChanged(updatedNote);
+            }
+        });
+    auto* topLevel = getTopLevelComponent();
+    if (!topLevel) return;
+    const auto screenRect = topLevel->getLocalArea(this, mdNotePill_->getBounds());
+    juce::CallOutBox::launchAsynchronously(std::move(content), screenRect, topLevel);
 }
 
 void TransportComponent::setSongInfo(const std::string& title,
@@ -3231,10 +3518,10 @@ void TransportComponent::setLayoutMode(LayoutMode mode) {
 
     songTitleLabel_.setFont(juce::Font(juce::FontOptions(expanded ? 26.0f : 15.0f, juce::Font::bold)));
     songArtistLabel_.setFont(juce::Font(juce::FontOptions(expanded ? 14.5f : 12.0f, juce::Font::plain)));
-    songTitleLabel_.setJustificationType(expanded ? juce::Justification::bottomLeft : juce::Justification::centredLeft);
+    songTitleLabel_.setJustificationType(juce::Justification::centredLeft);
     songArtistLabel_.setJustificationType(expanded ? juce::Justification::bottomLeft : juce::Justification::centredLeft);
     songTitleLabel_.setBorderSize(expanded ? juce::BorderSize<int>(0, 0, 0, 0) : juce::BorderSize<int>(1, 5, 1, 5));
-    songArtistLabel_.setBorderSize(expanded ? juce::BorderSize<int>(0, 0, 2, 0) : juce::BorderSize<int>(1, 5, 1, 5));
+    songArtistLabel_.setBorderSize(expanded ? juce::BorderSize<int>(0, 0, 5, 0) : juce::BorderSize<int>(1, 5, 1, 5));
 
     auto configureFader = [expanded](juce::Slider& s, juce::Label& l) {
         if (expanded) {
@@ -3522,25 +3809,49 @@ void TransportComponent::paint(juce::Graphics& g) {
 
 void TransportComponent::resized() {
     if (layoutMode_ == LayoutMode::ExpandedPanel) {
-        auto area = getLocalBounds().reduced(8, 6);
+        auto area = getLocalBounds().withTrimmedLeft(8).withTrimmedRight(8).withTrimmedTop(2).withTrimmedBottom(6);
 
-        // Top row: Clean full-width Song title + artist on one line
+        // Top row: Song title + artist on left, compact MD Set Note pill immediately beside them
         dockedHeaderLabel_.setVisible(false);
-        auto titleBlock = area.removeFromTop(32);
+        auto titleBlock = area.removeFromTop(30);
+
+        const bool showNotePill = (mdNotePill_ != nullptr) && hasActiveSongForNote_ && titleBlock.getWidth() >= 340;
+        const int noteGap = showNotePill ? 14 : 0;
+        const int minNoteReserve = showNotePill ? (mdNotePill_->hasNote() ? 160 : 84) : 0;
 
         const juce::String artistText = songArtistLabel_.getText().trim();
         const bool hasArtist = artistText.isNotEmpty() && artistText != "-";
         songArtistLabel_.setVisible(hasArtist);
+
+        const int desiredTitleW = static_cast<int>(std::ceil(
+            juce::GlyphArrangement::getStringWidth(songTitleLabel_.getFont(), songTitleLabel_.getText()))) + 6;
+        const int availForHeader = std::max(120, titleBlock.getWidth() - minNoteReserve - noteGap);
+
         if (hasArtist) {
-            const int desiredTitleW = static_cast<int>(std::ceil(
-                juce::GlyphArrangement::getStringWidth(songTitleLabel_.getFont(), songTitleLabel_.getText()))) + 6;
-            const int maxTitleW = std::max(120, titleBlock.getWidth() - 90);
-            const int titleW = std::min(titleBlock.getWidth(), std::min(desiredTitleW, maxTitleW));
+            const int desiredArtistW = static_cast<int>(std::ceil(
+                juce::GlyphArrangement::getStringWidth(songArtistLabel_.getFont(), artistText))) + 6;
+            const int maxTitleW = std::max(120, availForHeader - std::min(desiredArtistW + 10, 120));
+            const int titleW = std::min(availForHeader, std::min(desiredTitleW, maxTitleW));
             songTitleLabel_.setBounds(titleBlock.removeFromLeft(titleW));
-            titleBlock.removeFromLeft(std::min(10, titleBlock.getWidth()));
-            songArtistLabel_.setBounds(titleBlock);
+            const int gap = std::min(10, titleBlock.getWidth());
+            titleBlock.removeFromLeft(gap);
+            const int remForArtist = std::max(0, titleBlock.getWidth() - minNoteReserve - noteGap);
+            const int artistW = std::min(desiredArtistW, remForArtist);
+            songArtistLabel_.setBounds(titleBlock.removeFromLeft(artistW));
         } else {
-            songTitleLabel_.setBounds(titleBlock);
+            const int titleW = std::min(desiredTitleW, availForHeader);
+            songTitleLabel_.setBounds(titleBlock.removeFromLeft(titleW));
+        }
+
+        if (mdNotePill_) {
+            mdNotePill_->setVisible(showNotePill);
+            if (showNotePill) {
+                titleBlock.removeFromLeft(std::min(noteGap, titleBlock.getWidth()));
+                const int maxPillW = std::max(74, titleBlock.getWidth());
+                const int pillW = mdNotePill_->getPreferredWidth(maxPillW);
+                auto pillArea = titleBlock.removeFromLeft(std::min(pillW, titleBlock.getWidth()));
+                mdNotePill_->setBounds(pillArea.withSizeKeepingCentre(pillArea.getWidth(), 24).translated(0, 2));
+            }
         }
         area.removeFromTop(6);
 
@@ -4058,6 +4369,7 @@ void TransportComponent::resized() {
     skipForwardButton_->setVisualStyle(TransportIconButton::VisualStyle::DockedRect);
     nextSongButton_->setVisualStyle(TransportIconButton::VisualStyle::DockedRect);
     clearSoloBannerButton_.setVisible(false);
+    if (mdNotePill_) mdNotePill_->setVisible(false);
     liveChordPanel_.setVisible(false);
     if (lyricsToggleTab_) lyricsToggleTab_->setVisible(false);
     faderStripBounds_.clear();
