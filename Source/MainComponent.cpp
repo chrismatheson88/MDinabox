@@ -398,7 +398,78 @@ MainComponent::MainComponent(const std::string& dbPathOverride, bool headless) {
             }
             db_->setAppSetting("stage_display.migrated_sheets_preset", "1");
         }
+        const std::string migratedRemote = db_->getAppSetting("stage_display.migrated_remote_preset", "0");
+        if (!savedPresetsJson.empty() && migratedRemote != "1") {
+            const bool hasRemotePreset = std::any_of(
+                loadedPresets.begin(), loadedPresets.end(),
+                [](const StageViewPreset& p) { return p.allowRemoteControl || p.id == "remote"; });
+            if (!hasRemotePreset) {
+                loadedPresets.push_back(makeDefaultMdRemotePreset());
+                db_->setAppSetting(StageDisplayServer::kPresetsSettingKey,
+                                   serializeStageViewPresetsToJson(loadedPresets));
+            }
+            db_->setAppSetting("stage_display.migrated_remote_preset", "1");
+        }
         stageDisplayServer_->setPresets(loadedPresets);
+        const bool remoteEnabled = (db_->getAppSetting(StageDisplayServer::kRemoteEnabledSettingKey, "0") == "1");
+        const std::string remotePin = db_->getAppSetting(StageDisplayServer::kRemotePinSettingKey, "");
+        stageDisplayServer_->setRemoteControlConfig(remoteEnabled, remotePin);
+    }
+    {
+        juce::Component::SafePointer<MainComponent> safeThis(this);
+        stageDisplayServer_->onRemoteCommand = [safeThis](const StageRemoteCommand& cmd) {
+            juce::MessageManager::callAsync([safeThis, cmd]() {
+                if (safeThis == nullptr || !safeThis->audioEngine_ || !safeThis->transport_) return;
+                const auto& a = cmd.action;
+                bool refreshSong = false;
+                if (a == "play_pause") {
+                    safeThis->executeControlAction(ControlAction::PlayPause);
+                } else if (a == "stop") {
+                    safeThis->executeControlAction(ControlAction::Stop);
+                } else if (a == "fade_out") {
+                    safeThis->executeControlAction(ControlAction::FadeOutStop);
+                } else if (a == "repeat") {
+                    safeThis->executeControlAction(ControlAction::RepeatSection);
+                } else if (a == "go_to_click") {
+                    safeThis->executeControlAction(ControlAction::GoToClick);
+                } else if (a == "back_to_start") {
+                    safeThis->audioEngine_->toggleClickRestart();
+                } else if (a == "prev_song") {
+                    if (safeThis->openSetView_) safeThis->openSetView_->selectPreviousSong();
+                    refreshSong = true;
+                } else if (a == "next_song") {
+                    if (safeThis->openSetView_) safeThis->openSetView_->selectNextSong();
+                    refreshSong = true;
+                } else if (a == "select_song") {
+                    if (safeThis->openSetView_) safeThis->openSetView_->selectEntryAt(cmd.index);
+                    refreshSong = true;
+                } else if (a == "skip_section") {
+                    safeThis->audioEngine_->skipSection(cmd.delta);
+                } else if (a == "select_section") {
+                    safeThis->audioEngine_->selectOrQueueSection(cmd.index);
+                } else if (a == "nudge_tempo") {
+                    safeThis->transport_->nudgeTempo(cmd.delta);
+                    refreshSong = true;
+                } else if (a == "nudge_key") {
+                    safeThis->transport_->nudgeKey(cmd.delta);
+                    refreshSong = true;
+                } else if (a == "set_master_vol") {
+                    safeThis->transport_->setMasterVolumeNormalized(cmd.value);
+                } else if (a == "set_click_vol") {
+                    safeThis->transport_->setClickVolumeNormalized(cmd.value);
+                } else if (a == "set_guide_vol") {
+                    safeThis->transport_->setGuideVolumeNormalized(cmd.value);
+                } else if (a == "toggle_click_mute") {
+                    safeThis->transport_->toggleClickMute();
+                } else if (a == "toggle_guide_mute") {
+                    safeThis->transport_->toggleGuideMute();
+                }
+                if (refreshSong) {
+                    safeThis->publishStageSongSnapshot();
+                }
+                safeThis->publishStagePlaybackTick();
+            });
+        };
     }
     if (!headless) {
         const std::string stageEnabled = db_->getAppSetting(StageDisplayServer::kEnabledSettingKey, "0");
@@ -580,6 +651,9 @@ MainComponent::MainComponent(const std::string& dbPathOverride, bool headless) {
         if (stageDisplayServer_) {
             stageDisplayServer_->setPresets(
                 StageDisplayServer::parsePresetsFromJson(db_->getAppSetting(StageDisplayServer::kPresetsSettingKey, "")));
+            stageDisplayServer_->setRemoteControlConfig(
+                db_->getAppSetting(StageDisplayServer::kRemoteEnabledSettingKey, "0") == "1",
+                db_->getAppSetting(StageDisplayServer::kRemotePinSettingKey, ""));
         }
         if (libraryView_) libraryView_->reloadAfterImport();
         if (openSetView_) openSetView_->refreshSetlists();
@@ -1004,6 +1078,18 @@ void MainComponent::publishStagePlaybackTick() {
     tick.selectedStartSection = audioEngine_->getSelectedStartSectionIndex();
     tick.queuedSection = audioEngine_->getQueuedSectionIndex();
     tick.inSectionStartCountIn = audioEngine_->isInSectionStartCountIn();
+    tick.isFadingOut = audioEngine_->isFadingOut();
+    tick.goToClickPending = audioEngine_->isGoToClickPending();
+    tick.clickLoopEnabled = audioEngine_->isClickLoopEnabled();
+    tick.clickRestartQueued = audioEngine_->isClickRestartQueued();
+    tick.preSongLoopActive = audioEngine_->isPreSongLoopActive();
+    tick.clickMuted = transport_->isClickMuted();
+    tick.guideMuted = transport_->isGuideMuted();
+    tick.masterVol = transport_->getMasterVolumeNormalized();
+    tick.clickVol = transport_->getClickVolumeNormalized();
+    tick.guideVol = transport_->getGuideVolumeNormalized();
+    tick.canPrevSong = openSetView_ ? openSetView_->canSelectPreviousSong() : false;
+    tick.canNextSong = openSetView_ ? openSetView_->canSelectNextSong() : false;
 
     const bool showWaveform = audioEngine_->isStructuredTimelineMode();
     tick.banner = computeNowNextBanner(transport_->getCurrentSectionSpans(),

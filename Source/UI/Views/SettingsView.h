@@ -153,6 +153,10 @@ private:
     juce::Label stageClickScrollLabel_{{}, "Click Scroll:"};
     juce::TextEditor stageClickScrollEditor_;
     juce::Label stageClickScrollHintLabel_{{}, "(m:ss for click-only songs)"};
+    juce::ToggleButton stageRemoteEnableToggle_{"Enable MD Remote Control"};
+    juce::Label stageRemotePinLabel_{{}, "PIN:"};
+    juce::TextEditor stageRemotePinEditor_;
+    juce::Label stageRemoteHintLabel_{{}, "(optional 4-digit PIN)"};
     std::unique_ptr<StageQrCodeComponent> stageQrCode_;
     std::vector<StageViewPreset> stagePresets_;
     std::unique_ptr<juce::DialogWindow> stagePresetEditorWindow_;
@@ -233,6 +237,7 @@ private:
     void populateStagePresetBox();
     void applyStageServerToggle();
     void applyStageClickScrollSetting();
+    void applyStageRemoteSettings();
     void openStagePresetEditorDialog();
     void persistStagePresets(const std::vector<StageViewPreset>& presets);
     std::string getStageViewsLandingUrl() const;

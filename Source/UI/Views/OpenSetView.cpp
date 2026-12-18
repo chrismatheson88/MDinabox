@@ -1484,6 +1484,14 @@ void OpenSetView::selectNextSong() {
     }
 }
 
+void OpenSetView::selectEntryAt(int rowIndex) {
+    if (!currentSetlist_.has_value()) return;
+    if (rowIndex < 0 || rowIndex >= static_cast<int>(currentSetlist_->entries.size())) return;
+    if (rowIndex == selectedEntryIndex_) return;
+    audioEngine_.stop();
+    entryListBox_->selectRow(rowIndex);
+}
+
 std::string OpenSetView::getCurrentSetlistName() const {
     return currentSetlist_.has_value() ? currentSetlist_->name : "";
 }

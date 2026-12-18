@@ -136,6 +136,9 @@ public:
     void setClickVolumeNormalized(float norm01);
     void setGuideVolumeNormalized(float norm01);
     void setTrackVolumeNormalized(int trackIndex, float norm01);
+    float getMasterVolumeNormalized() const;
+    float getClickVolumeNormalized() const;
+    float getGuideVolumeNormalized() const;
     bool isClickMuted() const { return clickMuted_; }
     bool isClickSoloed() const { return clickSoloed_; }
     bool isGuideMuted() const { return guideMuted_; }

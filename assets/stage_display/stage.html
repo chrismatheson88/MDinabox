@@ -162,7 +162,170 @@
     height: 94px; flex-shrink: 0; background: var(--panel-alt);
     border: 1px solid var(--border); border-radius: 8px; overflow: hidden; position: relative;
   }
+  .waveform-wrap.remote-interactive { cursor: pointer; border-color: rgba(56, 189, 248, 0.45); }
   #waveformCanvas { width: 100%; height: 100%; display: block; }
+
+  /* MD Remote Interactive Control Deck & PIN Pad (strictly opt-in presets only) */
+  .remote-badge {
+    display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 999px;
+    font-size: 10px; font-weight: 800; letter-spacing: 0.05em; text-transform: uppercase;
+    background: rgba(245, 158, 11, 0.22); border: 1px solid rgba(245, 158, 11, 0.72); color: #fcd34d;
+    margin-left: 8px; vertical-align: middle;
+  }
+  .remote-status-banner {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 8px 13px; border-radius: 8px; flex-shrink: 0;
+    background: rgba(59, 130, 246, 0.14); border: 1px solid rgba(59, 130, 246, 0.48);
+    font-size: 13px; font-weight: 600; color: #dbeafe;
+  }
+  .remote-status-banner.locked {
+    background: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.55); color: #fef3c7;
+  }
+  .remote-status-banner button {
+    padding: 6px 12px; border-radius: 6px; border: 1px solid rgba(245, 158, 11, 0.75);
+    background: rgba(245, 158, 11, 0.24); color: #fef3c7; font-size: 12.5px; font-weight: 800;
+    cursor: pointer; white-space: nowrap;
+  }
+  .remote-deck {
+    flex-shrink: 0; display: flex; flex-direction: column; gap: 7px;
+    padding: 9px 10px; border-radius: 10px;
+    background: var(--panel); border: 1px solid var(--border);
+  }
+  .remote-row {
+    display: flex; align-items: center; gap: 6px; flex-wrap: nowrap;
+  }
+  .remote-row.secondary { flex-wrap: wrap; }
+  .remote-btn {
+    flex: 1 1 0; min-height: 46px; padding: 6px 8px; border-radius: 8px;
+    border: 1px solid var(--border); background: #1e2436; color: var(--text);
+    font-size: 13px; font-weight: 800; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    user-select: none; -webkit-tap-highlight-color: transparent;
+    transition: transform 0.06s ease, background 0.12s ease, border-color 0.12s ease;
+  }
+  .remote-btn:active:not(:disabled) { transform: scale(0.97); }
+  .remote-btn:disabled { opacity: 0.36; cursor: default; }
+  .remote-btn.hero {
+    flex: 1.55 1 0; background: var(--blue); border-color: #60a5fa; color: #fff; font-size: 15px;
+  }
+  .remote-btn.hero.playing { background: var(--green); border-color: #34d399; color: #052e1c; }
+  .remote-btn.hero.paused { background: var(--amber); border-color: #fbbf24; color: #1a1205; }
+  .remote-btn.stop { background: #2b1d26; border-color: rgba(239, 68, 68, 0.55); color: #fca5a5; }
+  .remote-btn.pill { min-height: 36px; font-size: 12.5px; padding: 5px 10px; }
+  .remote-btn.active-cyan { background: #0284c7; border-color: #38bdf8; color: #fff; }
+  .remote-btn.active-amber { background: #b45309; border-color: #f59e0b; color: #fff; }
+  .remote-btn.active-purple { background: #6d28d9; border-color: #a855f7; color: #fff; }
+  .remote-btn.compact { flex: 0 0 auto; padding: 5px 11px; }
+
+  .remote-mix-drawer {
+    display: flex; flex-direction: column; gap: 8px;
+    padding: 10px 12px; border-radius: 8px;
+    background: var(--panel-alt); border: 1px solid rgba(157, 78, 255, 0.42);
+  }
+  .remote-setlist-drawer {
+    display: flex; flex-direction: column; gap: 6px;
+    padding: 10px 12px; border-radius: 8px;
+    background: var(--panel-alt); border: 1px solid rgba(56, 189, 248, 0.48);
+    max-height: 240px; overflow: hidden;
+  }
+  .remote-setlist-hdr {
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 11px; font-weight: 800; letter-spacing: 0.06em;
+    text-transform: uppercase; color: var(--sky); flex-shrink: 0;
+  }
+  .remote-setlist-list {
+    display: flex; flex-direction: column; gap: 4px;
+    overflow-y: auto; -webkit-overflow-scrolling: touch; min-height: 0;
+  }
+  .remote-setlist-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 9px 11px; border-radius: 7px; border: 1px solid var(--border);
+    background: var(--panel); color: var(--text); text-align: left; cursor: pointer;
+    width: 100%; font-family: inherit;
+  }
+  .remote-setlist-item.active {
+    background: rgba(59, 130, 246, 0.22); border-color: var(--blue); color: #fff;
+  }
+  .remote-setlist-item .r-title {
+    font-size: 13.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .remote-setlist-item .r-meta {
+    font-size: 11.5px; color: var(--muted); white-space: nowrap; flex-shrink: 0;
+  }
+  .remote-mix-top {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  }
+  .remote-stepper {
+    display: inline-flex; align-items: center; gap: 6px;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 7px; padding: 4px 6px;
+  }
+  .remote-stepper .lbl { font-size: 11px; font-weight: 800; color: var(--muted); text-transform: uppercase; margin-right: 2px; }
+  .remote-stepper .val { min-width: 52px; text-align: center; font-size: 14px; font-weight: 800; color: #fff; }
+  .remote-stepper button {
+    width: 32px; height: 30px; border-radius: 6px; border: 1px solid var(--border);
+    background: #1e2436; color: #fff; font-size: 16px; font-weight: 800; cursor: pointer;
+  }
+  .remote-sliders {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px;
+  }
+  .remote-slider-col {
+    display: flex; flex-direction: column; gap: 4px;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 7px; padding: 6px 9px;
+  }
+  .remote-slider-hdr {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    font-size: 11.5px; font-weight: 800; color: var(--text);
+  }
+  .remote-mute-btn {
+    padding: 2px 7px; border-radius: 4px; border: 1px solid var(--border);
+    background: #1e2436; color: var(--muted); font-size: 10.5px; font-weight: 800; cursor: pointer;
+  }
+  .remote-mute-btn.muted { background: var(--red); border-color: #f87171; color: #fff; }
+  .remote-slider-col input[type="range"] { width: 100%; accent-color: var(--sky); cursor: pointer; }
+
+  .pin-overlay {
+    position: fixed; inset: 0; z-index: 95;
+    background: rgba(8, 10, 16, 0.84); backdrop-filter: blur(5px);
+    display: flex; align-items: center; justify-content: center; padding: 18px;
+  }
+  .pin-card {
+    width: 100%; max-width: 320px; padding: 20px 18px; border-radius: 14px;
+    background: var(--panel); border: 1px solid var(--border);
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65);
+    display: flex; flex-direction: column; align-items: center; gap: 12px;
+  }
+  .pin-card h2 { font-size: 18px; font-weight: 800; color: #fff; }
+  .pin-card p { font-size: 12.5px; color: var(--muted); text-align: center; }
+  .pin-dots { display: flex; gap: 12px; margin: 4px 0; }
+  .pin-dot {
+    width: 14px; height: 14px; border-radius: 50%;
+    border: 2px solid var(--muted); background: transparent; transition: all 0.12s ease;
+  }
+  .pin-dot.filled { border-color: var(--amber); background: var(--amber); }
+  .pin-error { font-size: 12px; font-weight: 700; color: #f87171; min-height: 16px; }
+  .pin-keypad {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; width: 100%;
+  }
+  .pin-key {
+    height: 50px; border-radius: 9px; border: 1px solid var(--border);
+    background: #1e2436; color: #fff; font-size: 20px; font-weight: 800; cursor: pointer;
+  }
+  .pin-key.fn { font-size: 13px; color: var(--muted); }
+  .pin-readonly-btn {
+    margin-top: 2px; background: transparent; border: none; color: var(--sky);
+    font-size: 12.5px; font-weight: 700; cursor: pointer; text-decoration: underline;
+  }
+  @media (max-width: 680px) {
+    .remote-sliders { grid-template-columns: 1fr; }
+    .remote-btn { min-height: 42px; font-size: 12px; padding: 5px 4px; }
+    .remote-btn.hero { font-size: 13.5px; }
+  }
+  @media (max-width: 520px) {
+    .remote-btn .btn-txt { display: none; }
+    .remote-btn { min-height: 44px; font-size: 15px; padding: 5px 4px; }
+    .remote-btn.pill { min-height: 36px; font-size: 12px; padding: 5px 8px; }
+    .remote-btn.hero { font-size: 14px; flex: 1.8 1 0; }
+  }
 
   /* MD Notes Callout (auto-hidden when empty) */
   .md-notes-bar {
@@ -655,6 +818,70 @@
         <canvas id="waveformCanvas"></canvas>
       </div>
 
+      <div id="remoteStatusBanner" class="remote-status-banner hidden">
+        <span id="remoteStatusText">MD Remote control is turned off in Settings &rarr; Stage Display.</span>
+        <button id="remoteUnlockBtn" class="hidden">Unlock PIN</button>
+      </div>
+
+      <div id="remoteDeck" class="remote-deck hidden">
+        <div class="remote-row">
+          <button id="remPrevSongBtn" class="remote-btn" title="Previous Song">&#9198;<span class="btn-txt"> Song</span></button>
+          <button id="remSkipBackBtn" class="remote-btn" title="Previous Section">&#9194;<span class="btn-txt"> Sec</span></button>
+          <button id="remPlayPauseBtn" class="remote-btn hero" title="Play / Pause">&#9654; Play</button>
+          <button id="remStopBtn" class="remote-btn stop" title="Stop">&#9632;<span class="btn-txt"> Stop</span></button>
+          <button id="remSkipFwdBtn" class="remote-btn" title="Next Section"><span class="btn-txt">Sec </span>&#9193;</button>
+          <button id="remNextSongBtn" class="remote-btn" title="Next Song"><span class="btn-txt">Song </span>&#9197;</button>
+        </div>
+        <div class="remote-row secondary">
+          <button id="remFadeOutBtn" class="remote-btn pill">Fade Out</button>
+          <button id="remRepeatBtn" class="remote-btn pill">Repeat / Loop</button>
+          <button id="remGoToClickBtn" class="remote-btn pill">Go to Click</button>
+          <button id="remBackToStartBtn" class="remote-btn pill hidden">Back to Start</button>
+          <button id="remSetlistToggleBtn" class="remote-btn pill compact" title="Switch song in setlist">Setlist</button>
+          <button id="remMixToggleBtn" class="remote-btn pill compact">Mix &amp; Tempo</button>
+          <button id="remLockBtn" class="remote-btn pill compact hidden" title="Lock Remote">&#128274;</button>
+        </div>
+      </div>
+
+      <div id="remoteSetlistDrawer" class="remote-setlist-drawer hidden">
+        <div class="remote-setlist-hdr">
+          <span id="remSetlistTitle">SETLIST</span>
+          <span id="remSetlistCount"></span>
+        </div>
+        <div id="remSetlistList" class="remote-setlist-list"></div>
+      </div>
+
+      <div id="remoteMixDrawer" class="remote-mix-drawer hidden">
+        <div class="remote-mix-top">
+          <div class="remote-stepper">
+            <span class="lbl">Tempo</span>
+            <button id="remTempoDownBtn" title="Decrease BPM">&minus;</button>
+            <span id="remTempoVal" class="val">120</span>
+            <button id="remTempoUpBtn" title="Increase BPM">+</button>
+          </div>
+          <div class="remote-stepper">
+            <span class="lbl">Key</span>
+            <button id="remKeyDownBtn" title="Transpose down 1 semitone">&minus;</button>
+            <span id="remKeyVal" class="val">C</span>
+            <button id="remKeyUpBtn" title="Transpose up 1 semitone">+</button>
+          </div>
+        </div>
+        <div class="remote-sliders">
+          <div class="remote-slider-col">
+            <div class="remote-slider-hdr"><span>Master</span><span id="remMasterPct">83%</span></div>
+            <input id="remMasterSlider" type="range" min="0" max="100" value="83" />
+          </div>
+          <div class="remote-slider-col">
+            <div class="remote-slider-hdr"><span>Click</span><button id="remClickMuteBtn" class="remote-mute-btn">M</button></div>
+            <input id="remClickSlider" type="range" min="0" max="100" value="83" />
+          </div>
+          <div class="remote-slider-col">
+            <div class="remote-slider-hdr"><span>Guide</span><button id="remGuideMuteBtn" class="remote-mute-btn">M</button></div>
+            <input id="remGuideSlider" type="range" min="0" max="100" value="83" />
+          </div>
+        </div>
+      </div>
+
       <div id="teleprompterWrap" class="teleprompter-wrap">
         <div class="center-guide"></div>
         <div class="center-arrow"></div>
@@ -669,6 +896,32 @@
 
       <div id="sheetsDeck" class="sheets-deck hidden"></div>
     </main>
+  </div>
+</div>
+
+<div id="pinOverlay" class="pin-overlay hidden">
+  <div class="pin-card">
+    <h2>Unlock MD Remote</h2>
+    <p>Enter the 4-digit Remote PIN set in MDinabox Settings &rarr; Stage Display.</p>
+    <div id="pinDots" class="pin-dots">
+      <span class="pin-dot"></span><span class="pin-dot"></span><span class="pin-dot"></span><span class="pin-dot"></span>
+    </div>
+    <div id="pinError" class="pin-error"></div>
+    <div class="pin-keypad">
+      <button class="pin-key" data-digit="1">1</button>
+      <button class="pin-key" data-digit="2">2</button>
+      <button class="pin-key" data-digit="3">3</button>
+      <button class="pin-key" data-digit="4">4</button>
+      <button class="pin-key" data-digit="5">5</button>
+      <button class="pin-key" data-digit="6">6</button>
+      <button class="pin-key" data-digit="7">7</button>
+      <button class="pin-key" data-digit="8">8</button>
+      <button class="pin-key" data-digit="9">9</button>
+      <button class="pin-key fn" id="pinClearBtn">Clear</button>
+      <button class="pin-key" data-digit="0">0</button>
+      <button class="pin-key fn" id="pinBackBtn">&#9003;</button>
+    </div>
+    <button id="pinReadOnlyBtn" class="pin-readonly-btn">Continue Read-Only</button>
   </div>
 </div>
 
@@ -1015,7 +1268,7 @@
     const p = window.location.pathname.replace(/\/+$/, '');
     if (p === '' || p === '/views' || p === '/index.html') return '';
     if (p.startsWith('/view/')) return decodeURIComponent(p.slice(6));
-    if (p === '/lyrics' || p === '/chords' || p === '/sheets' || p === '/cues' || p === '/live') return p.slice(1);
+    if (p === '/lyrics' || p === '/chords' || p === '/sheets' || p === '/cues' || p === '/live' || p === '/remote') return p.slice(1);
     return '';
   }
 
@@ -1302,8 +1555,10 @@
         if (p.showBeatPulse) parts.push('Beat Pulse');
         if (p.showMdNotes) parts.push('MD Notes');
         if (p.showSetlistSidebar) parts.push('Setlist');
+        if (p.allowRemoteControl) parts.push('Interactive Control');
       }
-      card.innerHTML = `<div class="preset-card-top"><h3>${esc(p.name)}</h3><span class="arrow">&#8594;</span></div>` +
+      const remoteBadgeHtml = p.allowRemoteControl ? '<span class="remote-badge">Remote</span>' : '';
+      card.innerHTML = `<div class="preset-card-top"><h3>${esc(p.name)}${remoteBadgeHtml}</h3><span class="arrow">&#8594;</span></div>` +
                        `<div class="desc">${esc(parts.join(' · ') || 'Minimal View')}</div>` +
                        `<div class="slug">/view/${esc(p.id)}</div>`;
       card.onclick = () => {
@@ -1351,6 +1606,7 @@
     document.getElementById('waveformWrap').classList.toggle('hidden', inSheetMode || !cfg.showWaveformTimeline);
     document.getElementById('teleprompterWrap').classList.toggle('hidden', inSheetMode || !cfg.showLyricsChords);
     document.getElementById('sheetsDeck').classList.toggle('hidden', !inSheetMode);
+    syncRemoteControlsVisibility(cfg);
 
     syncDrawerOptions(preset, cfg);
 
@@ -1458,17 +1714,21 @@
     const listEl = document.getElementById('setlistItems');
     listEl.innerHTML = '';
     const entries = songData.setlist || [];
+    const remoteCanSelectSong = isRemoteUnlocked(cfg);
     entries.forEach((item, idx) => {
       const row = document.createElement('div');
       const isHighlighted = cfg.sheetMode ? (idx === currentSheetIndex) : (idx === songData.activeSetlistIndex);
-      row.className = 'setlist-item' + (isHighlighted ? ' active' : '') + (cfg.sheetMode ? ' clickable' : '');
+      row.className = 'setlist-item' + (isHighlighted ? ' active' : '') + ((cfg.sheetMode || remoteCanSelectSong) ? ' clickable' : '');
       row.innerHTML = `<div class="setlist-item-title">${idx + 1}. ${esc(item.title)}</div>` +
                       `<div class="setlist-item-sub">${esc(item.tempo)} BPM · ${esc(item.key)} · ${esc(item.timeSignature)}</div>`;
       if (cfg.sheetMode) {
         row.onclick = () => scrollToSheetSong(idx, true);
+      } else if (remoteCanSelectSong) {
+        row.onclick = () => sendRemoteCmd('select_song', { index: idx });
       }
       listEl.appendChild(row);
     });
+    renderRemoteSetlistDrawer(cfg);
   }
 
   function populateSectionLines(linesWrap, lines, mode, totalShift, preferFlats) {
@@ -2173,6 +2433,7 @@
         cd.classList.toggle('hidden', !b.nextCountdown);
       }
     }
+    updateRemoteDeckUi(cfg);
   }
 
   function getInterpolatedBars(nowMs) {
@@ -2202,30 +2463,45 @@
     const spans = songData.sectionSpans || [];
     const totalBars = Math.max(1, songData.totalTimelineBars || (spans.length ? spans[spans.length - 1].endBar : 1));
     const bandH = Math.round(24 * dpr);
+    const isPlaying = !!(tickData && tickData.playing);
+    const inStartCount = !!(tickData && tickData.inSectionStartCountIn);
+    const queuedSec = (tickData && typeof tickData.queuedSection === 'number') ? tickData.queuedSection : -1;
+    const selStartSec = (tickData && typeof tickData.selectedStartSection === 'number') ? tickData.selectedStartSection : -1;
+    const highlightedTargetIdx = (isPlaying && queuedSec >= 0 && queuedSec < spans.length)
+      ? queuedSec
+      : ((!isPlaying || inStartCount) && selStartSec >= 0 && selStartSec < spans.length ? selStartSec : -1);
 
-    // Draw section blocks
+    // 1. Full-height section background tints & header bars
     const palette = ['#3b82f6','#9d4eff','#10b981','#f59e0b','#ec4899','#06b6d4'];
     spans.forEach((sp, i) => {
       const x0 = (sp.startBar / totalBars) * w;
       const x1 = (sp.endBar / totalBars) * w;
-      const isActive = tickData && tickData.playing && bars >= sp.startBar && bars < sp.endBar;
-      const isQueued = tickData && tickData.queuedSection === i;
+      const secW = Math.max(2, x1 - x0);
+      const isActive = isPlaying && !inStartCount && bars >= sp.startBar && bars < sp.endBar;
+      const isTarget = (i === highlightedTargetIdx);
+      const isHovered = (i === hoveredWaveformSecIdx);
       const col = sp.isPreSong ? '#9d4eff' : (sp.isCount ? '#64748b' : palette[i % palette.length]);
-      ctx.fillStyle = isActive ? col : (col + '55');
-      ctx.fillRect(x0 + 1, 2, Math.max(2, x1 - x0 - 2), bandH);
-      if (isQueued) {
-        ctx.strokeStyle = '#f59e0b'; ctx.lineWidth = 2 * dpr;
-        ctx.strokeRect(x0 + 1, 2, Math.max(2, x1 - x0 - 2), bandH);
+
+      if (isTarget) {
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.18)';
+        ctx.fillRect(x0, 0, secW, h);
+      } else if (isActive) {
+        ctx.fillStyle = 'rgba(16, 185, 129, 0.14)';
+        ctx.fillRect(x0, 0, secW, h);
+      } else if (i % 2 === 0) {
+        ctx.fillStyle = 'rgba(59, 130, 246, 0.05)';
+        ctx.fillRect(x0, 0, secW, h);
       }
-      ctx.fillStyle = '#ffffff';
-      ctx.font = `700 ${Math.round(11 * dpr)}px -apple-system, sans-serif`;
-      ctx.textBaseline = 'middle';
-      if (x1 - x0 > 28 * dpr) {
-        ctx.fillText(sp.name, x0 + 6 * dpr, 2 + bandH / 2, x1 - x0 - 10 * dpr);
+      if (isHovered && !isTarget) {
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.07)';
+        ctx.fillRect(x0, 0, secW, h);
       }
+
+      ctx.fillStyle = isTarget ? 'rgba(56, 189, 248, 0.42)' : (isActive ? col : (col + '55'));
+      ctx.fillRect(x0 + 1, 1, Math.max(2, secW - 2), bandH);
     });
 
-    // Draw waveform peaks (clipped at end of any leading Pre Song section)
+    // 2. Draw waveform peaks (clipped at end of any leading Pre Song section)
     let preSongEndBar = 0;
     for (const sp of spans) {
       if (sp.isPreSong) preSongEndBar = Math.max(preSongEndBar, sp.endBar || 0);
@@ -2233,8 +2509,8 @@
     }
     const wfClipMinX = (preSongEndBar / totalBars) * w;
     const peaks = songData.waveformPeaks || [];
-    const wfTop = bandH + 6 * dpr;
-    const wfH = Math.max(10, h - wfTop - 6 * dpr);
+    const wfTop = bandH + 4 * dpr;
+    const wfH = Math.max(10, h - wfTop - 4 * dpr);
     const wfMid = wfTop + wfH / 2;
     const wfStartFrac = songData.waveformStartFraction || 0;
     const wfDurFrac = songData.waveformDurationFraction || 1;
@@ -2245,7 +2521,7 @@
       ctx.clip();
       const wfX0 = wfStartFrac * w;
       const wfW = wfDurFrac * w;
-      ctx.fillStyle = 'rgba(96, 165, 250, 0.55)';
+      ctx.fillStyle = 'rgba(96, 165, 250, 0.62)';
       const step = wfW / peaks.length;
       for (let i = 0; i < peaks.length; i++) {
         const amp = Math.max(0.03, peaks[i]) * (wfH * 0.48);
@@ -2254,10 +2530,48 @@
       ctx.restore();
     }
 
-    // Playhead line
-    const px = Math.max(0, Math.min(w, (bars / totalBars) * w));
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(px - 1 * dpr, 0, 2 * dpr, h);
+    // 3. Section dividers, labels & full-height box highlight (matching Play Live)
+    spans.forEach((sp, i) => {
+      const x0 = (sp.startBar / totalBars) * w;
+      const x1 = (sp.endBar / totalBars) * w;
+      const secW = Math.max(2, x1 - x0);
+      const isTarget = (i === highlightedTargetIdx);
+      const isHovered = (i === hoveredWaveformSecIdx);
+
+      if (i > 0) {
+        ctx.fillStyle = sp.isCount ? 'rgba(245, 158, 11, 0.85)' : 'rgba(148, 163, 184, 0.55)';
+        ctx.fillRect(x0 - 0.5 * dpr, 1, 1.2 * dpr, h - 2);
+      }
+
+      if (isTarget) {
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.96)';
+        ctx.lineWidth = 2.25 * dpr;
+        ctx.strokeRect(x0 + 1.25 * dpr, 1.25 * dpr, Math.max(2, secW - 2.5 * dpr), h - 2.5 * dpr);
+      } else if (isHovered) {
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
+        ctx.lineWidth = 1.4 * dpr;
+        ctx.strokeRect(x0 + 1 * dpr, 1 * dpr, Math.max(2, secW - 2 * dpr), h - 2 * dpr);
+      }
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = `700 ${Math.round(11 * dpr)}px -apple-system, sans-serif`;
+      ctx.textBaseline = 'middle';
+      if (secW > 26 * dpr) {
+        const label = isTarget ? ('\u00BB ' + sp.name) : sp.name;
+        ctx.fillText(label, x0 + 6 * dpr, 1 + bandH / 2, secW - 10 * dpr);
+      }
+    });
+
+    // 4. Playhead line (parks in cyan on selected start section when stopped)
+    const showStartCue = !isPlaying && selStartSec >= 0 && selStartSec < spans.length;
+    const cursorBar = showStartCue ? spans[selStartSec].startBar : bars;
+    const px = Math.max(1.5 * dpr, Math.min(w - 1.5 * dpr, (cursorBar / totalBars) * w));
+    if (isPlaying || showStartCue) {
+      ctx.fillStyle = showStartCue ? 'rgba(56, 189, 248, 0.30)' : 'rgba(16, 185, 129, 0.32)';
+      ctx.fillRect(px - 3.5 * dpr, 0, 7 * dpr, h);
+    }
+    ctx.fillStyle = showStartCue ? '#7dd3fc' : '#ffffff';
+    ctx.fillRect(px - 1.2 * dpr, 0, 2.4 * dpr, h);
   }
 
   function updateTeleprompterScroll(bars, dtSec) {
@@ -2725,6 +3039,452 @@
   };
   document.getElementById('mdNotesShowBtn').onclick = () => setLocalShowMdNotes(true);
   document.getElementById('mdNotesHideBtn').onclick = () => setLocalShowMdNotes(false);
+
+  // =========================================================================
+  // MD Remote (Opt-in Interactive Control Deck + PIN Unlock + Live Mix)
+  // =========================================================================
+  let remotePinEntry = '';
+  let remoteSessionPin = (() => {
+    try { return sessionStorage.getItem('mdinabox.remotePin') || ''; } catch (_) { return ''; }
+  })();
+  let remotePinVerified = false;
+  let remotePinPromptDismissed = false;
+  let remoteMixDrawerOpen = false;
+  let remoteSetlistDrawerOpen = false;
+  let remoteDraggingSlider = null;
+  let remoteSliderTimer = null;
+  let hoveredWaveformSecIdx = -1;
+
+  function isRemoteUnlocked(cfg) {
+    if (!cfg || !cfg.allowRemoteControl || !songData || !songData.remoteEnabled) return false;
+    if (!songData.remotePinRequired) return true;
+    return remotePinVerified && remoteSessionPin.length > 0;
+  }
+
+  function renderPinDots() {
+    const dots = document.querySelectorAll('#pinDots .pin-dot');
+    dots.forEach((d, i) => d.classList.toggle('filled', i < remotePinEntry.length));
+  }
+
+  function openPinOverlay(errMsg) {
+    remotePinEntry = '';
+    renderPinDots();
+    const errEl = document.getElementById('pinError');
+    if (errEl) errEl.textContent = errMsg || '';
+    const ov = document.getElementById('pinOverlay');
+    if (ov) ov.classList.remove('hidden');
+  }
+
+  function closePinOverlay() {
+    const ov = document.getElementById('pinOverlay');
+    if (ov) ov.classList.add('hidden');
+  }
+
+  async function verifyRemotePin(candidatePin, silent) {
+    const preset = getActivePreset();
+    if (!preset || !preset.allowRemoteControl) return false;
+    try {
+      const resp = await fetch('/api/remote/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ presetId: preset.id, pin: candidatePin })
+      });
+      if (resp.ok) {
+        remoteSessionPin = candidatePin;
+        remotePinVerified = true;
+        remotePinPromptDismissed = false;
+        try { sessionStorage.setItem('mdinabox.remotePin', candidatePin); } catch (_) {}
+        closePinOverlay();
+        applyPresetAndRender(false);
+        return true;
+      }
+    } catch (_) {}
+    remotePinVerified = false;
+    remoteSessionPin = '';
+    try { sessionStorage.removeItem('mdinabox.remotePin'); } catch (_) {}
+    if (!silent) {
+      remotePinEntry = '';
+      renderPinDots();
+      const errEl = document.getElementById('pinError');
+      if (errEl) errEl.textContent = 'Incorrect PIN — please try again.';
+    }
+    return false;
+  }
+
+  async function sendRemoteCmd(action, extra) {
+    const preset = getActivePreset();
+    if (!preset) return;
+    const cfg = effectiveConfig(preset);
+    if (!isRemoteUnlocked(cfg)) {
+      if (cfg && cfg.allowRemoteControl && songData && songData.remoteEnabled && songData.remotePinRequired) {
+        openPinOverlay('');
+      }
+      return;
+    }
+    try {
+      const payload = Object.assign({
+        presetId: preset.id,
+        pin: songData.remotePinRequired ? remoteSessionPin : '',
+        action
+      }, extra || {});
+      const resp = await fetch('/api/control', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (resp.status === 401) {
+        remotePinVerified = false;
+        remoteSessionPin = '';
+        try { sessionStorage.removeItem('mdinabox.remotePin'); } catch (_) {}
+        openPinOverlay('PIN changed or expired — re-enter PIN.');
+        syncRemoteControlsVisibility(cfg);
+      }
+    } catch (_) {}
+  }
+
+  function syncRemoteControlsVisibility(cfg) {
+    const statusBanner = document.getElementById('remoteStatusBanner');
+    const statusText = document.getElementById('remoteStatusText');
+    const unlockBtn = document.getElementById('remoteUnlockBtn');
+    const deck = document.getElementById('remoteDeck');
+    const mixDrawer = document.getElementById('remoteMixDrawer');
+    const setlistDrawer = document.getElementById('remoteSetlistDrawer');
+    const wfWrap = document.getElementById('waveformWrap');
+    if (!statusBanner || !deck || !mixDrawer) return;
+
+    const isRemotePreset = !!(cfg && cfg.allowRemoteControl && activeSlug && !cfg.sheetMode);
+    if (!isRemotePreset) {
+      statusBanner.classList.add('hidden');
+      deck.classList.add('hidden');
+      mixDrawer.classList.add('hidden');
+      if (setlistDrawer) setlistDrawer.classList.add('hidden');
+      closePinOverlay();
+      if (wfWrap) wfWrap.classList.remove('remote-interactive');
+      return;
+    }
+
+    const enabled = !!(songData && songData.remoteEnabled);
+    const pinReq = !!(songData && songData.remotePinRequired);
+    if (!enabled) {
+      statusBanner.classList.remove('hidden', 'locked');
+      statusText.textContent = 'MD Remote is currently read-only — enable "MD Remote Control" in MDinabox Settings \u2192 Stage Display.';
+      unlockBtn.classList.add('hidden');
+      deck.classList.add('hidden');
+      mixDrawer.classList.add('hidden');
+      if (setlistDrawer) setlistDrawer.classList.add('hidden');
+      closePinOverlay();
+      if (wfWrap) wfWrap.classList.remove('remote-interactive');
+      return;
+    }
+
+    if (pinReq && !remotePinVerified) {
+      if (remoteSessionPin.length > 0) {
+        // Silently re-verify saved session PIN once
+        const saved = remoteSessionPin;
+        remoteSessionPin = '';
+        verifyRemotePin(saved, true).then((ok) => {
+          if (!ok && !remotePinPromptDismissed) openPinOverlay('');
+        });
+      } else if (!remotePinPromptDismissed) {
+        openPinOverlay('');
+      }
+      statusBanner.classList.remove('hidden');
+      statusBanner.classList.add('locked');
+      statusText.textContent = 'MD Remote is PIN-locked (Read-Only).';
+      unlockBtn.classList.remove('hidden');
+      deck.classList.add('hidden');
+      mixDrawer.classList.add('hidden');
+      if (setlistDrawer) setlistDrawer.classList.add('hidden');
+      if (wfWrap) wfWrap.classList.remove('remote-interactive');
+      return;
+    }
+
+    statusBanner.classList.add('hidden');
+    deck.classList.remove('hidden');
+    mixDrawer.classList.toggle('hidden', !remoteMixDrawerOpen);
+    if (setlistDrawer) setlistDrawer.classList.toggle('hidden', !remoteSetlistDrawerOpen);
+    document.getElementById('remLockBtn').classList.toggle('hidden', !pinReq);
+    if (wfWrap) wfWrap.classList.add('remote-interactive');
+    renderRemoteSetlistDrawer(cfg);
+    updateRemoteDeckUi(cfg);
+  }
+
+  function renderRemoteSetlistDrawer(cfg) {
+    const titleEl = document.getElementById('remSetlistTitle');
+    const countEl = document.getElementById('remSetlistCount');
+    const listEl = document.getElementById('remSetlistList');
+    const toggleBtn = document.getElementById('remSetlistToggleBtn');
+    if (!listEl) return;
+    const entries = (songData && songData.setlist) ? songData.setlist : [];
+    if (titleEl) titleEl.textContent = (songData && songData.setlistName) ? songData.setlistName.toUpperCase() : 'SETLIST';
+    if (countEl) countEl.textContent = entries.length ? `${entries.length} ${entries.length === 1 ? 'song' : 'songs'}` : '';
+    if (toggleBtn) {
+      toggleBtn.disabled = entries.length === 0;
+      toggleBtn.classList.toggle('active-cyan', remoteSetlistDrawerOpen);
+    }
+    listEl.innerHTML = '';
+    if (!entries.length) {
+      listEl.innerHTML = '<div style="font-size:12px;color:var(--muted);padding:6px 2px;">No songs in current setlist.</div>';
+      return;
+    }
+    const unlocked = isRemoteUnlocked(cfg);
+    entries.forEach((item, idx) => {
+      const btn = document.createElement('button');
+      const isCur = songData && idx === songData.activeSetlistIndex;
+      btn.className = 'remote-setlist-item' + (isCur ? ' active' : '');
+      btn.innerHTML = `<span class="r-title">${idx + 1}. ${esc(item.title)}</span>` +
+                      `<span class="r-meta">${esc(item.tempo)} BPM · ${esc(item.key)}</span>`;
+      btn.onclick = () => {
+        if (!unlocked) return;
+        sendRemoteCmd('select_song', { index: idx });
+        remoteSetlistDrawerOpen = false;
+        const p = getActivePreset();
+        if (p) syncRemoteControlsVisibility(effectiveConfig(p));
+        requestAnimationFrame(measureTeleprompterBoundaries);
+      };
+      listEl.appendChild(btn);
+    });
+  }
+
+  function updateRemoteDeckUi(cfg) {
+    if (!isRemoteUnlocked(cfg)) return;
+    const t = tickData || {};
+    const playing = !!t.playing;
+    const paused = !!t.paused;
+    const clickLoop = isClickLoopMode();
+    const hasSections = !!(songData && songData.sectionSpans && songData.sectionSpans.length > 0);
+    const structured = !clickLoop && hasSections;
+
+    const playBtn = document.getElementById('remPlayPauseBtn');
+    if (playBtn) {
+      playBtn.classList.toggle('playing', playing && !paused);
+      playBtn.classList.toggle('paused', playing && paused);
+      playBtn.innerHTML = !playing ? '&#9654; Play' : (paused ? '&#9654; Resume' : '&#10074;&#10074; Pause');
+    }
+    const prevSongBtn = document.getElementById('remPrevSongBtn');
+    const nextSongBtn = document.getElementById('remNextSongBtn');
+    if (prevSongBtn) prevSongBtn.disabled = !t.canPrevSong;
+    if (nextSongBtn) nextSongBtn.disabled = !t.canNextSong;
+
+    const skipBackBtn = document.getElementById('remSkipBackBtn');
+    const skipFwdBtn = document.getElementById('remSkipFwdBtn');
+    if (skipBackBtn) skipBackBtn.disabled = !structured;
+    if (skipFwdBtn) skipFwdBtn.disabled = !structured;
+
+    const fadeBtn = document.getElementById('remFadeOutBtn');
+    if (fadeBtn) {
+      fadeBtn.disabled = !((playing && !paused) || t.isFadingOut);
+      fadeBtn.classList.toggle('active-amber', !!t.isFadingOut);
+      fadeBtn.textContent = t.isFadingOut ? 'Fading... (Tap Stop)' : 'Fade Out';
+    }
+
+    const repBtn = document.getElementById('remRepeatBtn');
+    if (repBtn) {
+      if (structured) {
+        repBtn.disabled = !playing;
+        const activeRep = !!(t.preSongLoopActive || (playing && t.queuedSection >= 0 && t.banner && t.banner.nextKind === 'repeat'));
+        repBtn.classList.toggle('active-cyan', activeRep);
+        repBtn.textContent = t.preSongLoopActive ? 'Exit Pre Song' : (activeRep ? 'Cancel Repeat' : 'Repeat Sec');
+      } else {
+        repBtn.disabled = false;
+        repBtn.classList.toggle('active-cyan', t.clickLoopEnabled !== false);
+        repBtn.textContent = (t.clickLoopEnabled !== false) ? 'Loop: ON' : 'Loop: OFF';
+      }
+    }
+
+    const goClickBtn = document.getElementById('remGoToClickBtn');
+    const backStartBtn = document.getElementById('remBackToStartBtn');
+    if (goClickBtn) {
+      goClickBtn.classList.toggle('hidden', clickLoop);
+      goClickBtn.disabled = !(playing && !paused && !t.isFadingOut && !clickLoop);
+      goClickBtn.classList.toggle('active-cyan', !!t.goToClickPending);
+      goClickBtn.textContent = t.goToClickPending ? 'Cancel Go to Click' : 'Go to Click';
+    }
+    if (backStartBtn) {
+      backStartBtn.classList.toggle('hidden', !clickLoop);
+      backStartBtn.disabled = !(playing && !paused && !t.isFadingOut && clickLoop);
+      backStartBtn.classList.toggle('active-cyan', !!t.clickRestartQueued);
+      backStartBtn.textContent = t.clickRestartQueued ? 'Cancel Restart' : 'Back to Start';
+    }
+
+    const mixBtn = document.getElementById('remMixToggleBtn');
+    if (mixBtn) mixBtn.classList.toggle('active-purple', remoteMixDrawerOpen);
+    const setBtn = document.getElementById('remSetlistToggleBtn');
+    if (setBtn) setBtn.classList.toggle('active-cyan', remoteSetlistDrawerOpen);
+
+    const tempoVal = document.getElementById('remTempoVal');
+    const keyVal = document.getElementById('remKeyVal');
+    if (tempoVal) tempoVal.textContent = `${t.tempo || (songData && songData.tempo) || 120}`;
+    if (keyVal) keyVal.textContent = t.key || (songData && songData.key) || 'C';
+
+    const syncSlider = (id, normVal) => {
+      const el = document.getElementById(id);
+      if (!el || remoteDraggingSlider === id || typeof normVal !== 'number') return;
+      el.value = String(Math.round(Math.max(0, Math.min(1, normVal)) * 100));
+    };
+    syncSlider('remMasterSlider', t.masterVol);
+    syncSlider('remClickSlider', t.clickVol);
+    syncSlider('remGuideSlider', t.guideVol);
+    const mPct = document.getElementById('remMasterPct');
+    if (mPct && typeof t.masterVol === 'number' && remoteDraggingSlider !== 'remMasterSlider') {
+      mPct.textContent = Math.round(t.masterVol * 100) + '%';
+    }
+    const cMute = document.getElementById('remClickMuteBtn');
+    const gMute = document.getElementById('remGuideMuteBtn');
+    if (cMute) cMute.classList.toggle('muted', !!t.clickMuted);
+    if (gMute) gMute.classList.toggle('muted', !!t.guideMuted);
+  }
+
+  // Bind MD Remote transport & mix button events
+  document.getElementById('remPlayPauseBtn').onclick = () => sendRemoteCmd('play_pause');
+  document.getElementById('remStopBtn').onclick = () => sendRemoteCmd('stop');
+  document.getElementById('remFadeOutBtn').onclick = () => sendRemoteCmd('fade_out');
+  document.getElementById('remRepeatBtn').onclick = () => sendRemoteCmd('repeat');
+  document.getElementById('remGoToClickBtn').onclick = () => sendRemoteCmd('go_to_click');
+  document.getElementById('remBackToStartBtn').onclick = () => sendRemoteCmd('back_to_start');
+  document.getElementById('remPrevSongBtn').onclick = () => sendRemoteCmd('prev_song');
+  document.getElementById('remNextSongBtn').onclick = () => sendRemoteCmd('next_song');
+  document.getElementById('remSkipBackBtn').onclick = () => sendRemoteCmd('skip_section', { delta: -1 });
+  document.getElementById('remSkipFwdBtn').onclick = () => sendRemoteCmd('skip_section', { delta: 1 });
+  document.getElementById('remTempoDownBtn').onclick = () => sendRemoteCmd('nudge_tempo', { delta: -1 });
+  document.getElementById('remTempoUpBtn').onclick = () => sendRemoteCmd('nudge_tempo', { delta: 1 });
+  document.getElementById('remKeyDownBtn').onclick = () => sendRemoteCmd('nudge_key', { delta: -1 });
+  document.getElementById('remKeyUpBtn').onclick = () => sendRemoteCmd('nudge_key', { delta: 1 });
+  document.getElementById('remClickMuteBtn').onclick = () => sendRemoteCmd('toggle_click_mute');
+  document.getElementById('remGuideMuteBtn').onclick = () => sendRemoteCmd('toggle_guide_mute');
+  document.getElementById('remSetlistToggleBtn').onclick = () => {
+    remoteSetlistDrawerOpen = !remoteSetlistDrawerOpen;
+    if (remoteSetlistDrawerOpen) remoteMixDrawerOpen = false;
+    const p = getActivePreset();
+    if (p) syncRemoteControlsVisibility(effectiveConfig(p));
+    requestAnimationFrame(measureTeleprompterBoundaries);
+  };
+  document.getElementById('remMixToggleBtn').onclick = () => {
+    remoteMixDrawerOpen = !remoteMixDrawerOpen;
+    if (remoteMixDrawerOpen) remoteSetlistDrawerOpen = false;
+    const p = getActivePreset();
+    if (p) syncRemoteControlsVisibility(effectiveConfig(p));
+    requestAnimationFrame(measureTeleprompterBoundaries);
+  };
+  document.getElementById('remLockBtn').onclick = () => {
+    remotePinVerified = false;
+    remoteSessionPin = '';
+    remotePinPromptDismissed = false;
+    try { sessionStorage.removeItem('mdinabox.remotePin'); } catch (_) {}
+    const p = getActivePreset();
+    if (p) syncRemoteControlsVisibility(effectiveConfig(p));
+  };
+  document.getElementById('remoteUnlockBtn').onclick = () => {
+    remotePinPromptDismissed = false;
+    openPinOverlay('');
+  };
+
+  const wireRemoteSlider = (sliderId, action, pctId) => {
+    const el = document.getElementById(sliderId);
+    if (!el) return;
+    el.addEventListener('pointerdown', () => { remoteDraggingSlider = sliderId; });
+    el.addEventListener('pointerup', () => { remoteDraggingSlider = null; });
+    el.addEventListener('pointercancel', () => { remoteDraggingSlider = null; });
+    el.addEventListener('input', () => {
+      const pct = parseInt(el.value, 10) || 0;
+      if (pctId) {
+        const pEl = document.getElementById(pctId);
+        if (pEl) pEl.textContent = pct + '%';
+      }
+      if (remoteSliderTimer) clearTimeout(remoteSliderTimer);
+      remoteSliderTimer = setTimeout(() => {
+        sendRemoteCmd(action, { value: pct / 100.0 });
+      }, 35);
+    });
+    el.addEventListener('change', () => {
+      remoteDraggingSlider = null;
+      const pct = parseInt(el.value, 10) || 0;
+      sendRemoteCmd(action, { value: pct / 100.0 });
+    });
+  };
+  wireRemoteSlider('remMasterSlider', 'set_master_vol', 'remMasterPct');
+  wireRemoteSlider('remClickSlider', 'set_click_vol', null);
+  wireRemoteSlider('remGuideSlider', 'set_guide_vol', null);
+
+  // Interactive waveform section tap & hover in MD Remote mode
+  const findWaveformSectionAtClientX = (canvasEl, clientX) => {
+    if (!songData || !songData.sectionSpans || !songData.sectionSpans.length) return -1;
+    const rect = canvasEl.getBoundingClientRect();
+    if (rect.width <= 0) return -1;
+    const frac = Math.max(0, Math.min(0.999999, (clientX - rect.left) / rect.width));
+    const spans = songData.sectionSpans;
+    const totalBars = Math.max(1, songData.totalTimelineBars || spans[spans.length - 1].endBar || 1);
+    const bar = frac * totalBars;
+    for (let i = 0; i < spans.length; i++) {
+      if (bar >= spans[i].startBar && bar < spans[i].endBar) return i;
+    }
+    return -1;
+  };
+  const wfCanvasEl = document.getElementById('waveformCanvas');
+  wfCanvasEl.addEventListener('mousemove', (ev) => {
+    const preset = getActivePreset();
+    if (!preset || !isRemoteUnlocked(effectiveConfig(preset))) {
+      hoveredWaveformSecIdx = -1;
+      return;
+    }
+    hoveredWaveformSecIdx = findWaveformSectionAtClientX(ev.currentTarget, ev.clientX);
+  });
+  wfCanvasEl.addEventListener('mouseleave', () => {
+    hoveredWaveformSecIdx = -1;
+  });
+  wfCanvasEl.addEventListener('click', (ev) => {
+    const preset = getActivePreset();
+    if (!preset) return;
+    const cfg = effectiveConfig(preset);
+    if (!isRemoteUnlocked(cfg)) return;
+    const idx = findWaveformSectionAtClientX(ev.currentTarget, ev.clientX);
+    if (idx >= 0) {
+      sendRemoteCmd('select_section', { index: idx });
+    }
+  });
+
+  // PIN Pad button & keyboard handlers
+  const appendPinDigit = (d) => {
+    if (remotePinEntry.length >= 4) return;
+    remotePinEntry += String(d);
+    renderPinDots();
+    const errEl = document.getElementById('pinError');
+    if (errEl) errEl.textContent = '';
+    if (remotePinEntry.length === 4) {
+      verifyRemotePin(remotePinEntry, false);
+    }
+  };
+  document.querySelectorAll('#pinOverlay .pin-key[data-digit]').forEach((btn) => {
+    btn.onclick = () => appendPinDigit(btn.dataset.digit);
+  });
+  document.getElementById('pinClearBtn').onclick = () => {
+    remotePinEntry = '';
+    renderPinDots();
+    document.getElementById('pinError').textContent = '';
+  };
+  document.getElementById('pinBackBtn').onclick = () => {
+    remotePinEntry = remotePinEntry.slice(0, -1);
+    renderPinDots();
+  };
+  document.getElementById('pinReadOnlyBtn').onclick = () => {
+    remotePinPromptDismissed = true;
+    closePinOverlay();
+  };
+  window.addEventListener('keydown', (ev) => {
+    const ov = document.getElementById('pinOverlay');
+    if (!ov || ov.classList.contains('hidden')) return;
+    if (ev.key >= '0' && ev.key <= '9') {
+      ev.preventDefault();
+      appendPinDigit(ev.key);
+    } else if (ev.key === 'Backspace') {
+      ev.preventDefault();
+      remotePinEntry = remotePinEntry.slice(0, -1);
+      renderPinDots();
+    } else if (ev.key === 'Escape') {
+      remotePinPromptDismissed = true;
+      closePinOverlay();
+    }
+  });
   document.getElementById('allViewsBtn').onclick = () => {
     document.getElementById('settingsDrawer').classList.add('hidden');
     activeSlug = '';

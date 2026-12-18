@@ -858,6 +858,25 @@ SettingsView::SettingsView(DatabaseService& db,
     stageClickScrollHintLabel_.setJustificationType(juce::Justification::centredLeft);
     addAndMakeVisible(stageClickScrollHintLabel_);
 
+    stageRemoteEnableToggle_.setWantsKeyboardFocus(false);
+    stageRemoteEnableToggle_.setTooltip("Allow the opt-in MD Remote Stage Display view to trigger transport, section jumps, setlist selection, and live mix tweaks");
+    stageRemoteEnableToggle_.onClick = [this]() { applyStageRemoteSettings(); };
+    addAndMakeVisible(stageRemoteEnableToggle_);
+
+    setupField(stageRemotePinLabel_);
+    stageRemotePinEditor_.setJustification(juce::Justification::centred);
+    stageRemotePinEditor_.setInputRestrictions(4, "0123456789");
+    stageRemotePinEditor_.setTextToShowWhenEmpty("None", AppTheme::textMuted.withAlpha(0.7f));
+    stageRemotePinEditor_.setTooltip("Optional 4-digit PIN required to unlock MD Remote controls (leave empty for no PIN)");
+    stageRemotePinEditor_.onReturnKey = [this]() { applyStageRemoteSettings(); };
+    stageRemotePinEditor_.onFocusLost = [this]() { applyStageRemoteSettings(); };
+    addAndMakeVisible(stageRemotePinEditor_);
+
+    stageRemoteHintLabel_.setFont(juce::FontOptions(11.0f));
+    stageRemoteHintLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
+    stageRemoteHintLabel_.setJustificationType(juce::Justification::centredLeft);
+    addAndMakeVisible(stageRemoteHintLabel_);
+
     stageQrCode_ = std::make_unique<StageQrCodeComponent>(true);
     addAndMakeVisible(stageQrCode_.get());
 
@@ -974,6 +993,10 @@ void SettingsView::updateTabVisibility() {
     stageClickScrollLabel_.setVisible(showStage);
     stageClickScrollEditor_.setVisible(showStage);
     stageClickScrollHintLabel_.setVisible(showStage);
+    stageRemoteEnableToggle_.setVisible(showStage);
+    stageRemotePinLabel_.setVisible(showStage);
+    stageRemotePinEditor_.setVisible(showStage);
+    stageRemoteHintLabel_.setVisible(showStage);
     if (stageQrCode_) stageQrCode_->setVisible(showStage);
 }
 
@@ -1559,6 +1582,15 @@ void SettingsView::refreshSettings() {
     stageClickScrollEditor_.setText(juce::String(StageDisplayServer::formatScrollDurationMmSs(savedClickScrollSecs)), false);
     const bool serverRunning = stageDisplayServer_ ? stageDisplayServer_->isRunning() : false;
     stageEnableToggle_.setToggleState(serverRunning, juce::dontSendNotification);
+    const bool remoteEnabled = stageDisplayServer_
+        ? stageDisplayServer_->isRemoteControlEnabled()
+        : (db_.getAppSetting(StageDisplayServer::kRemoteEnabledSettingKey, "0") == "1");
+    const std::string remotePin = stageDisplayServer_
+        ? stageDisplayServer_->getRemotePin()
+        : StageDisplayServer::sanitizeRemotePin(db_.getAppSetting(StageDisplayServer::kRemotePinSettingKey, ""));
+    stageRemoteEnableToggle_.setToggleState(remoteEnabled, juce::dontSendNotification);
+    stageRemotePinEditor_.setText(juce::String(remotePin), false);
+    stageRemotePinEditor_.setEnabled(remoteEnabled);
     populateStagePresetBox();
     refreshStageDisplayStatus();
 
@@ -2289,6 +2321,18 @@ void SettingsView::applyStageClickScrollSetting() {
     }
 }
 
+void SettingsView::applyStageRemoteSettings() {
+    const bool enabled = stageRemoteEnableToggle_.getToggleState();
+    const std::string cleanPin = StageDisplayServer::sanitizeRemotePin(stageRemotePinEditor_.getText().toStdString());
+    stageRemotePinEditor_.setText(juce::String(cleanPin), false);
+    stageRemotePinEditor_.setEnabled(enabled);
+    saveSetting(StageDisplayServer::kRemoteEnabledSettingKey, enabled ? "1" : "0");
+    saveSetting(StageDisplayServer::kRemotePinSettingKey, cleanPin);
+    if (stageDisplayServer_) {
+        stageDisplayServer_->setRemoteControlConfig(enabled, cleanPin);
+    }
+}
+
 void SettingsView::persistStagePresets(const std::vector<StageViewPreset>& presets) {
     stagePresets_ = presets.empty() ? getDefaultStageViewPresets() : presets;
     saveSetting(StageDisplayServer::kPresetsSettingKey, serializeStageViewPresetsToJson(stagePresets_));
@@ -2416,6 +2460,7 @@ void SettingsView::openStagePresetEditorDialog() {
             wireToggle(showLyricsToggle_, &StageViewPreset::showLyricsChords);
             wireToggle(sheetModeToggle_, &StageViewPreset::sheetMode);
             wireToggle(showSetlistToggle_, &StageViewPreset::showSetlistSidebar);
+            wireToggle(allowRemoteToggle_, &StageViewPreset::allowRemoteControl);
             wireToggle(lockControlsToggle_, &StageViewPreset::lockViewerControls);
 
             chordModeBox_.addItem("Lyrics & Chords", 1);
@@ -2532,6 +2577,7 @@ void SettingsView::openStagePresetEditorDialog() {
 
             sheetModeToggle_.setBounds(area.removeFromTop(24));
             showSetlistToggle_.setBounds(area.removeFromTop(24));
+            allowRemoteToggle_.setBounds(area.removeFromTop(24));
 
             area.removeFromTop(14);
             appearanceHeading_.setBounds(area.removeFromTop(20));
@@ -2588,6 +2634,7 @@ void SettingsView::openStagePresetEditorDialog() {
             showLyricsToggle_.setToggleState(p.showLyricsChords, juce::dontSendNotification);
             sheetModeToggle_.setToggleState(p.sheetMode, juce::dontSendNotification);
             showSetlistToggle_.setToggleState(p.showSetlistSidebar, juce::dontSendNotification);
+            allowRemoteToggle_.setToggleState(p.allowRemoteControl, juce::dontSendNotification);
             lockControlsToggle_.setToggleState(p.lockViewerControls, juce::dontSendNotification);
 
             int cmId = (p.chordMode == "lyrics") ? 2 : ((p.chordMode == "chords") ? 3 : 1);
@@ -2638,6 +2685,7 @@ void SettingsView::openStagePresetEditorDialog() {
         juce::Label chordModeLabel_{{}, "Mode:"};
         juce::ComboBox chordModeBox_;
         juce::ToggleButton showSetlistToggle_{"Read-Only Setlist Sidebar"};
+        juce::ToggleButton allowRemoteToggle_{"Allow Remote Control (MD Remote — interactive controls)"};
 
         juce::Label appearanceHeading_{{}, "APPEARANCE & LOCK"};
         juce::Label themeLabel_{{}, "Theme:"};
@@ -2686,7 +2734,7 @@ void SettingsView::openStagePresetEditorDialog() {
     });
     stagePresetEditorWindow_->setUsingNativeTitleBar(true);
     stagePresetEditorWindow_->setResizable(true, true);
-    stagePresetEditorWindow_->setResizeLimits(580, 468, 1000, 780);
+    stagePresetEditorWindow_->setResizeLimits(580, 492, 1000, 780);
     content->setSize(680, 524);
     stagePresetEditorWindow_->setContentOwned(content.release(), true);
     stagePresetEditorWindow_->centreAroundComponent(this, 680, 524);
@@ -2943,12 +2991,12 @@ void SettingsView::resized() {
         }
     } else if (activeTab_ == SettingsTab::StageDisplay) {
         auto col = fullArea.withWidth(std::min(840, fullArea.getWidth()));
-        stageDisplayCardBounds_ = col.removeFromTop(std::min(220, col.getHeight()));
+        stageDisplayCardBounds_ = col.removeFromTop(std::min(258, col.getHeight()));
         if (stageDisplayCardBounds_.getHeight() >= 120) {
             auto card = stageDisplayCardBounds_.reduced(16, 14);
 
             if (stageQrCode_) {
-                const int qrW = std::min(168, std::max(110, card.getHeight() - 8));
+                const int qrW = std::min(184, std::max(110, card.getHeight() - 8));
                 auto qrSlot = card.removeFromRight(qrW);
                 card.removeFromRight(16);
                 stageQrCode_->setBounds(qrSlot);
@@ -2983,6 +3031,15 @@ void SettingsView::resized() {
             stageClickScrollEditor_.setBounds(scrollRow.removeFromLeft(64));
             scrollRow.removeFromLeft(8);
             stageClickScrollHintLabel_.setBounds(scrollRow);
+
+            card.removeFromTop(10);
+            auto remoteRow = card.removeFromTop(26);
+            stageRemoteEnableToggle_.setBounds(remoteRow.removeFromLeft(206));
+            remoteRow.removeFromLeft(8);
+            stageRemotePinLabel_.setBounds(remoteRow.removeFromLeft(34));
+            stageRemotePinEditor_.setBounds(remoteRow.removeFromLeft(56));
+            remoteRow.removeFromLeft(8);
+            stageRemoteHintLabel_.setBounds(remoteRow);
 
             card.removeFromTop(10);
             stageUrlLabel_.setBounds(card.removeFromTop(20));

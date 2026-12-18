@@ -5,10 +5,12 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace juce {
@@ -67,7 +69,26 @@ struct StagePlaybackTick {
     int queuedSection = -1;
     bool inSectionStartCountIn = false;
     bool isCountIn = false;
+    bool isFadingOut = false;
+    bool goToClickPending = false;
+    bool clickLoopEnabled = true;
+    bool clickRestartQueued = false;
+    bool preSongLoopActive = false;
+    bool clickMuted = false;
+    bool guideMuted = false;
+    float masterVol = 0.8333f;
+    float clickVol = 0.8333f;
+    float guideVol = 0.8333f;
+    bool canPrevSong = false;
+    bool canNextSong = false;
     NowNextBannerInfo banner;
+};
+
+struct StageRemoteCommand {
+    std::string action;
+    int index = -1;
+    int delta = 0;
+    float value = 0.0f;
 };
 
 class StageDisplayServer {
@@ -76,11 +97,14 @@ public:
     static constexpr const char* kPortSettingKey = "stage_display.port";
     static constexpr const char* kPresetsSettingKey = "stage_display.presets";
     static constexpr const char* kClickScrollSecondsSettingKey = "stage_display.click_scroll_seconds";
+    static constexpr const char* kRemoteEnabledSettingKey = "stage_display.remote_enabled";
+    static constexpr const char* kRemotePinSettingKey = "stage_display.remote_pin";
     static constexpr int kDefaultPort = 8090;
     static constexpr int kDefaultClickScrollSeconds = 240;
 
     static int parseScrollDurationSeconds(const std::string& text, int fallback = kDefaultClickScrollSeconds);
     static std::string formatScrollDurationMmSs(int seconds);
+    static std::string sanitizeRemotePin(const std::string& raw);
 
     StageDisplayServer();
     ~StageDisplayServer();
@@ -105,6 +129,16 @@ public:
 
     void setPresets(const std::vector<StageViewPreset>& presets);
     std::vector<StageViewPreset> getPresets() const;
+
+    void setRemoteControlConfig(bool enabled, const std::string& pin);
+    bool isRemoteControlEnabled() const;
+    bool isRemotePinRequired() const;
+    std::string getRemotePin() const;
+    std::function<void(const StageRemoteCommand&)> onRemoteCommand;
+
+    // Validates and executes a remote control JSON payload (used by POST /api/control & /api/remote/verify).
+    // Returns {httpStatusCode, jsonResponseBody}.
+    std::pair<int, std::string> processRemoteControlJson(const std::string& path, const std::string& jsonBody);
 
     void publishSongSnapshot(const StageSongSnapshot& snapshot);
     void publishPlaybackTick(const StagePlaybackTick& tick);
@@ -139,6 +173,8 @@ private:
     mutable std::mutex stateMutex_;
     std::condition_variable broadcastCv_;
     std::vector<StageViewPreset> presets_;
+    bool remoteEnabled_ = false;
+    std::string remotePin_;
     StageSongSnapshot currentSong_;
     std::string cachedSongJson_;
     std::string cachedTickJson_;

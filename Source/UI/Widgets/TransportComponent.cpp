@@ -2189,6 +2189,18 @@ void TransportComponent::setTrackVolumeNormalized(int trackIndex, float norm01) 
     trackStrips_[static_cast<size_t>(trackIndex)]->setVolumeNormalized(norm01);
 }
 
+float TransportComponent::getMasterVolumeNormalized() const {
+    return static_cast<float>(std::clamp((masterSlider_.getValue() + 30.0) / 36.0, 0.0, 1.0));
+}
+
+float TransportComponent::getClickVolumeNormalized() const {
+    return static_cast<float>(std::clamp((clickSlider_.getValue() + 30.0) / 36.0, 0.0, 1.0));
+}
+
+float TransportComponent::getGuideVolumeNormalized() const {
+    return static_cast<float>(std::clamp((guideSlider_.getValue() + 30.0) / 36.0, 0.0, 1.0));
+}
+
 void TransportComponent::commitTempoEditor(bool clampAndFormat) {
     auto text = tempoEditor_.getText().trim();
     int parsed = text.getIntValue();

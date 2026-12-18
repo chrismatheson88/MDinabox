@@ -23,6 +23,7 @@ struct StageViewPreset {
     std::string theme = "dark";        // "dark" or "black"
     std::string fontSize = "large";    // "small", "medium", "large", "xl"
     bool lockViewerControls = false;   // Hides viewer gear menu for unattended TVs/monitors
+    bool allowRemoteControl = false;   // Opt-in interactive MD Remote controls (band views stay read-only)
 
     static std::string sanitizeSlug(const std::string& raw) {
         std::string out;
@@ -86,7 +87,8 @@ struct StageViewPreset {
             << "\"showSetlistSidebar\":" << (showSetlistSidebar ? "true" : "false") << ","
             << "\"theme\":\"" << jsonEscape(theme) << "\","
             << "\"fontSize\":\"" << jsonEscape(fontSize) << "\","
-            << "\"lockViewerControls\":" << (lockViewerControls ? "true" : "false")
+            << "\"lockViewerControls\":" << (lockViewerControls ? "true" : "false") << ","
+            << "\"allowRemoteControl\":" << (allowRemoteControl ? "true" : "false")
             << "}";
         return oss.str();
     }
@@ -108,6 +110,27 @@ inline StageViewPreset makeDefaultChordSheetsPreset() {
     p.theme = "dark";
     p.fontSize = "medium";
     p.lockViewerControls = false;
+    p.allowRemoteControl = false;
+    return p;
+}
+
+inline StageViewPreset makeDefaultMdRemotePreset() {
+    StageViewPreset p;
+    p.id = "remote";
+    p.name = "MD Remote";
+    p.showSongHeader = true;
+    p.showNowNextBanner = true;
+    p.showBeatPulse = true;
+    p.showWaveformTimeline = true;
+    p.showLyricsChords = true;
+    p.showMdNotes = true;
+    p.sheetMode = false;
+    p.chordMode = "both";
+    p.showSetlistSidebar = true;
+    p.theme = "dark";
+    p.fontSize = "medium";
+    p.lockViewerControls = false;
+    p.allowRemoteControl = true;
     return p;
 }
 
@@ -180,6 +203,7 @@ inline std::vector<StageViewPreset> getDefaultStageViewPresets() {
         p.lockViewerControls = false;
         presets.push_back(std::move(p));
     }
+    presets.push_back(makeDefaultMdRemotePreset());
 
     return presets;
 }

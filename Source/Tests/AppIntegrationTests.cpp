@@ -1732,8 +1732,8 @@ void testSoloSafetyLibraryAddToSetAndShortcutHints() {
         // 4. MainComponent header hardware status pills & Stage Display Settings UI paint cleanly
         tracks::MainComponent mainComp(dbPath.string(), /*headless=*/true);
         require(mainComp.getStageDisplayServer() != nullptr &&
-                    mainComp.getStageDisplayServer()->getPresets().size() == 5,
-                "MainComponent initialized StageDisplayServer with 5 default presets (including Chord Sheets)");
+                    mainComp.getStageDisplayServer()->getPresets().size() == 6,
+                "MainComponent initialized StageDisplayServer with 6 default presets (including Chord Sheets and MD Remote)");
         for (auto view : { tracks::MainComponent::ActiveView::OpenSet,
                            tracks::MainComponent::ActiveView::Settings }) {
             mainComp.switchView(view);

@@ -2539,10 +2539,12 @@ void testStageDisplayServerPresetsAndState() {
 
     // 1. Default presets & slug sanitization
     auto defaults = tracks::getDefaultStageViewPresets();
-    require(defaults.size() == 5, "5 default stage display presets exist (including Chord Sheets)");
+    require(defaults.size() == 6, "6 default stage display presets exist (including Chord Sheets and MD Remote)");
     require(defaults[2].id == "sheets" && defaults[2].name == "Chord Sheets" &&
                 defaults[2].sheetMode && !defaults[2].showNowNextBanner && !defaults[2].showBeatPulse,
             "Chord Sheets one-screen manual-scroll preset configured in defaults");
+    require(defaults[5].id == "remote" && defaults[5].name == "MD Remote" && defaults[5].allowRemoteControl,
+            "MD Remote opt-in controllable preset configured in defaults");
     require(tracks::StageViewPreset::sanitizeSlug("Back Wall TV #1!") == "back-wall-tv-1",
             "slug sanitizer strips symbols cleanly");
 
@@ -2564,12 +2566,14 @@ void testStageDisplayServerPresetsAndState() {
 
     const std::string json = tracks::serializeStageViewPresetsToJson(defaults);
     auto parsed = tracks::StageDisplayServer::parsePresetsFromJson(json);
-    require(parsed.size() == 6, "parsed 6 presets after JSON round-trip");
+    require(parsed.size() == 7, "parsed 7 presets after JSON round-trip");
     require(parsed[2].id == "sheets" && parsed[2].sheetMode,
             "Chord Sheets preset sheetMode preserved across JSON round-trip");
-    require(parsed[5].id == "back-wall-tv" && parsed[5].chordMode == "lyrics" &&
-                parsed[5].theme == "black" && parsed[5].fontSize == "xl" &&
-                parsed[5].lockViewerControls && !parsed[5].sheetMode,
+    require(parsed[5].id == "remote" && parsed[5].allowRemoteControl,
+            "MD Remote preset allowRemoteControl preserved across JSON round-trip");
+    require(parsed[6].id == "back-wall-tv" && parsed[6].chordMode == "lyrics" &&
+                parsed[6].theme == "black" && parsed[6].fontSize == "xl" &&
+                parsed[6].lockViewerControls && !parsed[6].sheetMode && !parsed[6].allowRemoteControl,
             "custom preset fields preserved across JSON round-trip");
 
     // 3. StageDisplayServer song snapshot + ChordPro timeline matching + playback tick JSON
@@ -2731,6 +2735,74 @@ void testStageDisplayServerPresetsAndState() {
         const std::string json = server.buildFullStateJson();
         require(json.find("\"notes\":\"Acoustic solo intro\\nBig build at Bridge\"") != std::string::npos,
                 "StageDisplayServer serializes song and setlist MD notes into state JSON");
+
+        // 5b. MD Remote opt-in preset, PIN enforcement, read-only band view isolation, and command dispatch
+        bool foundRemote = false;
+        for (const auto& p : defaults) {
+            if (p.id == "remote") {
+                foundRemote = true;
+                require(p.allowRemoteControl, "MD Remote preset has allowRemoteControl=true");
+            } else {
+                require(!p.allowRemoteControl, "All band views remain strictly read-only by default");
+            }
+        }
+        require(foundRemote, "default presets include MD Remote");
+
+        std::vector<tracks::StageRemoteCommand> received;
+        server.onRemoteCommand = [&](const tracks::StageRemoteCommand& cmd) {
+            received.push_back(cmd);
+        };
+
+        // Disabled by default -> 403
+        auto rDisabled = server.processRemoteControlJson(
+            "/api/control", "{\"presetId\":\"remote\",\"pin\":\"\",\"action\":\"play_pause\"}");
+        require(rDisabled.first == 403 && received.empty(),
+                "Remote commands rejected with 403 when remote control is disabled");
+
+        // Enable with 4-digit PIN "2468"
+        server.setRemoteControlConfig(true, "2468");
+        const std::string stateWithPin = server.buildFullStateJson();
+        require(stateWithPin.find("\"remoteEnabled\":true") != std::string::npos &&
+                    stateWithPin.find("\"remotePinRequired\":true") != std::string::npos &&
+                    stateWithPin.find("2468") == std::string::npos,
+                "Stage JSON advertises remoteEnabled/remotePinRequired without leaking PIN value");
+
+        // Read-only band preset ("chords") MUST be rejected even with valid PIN
+        auto rBandView = server.processRemoteControlJson(
+            "/api/control", "{\"presetId\":\"chords\",\"pin\":\"2468\",\"action\":\"play_pause\"}");
+        require(rBandView.first == 403 && received.empty(),
+                "Read-only band preset cannot execute remote commands even with valid PIN");
+
+        // Wrong PIN rejected with 401
+        auto rBadPin = server.processRemoteControlJson(
+            "/api/control", "{\"presetId\":\"remote\",\"pin\":\"0000\",\"action\":\"play_pause\"}");
+        require(rBadPin.first == 401 && received.empty(),
+                "Incorrect PIN rejected with 401");
+
+        // Verify endpoint succeeds with valid PIN
+        auto rVerify = server.processRemoteControlJson(
+            "/api/remote/verify", "{\"presetId\":\"remote\",\"pin\":\"2468\"}");
+        require(rVerify.first == 200 && received.empty(),
+                "POST /api/remote/verify succeeds with valid PIN without dispatching action");
+
+        // Unknown action rejected with 400
+        auto rBadAct = server.processRemoteControlJson(
+            "/api/control", "{\"presetId\":\"remote\",\"pin\":\"2468\",\"action\":\"format_disk\"}");
+        require(rBadAct.first == 400 && received.empty(),
+                "Unknown remote action rejected with 400");
+
+        // Valid remote command dispatches cleanly with parameters
+        auto rOk1 = server.processRemoteControlJson(
+            "/api/control", "{\"presetId\":\"remote\",\"pin\":\"2468\",\"action\":\"select_section\",\"index\":3}");
+        auto rOk2 = server.processRemoteControlJson(
+            "/api/control", "{\"presetId\":\"remote\",\"pin\":\"2468\",\"action\":\"set_master_vol\",\"value\":0.65}");
+        require(rOk1.first == 200 && rOk2.first == 200 && received.size() == 2,
+                "Valid MD Remote commands execute and dispatch to callback");
+        require(received[0].action == "select_section" && received[0].index == 3,
+                "select_section preserves section index");
+        require(received[1].action == "set_master_vol" && std::abs(received[1].value - 0.65f) < 1e-4f,
+                "set_master_vol preserves normalized slider value");
+        server.onRemoteCommand = nullptr;
     }
 
     // 6. Offline ISO/IEC 18004 QR code generator verification (Versions 1-5)

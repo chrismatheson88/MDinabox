@@ -53,6 +53,12 @@ std::string nextKindToString(NowNextBannerInfo::NextKind k) {
     }
 }
 
+std::string extractHttpMethod(const std::string& requestHead) {
+    const size_t firstSp = requestHead.find(' ');
+    if (firstSp == std::string::npos) return "GET";
+    return requestHead.substr(0, firstSp);
+}
+
 std::string extractHttpPath(const std::string& requestHead) {
     const size_t firstSp = requestHead.find(' ');
     if (firstSp == std::string::npos) return "/";
@@ -62,6 +68,67 @@ std::string extractHttpPath(const std::string& requestHead) {
     const size_t q = raw.find('?');
     if (q != std::string::npos) raw = raw.substr(0, q);
     return raw.empty() ? "/" : raw;
+}
+
+size_t extractContentLength(const std::string& headerBlock) {
+    std::istringstream iss(headerBlock);
+    std::string line;
+    while (std::getline(iss, line)) {
+        std::string lower = line;
+        std::transform(lower.begin(), lower.end(), lower.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (lower.rfind("content-length:", 0) == 0) {
+            std::string val = line.substr(15);
+            try {
+                const long n = std::stol(val);
+                if (n > 0) return static_cast<size_t>(std::min<long>(n, 4096));
+            } catch (...) {}
+            return 0;
+        }
+    }
+    return 0;
+}
+
+bool constantTimeEquals(const std::string& a, const std::string& b) {
+    if (a.size() != b.size()) return false;
+    unsigned char diff = 0;
+    for (size_t i = 0; i < a.size(); ++i) {
+        diff |= static_cast<unsigned char>(a[i] ^ b[i]);
+    }
+    return diff == 0;
+}
+
+bool isAllowedRemoteAction(const std::string& action) {
+    return action == "play_pause" ||
+           action == "stop" ||
+           action == "fade_out" ||
+           action == "repeat" ||
+           action == "go_to_click" ||
+           action == "back_to_start" ||
+           action == "prev_song" ||
+           action == "next_song" ||
+           action == "select_song" ||
+           action == "skip_section" ||
+           action == "select_section" ||
+           action == "nudge_tempo" ||
+           action == "nudge_key" ||
+           action == "set_master_vol" ||
+           action == "set_click_vol" ||
+           action == "set_guide_vol" ||
+           action == "toggle_click_mute" ||
+           action == "toggle_guide_mute";
+}
+
+const char* httpStatusText(int code) {
+    switch (code) {
+        case 200: return "OK";
+        case 204: return "No Content";
+        case 400: return "Bad Request";
+        case 401: return "Unauthorized";
+        case 403: return "Forbidden";
+        case 405: return "Method Not Allowed";
+        default:  return "Error";
+    }
 }
 
 } // namespace
@@ -174,6 +241,7 @@ std::vector<StageViewPreset> StageDisplayServer::parsePresetsFromJson(const std:
         std::string fs = obj->getProperty("fontSize").toString().toStdString();
         p.fontSize = (fs == "small" || fs == "medium" || fs == "large" || fs == "xl") ? fs : "large";
         p.lockViewerControls = obj->hasProperty("lockViewerControls") ? static_cast<bool>(obj->getProperty("lockViewerControls")) : false;
+        p.allowRemoteControl = obj->hasProperty("allowRemoteControl") ? static_cast<bool>(obj->getProperty("allowRemoteControl")) : false;
         result.push_back(std::move(p));
     }
 
@@ -206,6 +274,18 @@ std::string StageDisplayServer::formatScrollDurationMmSs(int seconds) {
     std::ostringstream oss;
     oss << mins << ":" << std::setw(2) << std::setfill('0') << rem;
     return oss.str();
+}
+
+std::string StageDisplayServer::sanitizeRemotePin(const std::string& raw) {
+    std::string digits;
+    digits.reserve(std::min<size_t>(raw.size(), 8));
+    for (unsigned char c : raw) {
+        if (c >= '0' && c <= '9') {
+            digits.push_back(static_cast<char>(c));
+            if (digits.size() >= 8) break;
+        }
+    }
+    return digits;
 }
 
 bool StageDisplayServer::start(int port, std::string* errorOut) {
@@ -274,6 +354,88 @@ std::vector<StageViewPreset> StageDisplayServer::getPresets() const {
     return presets_;
 }
 
+void StageDisplayServer::setRemoteControlConfig(bool enabled, const std::string& pin) {
+    const std::string cleanPin = sanitizeRemotePin(pin);
+    {
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        if (remoteEnabled_ == enabled && remotePin_ == cleanPin) return;
+        remoteEnabled_ = enabled;
+        remotePin_ = cleanPin;
+        cachedSongJson_ = buildSongJsonLocked();
+        ++songVersion_;
+    }
+    broadcastCv_.notify_one();
+}
+
+bool StageDisplayServer::isRemoteControlEnabled() const {
+    std::lock_guard<std::mutex> lock(stateMutex_);
+    return remoteEnabled_;
+}
+
+bool StageDisplayServer::isRemotePinRequired() const {
+    std::lock_guard<std::mutex> lock(stateMutex_);
+    return !remotePin_.empty();
+}
+
+std::string StageDisplayServer::getRemotePin() const {
+    std::lock_guard<std::mutex> lock(stateMutex_);
+    return remotePin_;
+}
+
+std::pair<int, std::string> StageDisplayServer::processRemoteControlJson(const std::string& path,
+                                                                         const std::string& jsonBody) {
+    juce::var parsed = juce::JSON::parse(juce::String::fromUTF8(jsonBody.c_str()));
+    auto* obj = parsed.getDynamicObject();
+    if (!obj) {
+        return { 400, "{\"ok\":false,\"error\":\"invalid_json\"}" };
+    }
+
+    const std::string presetId = StageViewPreset::sanitizeSlug(obj->getProperty("presetId").toString().toStdString());
+    const std::string suppliedPin = sanitizeRemotePin(obj->getProperty("pin").toString().toStdString());
+
+    std::function<void(const StageRemoteCommand&)> handlerCopy;
+    {
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        if (!remoteEnabled_) {
+            return { 403, "{\"ok\":false,\"error\":\"remote_disabled\"}" };
+        }
+        bool presetAllowsRemote = false;
+        for (const auto& p : presets_) {
+            if (p.id == presetId && p.allowRemoteControl) {
+                presetAllowsRemote = true;
+                break;
+            }
+        }
+        if (!presetAllowsRemote) {
+            return { 403, "{\"ok\":false,\"error\":\"preset_read_only\"}" };
+        }
+        if (!remotePin_.empty() && !constantTimeEquals(suppliedPin, remotePin_)) {
+            return { 401, "{\"ok\":false,\"error\":\"invalid_pin\"}" };
+        }
+        handlerCopy = onRemoteCommand;
+    }
+
+    if (path == "/api/remote/verify") {
+        return { 200, "{\"ok\":true}" };
+    }
+
+    const std::string action = obj->getProperty("action").toString().toStdString();
+    if (!isAllowedRemoteAction(action)) {
+        return { 400, "{\"ok\":false,\"error\":\"unknown_action\"}" };
+    }
+
+    StageRemoteCommand cmd;
+    cmd.action = action;
+    if (obj->hasProperty("index")) cmd.index = static_cast<int>(obj->getProperty("index"));
+    if (obj->hasProperty("delta")) cmd.delta = static_cast<int>(obj->getProperty("delta"));
+    if (obj->hasProperty("value")) cmd.value = std::clamp(static_cast<float>(static_cast<double>(obj->getProperty("value"))), 0.0f, 1.0f);
+
+    if (handlerCopy) {
+        handlerCopy(cmd);
+    }
+    return { 200, "{\"ok\":true}" };
+}
+
 void StageDisplayServer::publishSongSnapshot(const StageSongSnapshot& snapshot) {
     {
         std::lock_guard<std::mutex> lock(stateMutex_);
@@ -321,7 +483,9 @@ std::string StageDisplayServer::buildSongJsonLocked() const {
         << "\"clickLoopMode\":" << (currentSong_.clickLoopMode ? "true" : "false") << ","
         << "\"totalTimelineBars\":" << currentSong_.totalTimelineBars << ","
         << "\"waveformStartFraction\":" << currentSong_.waveformStartFraction << ","
-        << "\"waveformDurationFraction\":" << currentSong_.waveformDurationFraction << ",";
+        << "\"waveformDurationFraction\":" << currentSong_.waveformDurationFraction << ","
+        << "\"remoteEnabled\":" << (remoteEnabled_ ? "true" : "false") << ","
+        << "\"remotePinRequired\":" << (!remotePin_.empty() ? "true" : "false") << ",";
 
     // Presets
     oss << "\"presets\":" << serializeStageViewPresetsToJson(presets_) << ",";
@@ -565,6 +729,18 @@ std::string StageDisplayServer::buildTickJson(const StagePlaybackTick& tick) {
         << "\"queuedSection\":" << tick.queuedSection << ","
         << "\"inSectionStartCountIn\":" << (tick.inSectionStartCountIn ? "true" : "false") << ","
         << "\"isCountIn\":" << (tick.isCountIn ? "true" : "false") << ","
+        << "\"isFadingOut\":" << (tick.isFadingOut ? "true" : "false") << ","
+        << "\"goToClickPending\":" << (tick.goToClickPending ? "true" : "false") << ","
+        << "\"clickLoopEnabled\":" << (tick.clickLoopEnabled ? "true" : "false") << ","
+        << "\"clickRestartQueued\":" << (tick.clickRestartQueued ? "true" : "false") << ","
+        << "\"preSongLoopActive\":" << (tick.preSongLoopActive ? "true" : "false") << ","
+        << "\"clickMuted\":" << (tick.clickMuted ? "true" : "false") << ","
+        << "\"guideMuted\":" << (tick.guideMuted ? "true" : "false") << ","
+        << "\"masterVol\":" << std::clamp(tick.masterVol, 0.0f, 1.0f) << ","
+        << "\"clickVol\":" << std::clamp(tick.clickVol, 0.0f, 1.0f) << ","
+        << "\"guideVol\":" << std::clamp(tick.guideVol, 0.0f, 1.0f) << ","
+        << "\"canPrevSong\":" << (tick.canPrevSong ? "true" : "false") << ","
+        << "\"canNextSong\":" << (tick.canNextSong ? "true" : "false") << ","
         << "\"banner\":{"
         << "\"nowLabel\":\"" << StageViewPreset::jsonEscape(tick.banner.nowLabel) << "\","
         << "\"nowSubtext\":\"" << StageViewPreset::jsonEscape(tick.banner.nowSubtext) << "\","
@@ -626,7 +802,66 @@ void StageDisplayServer::handleConnection(std::unique_ptr<juce::StreamingSocket>
         return;
     }
 
+    const std::string method = extractHttpMethod(req);
     const std::string path = extractHttpPath(req);
+
+    if (method == "OPTIONS" && (path == "/api/control" || path == "/api/remote/verify")) {
+        const std::string optResp =
+            "HTTP/1.1 204 No Content\r\n"
+            "Access-Control-Allow-Origin: *\r\n"
+            "Access-Control-Allow-Methods: POST, OPTIONS\r\n"
+            "Access-Control-Allow-Headers: Content-Type\r\n"
+            "Connection: close\r\n\r\n";
+        writeAll(*client, optResp);
+        client->close();
+        return;
+    }
+
+    if (path == "/api/control" || path == "/api/remote/verify") {
+        if (method != "POST") {
+            const std::string errBody = "{\"ok\":false,\"error\":\"method_not_allowed\"}";
+            std::ostringstream resp;
+            resp << "HTTP/1.1 405 Method Not Allowed\r\n"
+                 << "Content-Type: application/json; charset=utf-8\r\n"
+                 << "Access-Control-Allow-Origin: *\r\n"
+                 << "Content-Length: " << errBody.size() << "\r\n"
+                 << "Connection: close\r\n\r\n"
+                 << errBody;
+            writeAll(*client, resp.str());
+            client->close();
+            return;
+        }
+
+        const size_t headerEnd = req.find("\r\n\r\n");
+        std::string body;
+        if (headerEnd != std::string::npos) {
+            const std::string headerBlock = req.substr(0, headerEnd);
+            const size_t expectedLen = extractContentLength(headerBlock);
+            body = req.substr(headerEnd + 4);
+            while (body.size() < expectedLen && body.size() < 4096) {
+                if (client->waitUntilReady(true, 1000) <= 0) break;
+                const int n = client->read(buf, sizeof(buf), false);
+                if (n <= 0) break;
+                body.append(buf, static_cast<size_t>(n));
+            }
+            if (expectedLen > 0 && body.size() > expectedLen) {
+                body.resize(expectedLen);
+            }
+        }
+
+        const auto [statusCode, respBody] = processRemoteControlJson(path, body);
+        std::ostringstream resp;
+        resp << "HTTP/1.1 " << statusCode << " " << httpStatusText(statusCode) << "\r\n"
+             << "Content-Type: application/json; charset=utf-8\r\n"
+             << "Cache-Control: no-store\r\n"
+             << "Access-Control-Allow-Origin: *\r\n"
+             << "Content-Length: " << respBody.size() << "\r\n"
+             << "Connection: close\r\n\r\n"
+             << respBody;
+        writeAll(*client, resp.str());
+        client->close();
+        return;
+    }
 
     if (path == "/events") {
         const std::string sseHeader =
@@ -709,6 +944,7 @@ void StageDisplayServer::handleConnection(std::unique_ptr<juce::StreamingSocket>
                               path == "/lyrics" || path == "/chords" ||
                               path == "/sheets" ||
                               path == "/cues" || path == "/live" ||
+                              path == "/remote" ||
                               path.rfind("/view/", 0) == 0);
     if (isViewRoute) {
         std::string body;

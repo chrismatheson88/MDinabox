@@ -20,6 +20,7 @@ public:
     void selectSetlist(int64_t setId);
     void selectPreviousSong();
     void selectNextSong();
+    void selectEntryAt(int rowIndex);
     bool canSelectPreviousSong() const;
     bool canSelectNextSong() const;
     int getSelectedEntryIndex() const { return selectedEntryIndex_; }
