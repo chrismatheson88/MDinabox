@@ -5,6 +5,7 @@
 #include "../Audio/MidiTempoImporter.h"
 #include "../Audio/PitchShiftUtils.h"
 #include "../Audio/SectionJumpUtils.h"
+#include "../Audio/SoftLimiter.h"
 #include "../Audio/TapTempoUtils.h"
 #include "../Audio/BpmDetector.h"
 #include "../Common/QrCodeGenerator.h"
@@ -3850,6 +3851,81 @@ void testMidiClockOutAndSectionMidiCues() {
     std::cout << "[Test] MIDI Clock Out & Per-Section MIDI Cues verified!" << std::endl;
 }
 
+void testSoftLimiterTransparencyCeilingAndIsolation() {
+    std::cout << "[Test] SoftLimiter Transparency, Brickwall Ceiling, Release & Channel Isolation..." << std::endl;
+    using namespace tracks;
+    auto require = [](bool cond, const std::string& msg) {
+        if (!cond) throw std::runtime_error("SoftLimiter test failed: " + msg);
+    };
+
+    SoftLimiter lim;
+    lim.prepare(44100.0);
+
+    // 1. Strictly transparent below threshold (0.85)
+    {
+        std::vector<float> orig(1024), buf(1024);
+        for (int i = 0; i < 1024; ++i) {
+            orig[static_cast<size_t>(i)] = 0.75f * std::sin(2.0 * 3.141592653589793 * 440.0 * i / 44100.0);
+            buf[static_cast<size_t>(i)] = orig[static_cast<size_t>(i)];
+        }
+        lim.processChannel(0, buf.data(), 1024);
+        for (int i = 0; i < 1024; ++i) {
+            require(buf[static_cast<size_t>(i)] == orig[static_cast<size_t>(i)],
+                    "Signals <= 0.85 pass through bit-transparently");
+        }
+        require(lim.getLastGainReduction(0) == 1.0f, "No gain reduction for nominal signals");
+    }
+
+    // 2. Extreme overload (+18 dB = 8.0 peak) stays strictly below ceiling (0.96) without flat-top hard clipping
+    {
+        lim.reset();
+        std::vector<float> buf(2048);
+        for (int i = 0; i < 2048; ++i) {
+            buf[static_cast<size_t>(i)] = 8.0f * std::sin(2.0 * 3.141592653589793 * 220.0 * i / 44100.0);
+        }
+        lim.processChannel(1, buf.data(), 2048);
+        float peak = 0.0f;
+        for (float s : buf) {
+            require(std::isfinite(s), "Limited output is always finite");
+            peak = std::max(peak, std::abs(s));
+        }
+        require(peak <= SoftLimiter::kCeiling && peak > SoftLimiter::kThreshold,
+                "Overloaded output stays cleanly between threshold (0.85) and ceiling (0.96)");
+        require(lim.getLastGainReduction(1) < 0.25f, "Envelope gain reduction engages on sustained hot overload");
+    }
+
+    // 3. Per-channel isolation: hot overload on Ch 1 never ducks Ch 0
+    {
+        std::vector<float> ch0(512, 0.60f);
+        lim.processChannel(0, ch0.data(), 512);
+        for (float s : ch0) {
+            require(s == 0.60f, "Hot overload on Ch 1 does not affect Ch 0");
+        }
+    }
+
+    // 4. Smooth release recovery after hot burst
+    {
+        std::vector<float> quiet(44100 / 2, 0.40f); // 500 ms nominal tail on Ch 1
+        lim.processChannel(1, quiet.data(), static_cast<int>(quiet.size()));
+        require(std::abs(quiet.back() - 0.40f) < 1e-4f,
+                "Limiter releases smoothly back to unity gain after hot burst");
+    }
+
+    // 5. NaN / Inf sanitization without poisoning state
+    {
+        lim.reset();
+        float bad[4] = { std::numeric_limits<float>::quiet_NaN(),
+                         std::numeric_limits<float>::infinity(),
+                         -std::numeric_limits<float>::infinity(),
+                         0.50f };
+        lim.processChannel(2, bad, 4);
+        require(bad[0] == 0.0f && bad[1] == 0.0f && bad[2] == 0.0f && bad[3] == 0.50f,
+                "NaN/Inf samples sanitized safely to 0.0 without corrupting subsequent samples");
+    }
+
+    std::cout << "[Test] SoftLimiter verified!" << std::endl;
+}
+
 int main() {
     try {
         testMetronomeCalculations();
@@ -3875,6 +3951,7 @@ int main() {
         testPerSectionClickSubdivisions();
         testSectionDirectionAnnouncementAndCountFit();
         testMidiClockOutAndSectionMidiCues();
+        testSoftLimiterTransparencyCeilingAndIsolation();
         std::cout << "[Test] All AudioEngine tests passed!" << std::endl;
         return 0;
     } catch (const std::exception& e) {

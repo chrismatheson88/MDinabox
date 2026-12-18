@@ -82,6 +82,7 @@ target_sources(MDinabox PRIVATE
     Source/Audio/Metronome.cpp
     Source/Audio/PitchShiftUtils.h
     Source/Audio/SectionJumpUtils.h
+    Source/Audio/SoftLimiter.h
     Source/Audio/TapTempoUtils.h
     Source/Audio/BpmDetector.h
     Source/Audio/TempoMap.h

@@ -9,6 +9,7 @@
 #include "StreamingAudioTrack.h"
 #include "PitchShiftUtils.h"
 #include "SectionJumpUtils.h"
+#include "SoftLimiter.h"
 #include <signalsmith-stretch.h>
 #include <array>
 #include <cmath>
@@ -338,6 +339,7 @@ private:
     juce::AudioDeviceManager deviceManager_;
     juce::AudioFormatManager formatManager_;
     Metronome metronome_;
+    SoftLimiter outputLimiter_;
     MidiOutputService* midiOut_ = nullptr;
 
     std::vector<LoadedTrack> loadedTracks_;

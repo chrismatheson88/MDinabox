@@ -221,6 +221,7 @@ AudioEngine::AudioEngine(bool openAudioDevice)
     activePeakChannels_.store(std::min(chCount, kMaxMeterChannels), std::memory_order_relaxed);
     for (auto& p : outputPeaksAtomic_) p.store(0.0f, std::memory_order_relaxed);
     metronome_.prepare(initialSr);
+    outputLimiter_.prepare(initialSr);
     metronome_.setGuideGain(kGuideGainBoost);
     renderScratchBuffer_.setSize(chCount, 2048);
     crossfadeScratchBuffer_.setSize(chCount, 2048);
@@ -3046,6 +3047,7 @@ void AudioEngine::play() {
         fadeOutElapsedSamples_ = 0;
         fadeOutTotalSamples_ = 0;
         metronome_.reset();
+        outputLimiter_.reset();
         clearQueuedSectionLocked();
         clearGoToClickLocked();
         awaitingTransitionSwap_ = false;
@@ -3177,6 +3179,7 @@ void AudioEngine::stop() {
         fadeOutElapsedSamples_ = 0;
         fadeOutTotalSamples_ = 0;
         metronome_.reset();
+        outputLimiter_.reset();
         clearQueuedSectionLocked();
         clearGoToClickLocked();
         clearCrossfadeOutLocked();
@@ -4359,6 +4362,7 @@ void AudioEngine::audioDeviceAboutToStart(juce::AudioIODevice* device) {
         chCount = std::max(1, activeCh);
         currentOutputChannels_.store(chCount, std::memory_order_relaxed);
     }
+    outputLimiter_.prepare(newSampleRate > 1.0 ? newSampleRate : 44100.0);
     const bool sampleRateChanged = std::abs(newSampleRate - prevSampleRate) > 1.0;
 
     renderScratchBuffer_.setSize(chCount, 2048);
@@ -5087,7 +5091,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const*,
 
                     for (int ch = 0; ch < numOutputChannels; ++ch) {
                         if (outputChannelData[ch]) {
-                            juce::FloatVectorOperations::clip(outputChannelData[ch], outputChannelData[ch], -0.95f, 0.95f, toRender);
+                            outputLimiter_.processChannel(ch, outputChannelData[ch], toRender);
                         }
                     }
 
@@ -5113,7 +5117,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const*,
                     const float* src = guideAnnouncementBuffer_->getReadPointer(0) + guideAnnouncementPos_;
                     float* dst = outputChannelData[guideCh];
                     juce::FloatVectorOperations::copyWithMultiply(dst, src, gGain, toCopy);
-                    juce::FloatVectorOperations::clip(dst, dst, -0.95f, 0.95f, toCopy);
+                    outputLimiter_.processChannel(guideCh, dst, toCopy);
                     auto range = juce::FloatVectorOperations::findMinAndMax(dst, toCopy);
                     guidePeak = std::max(std::abs(range.getStart()), std::abs(range.getEnd()));
                 }
@@ -5525,14 +5529,14 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const*,
         }
     }
 
-    // 4. Apply master gain and clamp to [-0.95, 0.95] (SIMD-accelerated)
+    // 4. Apply master gain and transparent per-channel soft limiting (ceiling -0.35 dBFS)
     const float mg = masterGain_.load();
     for (int ch = 0; ch < numOutputChannels; ++ch) {
         float* dst = outputChannelData[ch];
         const float* src = renderScratchBuffer_.getReadPointer(ch);
         if (!dst) continue;
         juce::FloatVectorOperations::copyWithMultiply(dst, src, mg, numSamples);
-        juce::FloatVectorOperations::clip(dst, dst, -0.95f, 0.95f, numSamples);
+        outputLimiter_.processChannel(ch, dst, numSamples);
     }
 
     // 5. Lock-free atomic peak metering
