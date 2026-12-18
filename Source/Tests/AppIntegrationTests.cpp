@@ -393,8 +393,17 @@ void testOpenSetViewOverridesSaveToLibraryAndAppend() {
             "Entry 0 setlist overrides cleared after Save-to-Library");
 
     // 2. Entry 1 (Trackless arrangement): live edit saves to arrangement while preserving sections
+    engine.play();
+    require(engine.isPlaying(), "audio is playing before selectNextSong");
     openSetView.selectNextSong();
+    require(!engine.isPlaying(), "selectNextSong stops playback and cues next song without auto-playing");
     require(openSetView.getSelectedEntryIndex() == 1, "selected entry 1 (trackless arrangement)");
+    engine.play();
+    openSetView.selectPreviousSong();
+    require(!engine.isPlaying() && openSetView.getSelectedEntryIndex() == 0,
+            "selectPreviousSong stops playback and cues previous song without auto-playing");
+    openSetView.selectNextSong();
+    require(openSetView.getSelectedEntryIndex() == 1, "re-selected entry 1");
     require(!openSetView.getSaveToLibraryState().first, "entry 1 starts clean");
     openSetView.applySongParameters(78, "G", "3/4");
     require(openSetView.getSaveToLibraryState().first, "Save-to-Library enabled for trackless arrangement override");
@@ -4907,6 +4916,8 @@ void testLiveMdNotesSetSpecificLifecycleAndUi() {
         // Adding song to set automatically copies song.notes into entry.customNotes
         openSet.addSongToCurrentSet(*song.id);
         openSet.selectedRowsChanged(0);
+        require(openSet.getCurrentSongTransitionMode() == SongTransitionMode::CueNextSong,
+                "Newly added setlist song defaults to CueNextSong at end");
         require(openSet.getEffectiveNotesForCurrentSong() == "Keys pad only on Verse 1",
                 "Adding song to set auto-copies song note into set entry");
         require(openSet.getLibraryNotesForCurrentSong() == "Keys pad only on Verse 1",

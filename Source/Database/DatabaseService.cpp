@@ -701,7 +701,7 @@ void DatabaseService::ensureSchema() {
         "  chord_sheet_id INTEGER,"
         "  just_click INTEGER NOT NULL DEFAULT 0,"
         "  playback_mode INTEGER,"
-        "  transition_mode INTEGER NOT NULL DEFAULT 0,"
+        "  transition_mode INTEGER NOT NULL DEFAULT 1,"
         "  transition_crossfade_bars INTEGER NOT NULL DEFAULT 1,"
         "  FOREIGN KEY(setlist_id) REFERENCES setlists(id) ON DELETE CASCADE,"
         "  FOREIGN KEY(song_id) REFERENCES songs(id) ON DELETE CASCADE,"
@@ -732,7 +732,7 @@ void DatabaseService::ensureSchema() {
         executeSimple("ALTER TABLE setlist_items ADD COLUMN playback_mode INTEGER;");
     }
     if (!columnExists("setlist_items", "transition_mode")) {
-        executeSimple("ALTER TABLE setlist_items ADD COLUMN transition_mode INTEGER NOT NULL DEFAULT 0;");
+        executeSimple("ALTER TABLE setlist_items ADD COLUMN transition_mode INTEGER NOT NULL DEFAULT 1;");
     }
     if (!columnExists("setlist_items", "transition_crossfade_bars")) {
         executeSimple("ALTER TABLE setlist_items ADD COLUMN transition_crossfade_bars INTEGER NOT NULL DEFAULT 1;");
@@ -2613,7 +2613,7 @@ std::vector<SetlistEntry> DatabaseService::listSetlistEntries(int64_t setlistId)
                 if (sqlite3_column_type(stmt, 7) != SQLITE_NULL)
                     e.arrangementId = sqlite3_column_int64(stmt, 7);
                 e.justClick = (sqlite3_column_type(stmt, 8) != SQLITE_NULL && sqlite3_column_int(stmt, 8) != 0);
-                int rawMode = 0;
+                int rawMode = static_cast<int>(SongTransitionMode::CueNextSong);
                 if (sqlite3_column_type(stmt, 9) != SQLITE_NULL)
                     rawMode = sqlite3_column_int(stmt, 9);
                 e.transitionMode = clampTransitionMode(rawMode);

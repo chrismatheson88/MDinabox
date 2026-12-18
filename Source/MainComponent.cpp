@@ -915,8 +915,8 @@ void MainComponent::playSong(const Song& song) {
         audioEngine_->setTransitionConfig(mode, xfBars, openSetView_->canSelectNextSong());
         transport_->setCurrentSetName(openSetView_->getCurrentSetlistName());
     } else {
-        transport_->setTransitionConfig(SongTransitionMode::StayInCurrentSong, 1);
-        audioEngine_->setTransitionConfig(SongTransitionMode::StayInCurrentSong, 1, false);
+        transport_->setTransitionConfig(SongTransitionMode::CueNextSong, 1);
+        audioEngine_->setTransitionConfig(SongTransitionMode::CueNextSong, 1, false);
     }
     publishStageSongSnapshot();
     publishStagePlaybackTick();

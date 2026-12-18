@@ -1192,12 +1192,12 @@ void OpenSetView::paintListBoxItem(int rowNumber, juce::Graphics& g, int width, 
     }
     juce::String transBadge;
     switch (entry.transitionMode) {
-        case SongTransitionMode::CueNextSong:      transBadge = "Cue"; break;
-        case SongTransitionMode::AutoplayNextSong: transBadge = "Auto"; break;
+        case SongTransitionMode::StayInCurrentSong: transBadge = "Stay"; break;
+        case SongTransitionMode::AutoplayNextSong:  transBadge = "Auto"; break;
         case SongTransitionMode::Crossfade:
             transBadge = "XF " + juce::String(clampCrossfadeBars(entry.transitionCrossfadeBars)) + "b";
             break;
-        case SongTransitionMode::StayInCurrentSong:
+        case SongTransitionMode::CueNextSong:
         default: break;
     }
     int titleW = contentW;
@@ -1465,23 +1465,15 @@ bool OpenSetView::canSelectNextSong() const {
 
 void OpenSetView::selectPreviousSong() {
     if (!canSelectPreviousSong()) return;
-    const bool wasPlaying = audioEngine_.isPlaying() && !audioEngine_.isPaused();
     audioEngine_.stop();
     entryListBox_->selectRow(selectedEntryIndex_ - 1);
-    if (wasPlaying) {
-        audioEngine_.play();
-    }
 }
 
 void OpenSetView::selectNextSong() {
     if (!canSelectNextSong()) return;
-    const bool wasPlaying = audioEngine_.isPlaying() && !audioEngine_.isPaused();
     audioEngine_.stop();
     int nextRow = (selectedEntryIndex_ < 0) ? 0 : (selectedEntryIndex_ + 1);
     entryListBox_->selectRow(nextRow);
-    if (wasPlaying) {
-        audioEngine_.play();
-    }
 }
 
 void OpenSetView::selectEntryAt(int rowIndex) {
@@ -1590,7 +1582,7 @@ void OpenSetView::notifySaveLibraryState() {
 SongTransitionMode OpenSetView::getCurrentSongTransitionMode() const {
     if (!currentSetlist_ || selectedEntryIndex_ < 0 ||
         selectedEntryIndex_ >= static_cast<int>(currentSetlist_->entries.size())) {
-        return SongTransitionMode::StayInCurrentSong;
+        return SongTransitionMode::CueNextSong;
     }
     return currentSetlist_->entries[static_cast<size_t>(selectedEntryIndex_)].transitionMode;
 }

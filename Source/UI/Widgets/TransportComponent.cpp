@@ -1460,7 +1460,7 @@ TransportComponent::TransportComponent(AudioEngine& audioEngine)
     transitionBox_.addItem("Cue next song", 2);
     transitionBox_.addItem("Autoplay next song", 3);
     transitionBox_.addItem("Crossfade", 4);
-    transitionBox_.setSelectedId(1, juce::dontSendNotification);
+    transitionBox_.setSelectedId(2, juce::dontSendNotification);
     transitionBox_.setTooltip("Song end transition");
     transitionBox_.onChange = [this]() {
         int id = transitionBox_.getSelectedId();

@@ -43,7 +43,7 @@ struct SetlistEntry {
     std::optional<int64_t> chordSheetId;
     bool justClick = false;
     PlaybackMode playbackMode = PlaybackMode::Tracks;
-    SongTransitionMode transitionMode = SongTransitionMode::StayInCurrentSong;
+    SongTransitionMode transitionMode = SongTransitionMode::CueNextSong;
     int transitionCrossfadeBars = 1;
 
     // Optional per-set Printable View overrides (nullopt inherits from song->printSettings / entry key)
