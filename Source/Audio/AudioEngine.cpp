@@ -41,6 +41,160 @@ OSStatus mdinaboxCoreAudioPropertyListener(AudioObjectID /*inObjectID*/,
     return noErr;
 }
 
+int getCoreAudioOutputChannelCount(AudioDeviceID deviceId) {
+    AudioObjectPropertyAddress streamCfgAddr {
+        kAudioDevicePropertyStreamConfiguration,
+        kAudioDevicePropertyScopeOutput,
+        static_cast<AudioObjectPropertyElement>(0)
+    };
+    UInt32 dataSize = 0;
+    if (AudioObjectGetPropertyDataSize(deviceId, &streamCfgAddr, 0, nullptr, &dataSize) != noErr || dataSize == 0) {
+        return 0;
+    }
+    std::vector<uint8_t> raw(dataSize, 0);
+    if (AudioObjectGetPropertyData(deviceId, &streamCfgAddr, 0, nullptr, &dataSize, raw.data()) != noErr) {
+        return 0;
+    }
+    const auto* abl = reinterpret_cast<const AudioBufferList*>(raw.data());
+    int totalChannels = 0;
+    for (UInt32 i = 0; i < abl->mNumberBuffers; ++i) {
+        totalChannels += static_cast<int>(abl->mBuffers[i].mNumberChannels);
+    }
+    return totalChannels;
+}
+
+AudioDeviceID findCoreAudioOutputDeviceIdByName(const std::string& targetName) {
+    if (targetName.empty()) return kAudioObjectUnknown;
+
+    AudioObjectPropertyAddress devicesAddr {
+        kAudioHardwarePropertyDevices,
+        kAudioObjectPropertyScopeGlobal,
+        static_cast<AudioObjectPropertyElement>(0)
+    };
+    UInt32 dataSize = 0;
+    if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &devicesAddr, 0, nullptr, &dataSize) != noErr ||
+        dataSize < sizeof(AudioDeviceID)) {
+        return kAudioObjectUnknown;
+    }
+
+    const size_t count = dataSize / sizeof(AudioDeviceID);
+    std::vector<AudioDeviceID> deviceIds(count, kAudioObjectUnknown);
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &devicesAddr, 0, nullptr, &dataSize, deviceIds.data()) != noErr) {
+        return kAudioObjectUnknown;
+    }
+
+    // Match JUCE's CoreAudioIODeviceType enumeration & duplicate disambiguation exactly
+    juce::StringArray outputNames;
+    std::vector<AudioDeviceID> outputIds;
+    outputIds.reserve(count);
+
+    AudioObjectPropertyAddress nameAddr {
+        kAudioDevicePropertyDeviceNameCFString,
+        kAudioObjectPropertyScopeWildcard,
+        static_cast<AudioObjectPropertyElement>(0)
+    };
+
+    for (AudioDeviceID devId : deviceIds) {
+        if (devId == kAudioObjectUnknown) continue;
+        if (getCoreAudioOutputChannelCount(devId) <= 0) continue;
+
+        CFStringRef cfName = nullptr;
+        UInt32 nameSize = sizeof(cfName);
+        if (AudioObjectGetPropertyData(devId, &nameAddr, 0, nullptr, &nameSize, &cfName) == noErr && cfName != nullptr) {
+            const juce::String jName = juce::String::fromCFString(cfName);
+            CFRelease(cfName);
+            outputNames.add(jName);
+            outputIds.push_back(devId);
+        }
+    }
+
+    outputNames.appendNumbersToDuplicates(false, true);
+
+    const juce::String wanted = juce::String::fromUTF8(targetName.c_str());
+    for (int i = 0; i < outputNames.size(); ++i) {
+        if (outputNames[i] == wanted) {
+            return outputIds[static_cast<size_t>(i)];
+        }
+    }
+    return kAudioObjectUnknown;
+}
+
+bool resolveCoreAudioHogModeAddress(AudioDeviceID deviceId, AudioObjectPropertyAddress& outAddr) {
+    if (deviceId == kAudioObjectUnknown) return false;
+    const AudioObjectPropertyScope scopes[2] = {
+        kAudioDevicePropertyScopeOutput,
+        kAudioObjectPropertyScopeGlobal
+    };
+    for (AudioObjectPropertyScope scope : scopes) {
+        AudioObjectPropertyAddress candidate {
+            kAudioDevicePropertyHogMode,
+            scope,
+            static_cast<AudioObjectPropertyElement>(0)
+        };
+        if (!AudioObjectHasProperty(deviceId, &candidate)) continue;
+        Boolean settable = false;
+        if (AudioObjectIsPropertySettable(deviceId, &candidate, &settable) == noErr && settable) {
+            outAddr = candidate;
+            return true;
+        }
+    }
+    return false;
+}
+
+AudioEngine::ExclusiveOutputStatus acquireCoreAudioHogMode(AudioDeviceID deviceId, AudioObjectPropertyScope& outScope) {
+    AudioObjectPropertyAddress addr{};
+    if (!resolveCoreAudioHogModeAddress(deviceId, addr)) {
+        return AudioEngine::ExclusiveOutputStatus::Unsupported;
+    }
+
+    const pid_t selfPid = getpid();
+    pid_t currentOwner = -1;
+    UInt32 pidSize = sizeof(pid_t);
+    if (AudioObjectGetPropertyData(deviceId, &addr, 0, nullptr, &pidSize, &currentOwner) == noErr) {
+        if (currentOwner == selfPid) {
+            outScope = addr.mScope;
+            return AudioEngine::ExclusiveOutputStatus::Active;
+        }
+        if (currentOwner != -1 && currentOwner != selfPid) {
+            return AudioEngine::ExclusiveOutputStatus::BusyByOtherApp;
+        }
+    }
+
+    pid_t desiredOwner = selfPid;
+    OSStatus setStatus = AudioObjectSetPropertyData(deviceId, &addr, 0, nullptr, sizeof(pid_t), &desiredOwner);
+    if (setStatus != noErr) {
+        return AudioEngine::ExclusiveOutputStatus::Unsupported;
+    }
+
+    pid_t verifiedOwner = -1;
+    pidSize = sizeof(pid_t);
+    if (AudioObjectGetPropertyData(deviceId, &addr, 0, nullptr, &pidSize, &verifiedOwner) == noErr &&
+        verifiedOwner == selfPid) {
+        outScope = addr.mScope;
+        return AudioEngine::ExclusiveOutputStatus::Active;
+    }
+    return AudioEngine::ExclusiveOutputStatus::Unsupported;
+}
+
+void releaseCoreAudioHogMode(AudioDeviceID deviceId, AudioObjectPropertyScope scope) {
+    if (deviceId == kAudioObjectUnknown) return;
+    AudioObjectPropertyAddress addr {
+        kAudioDevicePropertyHogMode,
+        scope,
+        static_cast<AudioObjectPropertyElement>(0)
+    };
+    if (!AudioObjectHasProperty(deviceId, &addr)) return;
+
+    const pid_t selfPid = getpid();
+    pid_t currentOwner = -1;
+    UInt32 pidSize = sizeof(pid_t);
+    if (AudioObjectGetPropertyData(deviceId, &addr, 0, nullptr, &pidSize, &currentOwner) == noErr &&
+        currentOwner == selfPid) {
+        pid_t released = -1;
+        AudioObjectSetPropertyData(deviceId, &addr, 0, nullptr, sizeof(pid_t), &released);
+    }
+}
+
 } // namespace
 #endif
 
@@ -121,6 +275,7 @@ AudioEngine::~AudioEngine() {
         ttsThread_.join();
     }
     stopAnchorPreview(true);
+    releaseExclusiveOutputLock();
     deviceManager_.removeAudioCallback(this);
 }
 
@@ -316,6 +471,20 @@ std::string extractSectionKeyFromFilename(const std::string& fileStem) {
     std::transform(lower.begin(), lower.end(), lower.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 
+    // Custom section+direction cue filename: "section-<base_slug>--dir--<dir_slug>"
+    if (lower.rfind("section-", 0) == 0) {
+        const auto dirMarker = lower.find("--dir--");
+        if (dirMarker != std::string::npos && dirMarker > 8) {
+            const std::string basePart = fileStem.substr(8, dirMarker - 8);
+            const std::string dirPart = fileStem.substr(dirMarker + 7);
+            const std::string baseKey = SongSection::normalizeSectionName(basePart);
+            const std::string dirKey = SongSection::normalizeSectionName(dirPart);
+            if (!baseKey.empty() && !dirKey.empty()) {
+                return baseKey + " | " + dirKey;
+            }
+        }
+    }
+
     // Match Playback-style filenames like "guidecue-section-en-female-Pre Chorus 1"
     // by taking the segment after the last hyphen when "section-" is present.
     std::string candidate = fileStem;
@@ -419,20 +588,43 @@ bool isKnownKokoroVoiceId(const std::string& id) {
 }
 
 std::string sectionKeyToFilenameSlug(const std::string& normalizedKey) {
-    std::string slug;
-    slug.reserve(normalizedKey.size());
-    bool prevUnderscore = true;
-    for (unsigned char ch : normalizedKey) {
-        if (std::isalnum(ch)) {
-            slug.push_back(static_cast<char>(std::tolower(ch)));
-            prevUnderscore = false;
-        } else if (!prevUnderscore) {
-            slug.push_back('_');
-            prevUnderscore = true;
+    auto slugifyPart = [](const std::string& s) {
+        std::string slug;
+        slug.reserve(s.size());
+        bool prevUnderscore = true;
+        for (unsigned char ch : s) {
+            if (std::isalnum(ch)) {
+                slug.push_back(static_cast<char>(std::tolower(ch)));
+                prevUnderscore = false;
+            } else if (!prevUnderscore) {
+                slug.push_back('_');
+                prevUnderscore = true;
+            }
         }
+        while (!slug.empty() && slug.back() == '_') slug.pop_back();
+        return slug;
+    };
+
+    const auto sepPos = normalizedKey.find(" | ");
+    if (sepPos != std::string::npos) {
+        std::string baseSlug = slugifyPart(normalizedKey.substr(0, sepPos));
+        std::string dirSlug = slugifyPart(normalizedKey.substr(sepPos + 3));
+        if (baseSlug.empty()) return "";
+        if (dirSlug.empty()) return baseSlug;
+        if (dirSlug.size() > 72) {
+            uint64_t h = 1469598103934665603ULL;
+            for (unsigned char c : normalizedKey) {
+                h ^= static_cast<uint64_t>(c);
+                h *= 1099511628211ULL;
+            }
+            char hexBuf[17];
+            std::snprintf(hexBuf, sizeof(hexBuf), "%08x", static_cast<unsigned int>(h & 0xffffffffu));
+            dirSlug = dirSlug.substr(0, 63) + "_" + hexBuf;
+        }
+        return baseSlug + "--dir--" + dirSlug;
     }
-    while (!slug.empty() && slug.back() == '_') slug.pop_back();
-    return slug;
+
+    return slugifyPart(normalizedKey);
 }
 
 std::string spokenTextForSectionCue(const std::string& sectionName) {
@@ -739,12 +931,29 @@ void AudioEngine::syncSectionCuesForSections(const std::vector<SongSection>& sec
         const fs::path cacheDir = AudioAttachmentService::getProjectRoot() / "tts_cache" / "guide" / activeVoice;
         std::set<std::string> scheduledMissingKeys;
 
-        for (const auto& sec : sections) {
-            if (sec.isCountSection() || sec.isPreSongSection()) continue;
-            const std::string normKey = sec.normalizedKey();
-            if (normKey.empty()) continue;
+        auto queueKeyLoadOrSynth = [&](const std::string& lookupKey,
+                                       const std::string& spokenText,
+                                       bool allowDigitFallback) {
+            if (lookupKey.empty()) return;
 
-            const std::string matchedKey = findKeyInMap(normKey);
+            std::string matchedKey;
+            if (sectionCueFilePaths_.count(lookupKey)) {
+                matchedKey = lookupKey;
+            } else if (allowDigitFallback) {
+                matchedKey = findKeyInMap(lookupKey);
+            }
+
+            // Also check the exact deterministic cache path on disk (covers long/hashed direction slugs)
+            const std::string slug = sectionKeyToFilenameSlug(lookupKey);
+            const fs::path expectedCachePath = !slug.empty() ? (cacheDir / ("section-" + slug + ".wav")) : fs::path{};
+            if (matchedKey.empty() && !expectedCachePath.empty()) {
+                std::error_code ec;
+                if (fs::exists(expectedCachePath, ec) && fs::file_size(expectedCachePath, ec) > 44) {
+                    sectionCueFilePaths_[lookupKey] = expectedCachePath.string();
+                    matchedKey = lookupKey;
+                }
+            }
+
             if (!matchedKey.empty()) {
                 auto cacheIt = sectionCueCache_.find(matchedKey);
                 if (cacheIt != sectionCueCache_.end()) {
@@ -753,19 +962,31 @@ void AudioEngine::syncSectionCuesForSections(const std::vector<SongSection>& sec
                     pathsToDecode[matchedKey] = sectionCueFilePaths_[matchedKey];
                     keysToDecode.push_back(matchedKey);
                 }
-            } else if (isKnownKokoroVoiceId(activeVoice) && !scheduledMissingKeys.count(normKey)) {
-                const std::string slug = sectionKeyToFilenameSlug(normKey);
-                if (!slug.empty()) {
-                    scheduledMissingKeys.insert(normKey);
-                    GuideCueSynthJob job;
-                    job.voiceId = activeVoice;
-                    job.outWavPath = (cacheDir / ("section-" + slug + ".wav")).string();
-                    job.spokenText = spokenTextForSectionCue(sec.name);
-                    job.mode = "cue";
-                    job.targetKey = normKey;
-                    job.isCount = false;
-                    missingJobs.push_back(std::move(job));
-                }
+            } else if (isKnownKokoroVoiceId(activeVoice) && !scheduledMissingKeys.count(lookupKey) && !slug.empty()) {
+                scheduledMissingKeys.insert(lookupKey);
+                GuideCueSynthJob job;
+                job.voiceId = activeVoice;
+                job.outWavPath = expectedCachePath.string();
+                job.spokenText = spokenTextForSectionCue(spokenText);
+                job.mode = "cue";
+                job.targetKey = lookupKey;
+                job.isCount = false;
+                missingJobs.push_back(std::move(job));
+            }
+        };
+
+        for (const auto& sec : sections) {
+            if (sec.isCountSection() || sec.isPreSongSection()) continue;
+            const std::string baseKey = sec.normalizedKey();
+            const std::string cueKey = sec.guideCueKey();
+            if (baseKey.empty() || cueKey.empty()) continue;
+
+            if (cueKey != baseKey) {
+                // Ensure the base section name is ready immediately as a fallback while custom direction synthesizes
+                queueKeyLoadOrSynth(baseKey, sec.name, true);
+                queueKeyLoadOrSynth(cueKey, sec.spokenCueText(), false);
+            } else {
+                queueKeyLoadOrSynth(baseKey, sec.name, true);
             }
         }
     }
@@ -1099,6 +1320,168 @@ void AudioEngine::setFollowSystemDefaultOutput(bool follow) {
     }
 }
 
+void AudioEngine::releaseExclusiveOutputLock() {
+    uint32_t prevId = 0;
+    uint32_t prevScope = 0;
+    {
+        std::lock_guard<std::mutex> lock(deviceStateMutex_);
+        prevId = hoggedAudioDeviceId_;
+        prevScope = hoggedAudioScope_;
+        hoggedAudioDeviceId_ = 0;
+        hoggedAudioScope_ = 0;
+        hoggedAudioDeviceName_.clear();
+    }
+#if JUCE_MAC
+    if (openAudioDevice_ && prevId != 0 && prevId != kAudioObjectUnknown) {
+        releaseCoreAudioHogMode(static_cast<AudioDeviceID>(prevId),
+                                static_cast<AudioObjectPropertyScope>(prevScope));
+    }
+#else
+    (void)prevId;
+    (void)prevScope;
+#endif
+}
+
+AudioEngine::ExclusiveOutputStatus AudioEngine::applyExclusiveOutputToCurrentDevice(bool notifyIfChanged) {
+    bool wantExclusive = false;
+    ExclusiveOutputStatus prevStatus = ExclusiveOutputStatus::Off;
+    std::string prevHoggedName;
+    uint32_t prevHoggedId = 0;
+    {
+        std::lock_guard<std::mutex> lock(deviceStateMutex_);
+        wantExclusive = exclusiveOutputEnabled_;
+        prevStatus = exclusiveOutputStatus_;
+        prevHoggedName = hoggedAudioDeviceName_;
+        prevHoggedId = hoggedAudioDeviceId_;
+    }
+
+    if (!wantExclusive) {
+        releaseExclusiveOutputLock();
+        {
+            std::lock_guard<std::mutex> lock(deviceStateMutex_);
+            exclusiveOutputStatus_ = ExclusiveOutputStatus::Off;
+        }
+        if (notifyIfChanged && prevStatus != ExclusiveOutputStatus::Off && onAudioDeviceChanged) {
+            onAudioDeviceChanged();
+        }
+        return ExclusiveOutputStatus::Off;
+    }
+
+    if (!openAudioDevice_) {
+        // Headless test mode: simulate Active without touching macOS hardware
+        {
+            std::lock_guard<std::mutex> lock(deviceStateMutex_);
+            exclusiveOutputStatus_ = ExclusiveOutputStatus::Active;
+        }
+        if (notifyIfChanged && prevStatus != ExclusiveOutputStatus::Active && onAudioDeviceChanged) {
+            onAudioDeviceChanged();
+        }
+        return ExclusiveOutputStatus::Active;
+    }
+
+    const std::string activeName = getCurrentOutputDeviceName();
+    if (activeName.empty()) {
+        releaseExclusiveOutputLock();
+        {
+            std::lock_guard<std::mutex> lock(deviceStateMutex_);
+            exclusiveOutputStatus_ = ExclusiveOutputStatus::NoDevice;
+        }
+        if (notifyIfChanged && prevStatus != ExclusiveOutputStatus::NoDevice && onAudioDeviceChanged) {
+            onAudioDeviceChanged();
+        }
+        return ExclusiveOutputStatus::NoDevice;
+    }
+
+    ExclusiveOutputStatus nextStatus = ExclusiveOutputStatus::Unsupported;
+#if JUCE_MAC
+    const AudioDeviceID devId = findCoreAudioOutputDeviceIdByName(activeName);
+    if (prevHoggedId != 0 && (prevHoggedId != static_cast<uint32_t>(devId) || prevHoggedName != activeName)) {
+        releaseExclusiveOutputLock();
+    }
+
+    if (devId == kAudioObjectUnknown) {
+        nextStatus = ExclusiveOutputStatus::Unsupported;
+    } else {
+        AudioObjectPropertyScope acquiredScope = kAudioDevicePropertyScopeOutput;
+        nextStatus = acquireCoreAudioHogMode(devId, acquiredScope);
+        if (nextStatus == ExclusiveOutputStatus::Active) {
+            {
+                std::lock_guard<std::mutex> lock(deviceStateMutex_);
+                hoggedAudioDeviceId_ = static_cast<uint32_t>(devId);
+                hoggedAudioScope_ = static_cast<uint32_t>(acquiredScope);
+                hoggedAudioDeviceName_ = activeName;
+            }
+            if (auto* curDev = deviceManager_.getCurrentAudioDevice();
+                curDev != nullptr && (!curDev->isOpen() || !curDev->isPlaying())) {
+                scheduleDelayedDeviceReconcile();
+            }
+        }
+    }
+#else
+    (void)prevHoggedName;
+    (void)prevHoggedId;
+    nextStatus = ExclusiveOutputStatus::Unsupported;
+#endif
+
+    {
+        std::lock_guard<std::mutex> lock(deviceStateMutex_);
+        exclusiveOutputStatus_ = nextStatus;
+    }
+    if (notifyIfChanged && nextStatus != prevStatus && onAudioDeviceChanged) {
+        onAudioDeviceChanged();
+    }
+    return nextStatus;
+}
+
+bool AudioEngine::setExclusiveOutputEnabled(bool enabled) {
+    bool wasEnabled = false;
+    {
+        std::lock_guard<std::mutex> lock(deviceStateMutex_);
+        wasEnabled = exclusiveOutputEnabled_;
+        exclusiveOutputEnabled_ = enabled;
+    }
+    const ExclusiveOutputStatus status = applyExclusiveOutputToCurrentDevice(false);
+    if ((wasEnabled != enabled || status != ExclusiveOutputStatus::Off) && onAudioDeviceChanged) {
+        onAudioDeviceChanged();
+    }
+    return !enabled || (status == ExclusiveOutputStatus::Active);
+}
+
+bool AudioEngine::isExclusiveOutputEnabled() const {
+    std::lock_guard<std::mutex> lock(deviceStateMutex_);
+    return exclusiveOutputEnabled_;
+}
+
+bool AudioEngine::isExclusiveOutputActive() const {
+    std::lock_guard<std::mutex> lock(deviceStateMutex_);
+    return exclusiveOutputEnabled_ && exclusiveOutputStatus_ == ExclusiveOutputStatus::Active;
+}
+
+AudioEngine::ExclusiveOutputStatus AudioEngine::getExclusiveOutputStatus() const {
+    std::lock_guard<std::mutex> lock(deviceStateMutex_);
+    return exclusiveOutputStatus_;
+}
+
+std::string AudioEngine::getExclusiveOutputStatusText() const {
+    std::lock_guard<std::mutex> lock(deviceStateMutex_);
+    if (!exclusiveOutputEnabled_) {
+        return "Off - macOS alerts and other apps can share this output.";
+    }
+    switch (exclusiveOutputStatus_) {
+        case ExclusiveOutputStatus::Active:
+            return "Active (CoreAudio Hog Mode) - System alerts and other apps are blocked on this output.";
+        case ExclusiveOutputStatus::NoDevice:
+            return "Armed - will lock output exclusively once an audio device connects.";
+        case ExclusiveOutputStatus::BusyByOtherApp:
+            return "Another app currently holds exclusive control of this output device.";
+        case ExclusiveOutputStatus::Unsupported:
+            return "Not supported by this output device - macOS may still play alerts here.";
+        case ExclusiveOutputStatus::Off:
+        default:
+            return "Off - macOS alerts and other apps can share this output.";
+    }
+}
+
 bool AudioEngine::checkForAudioDeviceChanges(bool forceNotify) {
     if (!openAudioDevice_) return false;
     return reconcileAudioOutputDevice(forceNotify);
@@ -1129,8 +1512,12 @@ bool AudioEngine::openOutputDeviceByName(const std::string& deviceName, int pref
             activeCh = curDev->getOutputChannelNames().size();
         }
         currentOutputChannels_.store(std::max(1, activeCh), std::memory_order_relaxed);
+        applyExclusiveOutputToCurrentDevice(false);
         return true;
     }
+
+    // Release exclusive Hog Mode on any previous device before switching outputs
+    releaseExclusiveOutputLock();
 
     auto tryOpen = [&](bool useDefaultChannels) -> bool {
         juce::AudioDeviceManager::AudioDeviceSetup setup;
@@ -1157,6 +1544,7 @@ bool AudioEngine::openOutputDeviceByName(const std::string& deviceName, int pref
                 activeCh = dev->getOutputChannelNames().size();
             }
             currentOutputChannels_.store(std::max(1, activeCh), std::memory_order_relaxed);
+            applyExclusiveOutputToCurrentDevice(false);
             return true;
         }
         return false;
@@ -1231,8 +1619,12 @@ bool AudioEngine::reconcileAudioOutputDevice(bool forceNotify) {
             scheduleDelayedDeviceReconcile();
         }
     } else if (desiredName.empty() && curDev != nullptr) {
+        releaseExclusiveOutputLock();
         deviceManager_.closeAudioDevice();
     }
+
+    const ExclusiveOutputStatus prevExclusiveStatus = getExclusiveOutputStatus();
+    const ExclusiveOutputStatus newExclusiveStatus = applyExclusiveOutputToCurrentDevice(false);
 
     auto* finalDev = deviceManager_.getCurrentAudioDevice();
     const std::string newActiveName =
@@ -1247,7 +1639,7 @@ bool AudioEngine::reconcileAudioOutputDevice(bool forceNotify) {
         currentOutputChannels_.store(newActiveCh, std::memory_order_relaxed);
     }
 
-    bool changed = forceNotify;
+    bool changed = forceNotify || (newExclusiveStatus != prevExclusiveStatus);
     {
         std::lock_guard<std::mutex> lock(deviceStateMutex_);
         if (availableNames != lastKnownOutputDevices_ ||
@@ -2197,7 +2589,8 @@ void AudioEngine::skipSection(int delta) {
     const auto& targetSpan = sectionSpans_[static_cast<size_t>(nextQueued)];
     const int cueBar = ctx.boundaryBar - 1;
     if (cueBar >= 0) {
-        metronome_.setQueuedAnnouncementOverride(cueBar, (targetSpan.isCount || targetSpan.isPreSong) ? "" : targetSpan.normalizedKey);
+        const std::string cueKey = targetSpan.cueKey.empty() ? targetSpan.normalizedKey : targetSpan.cueKey;
+        metronome_.setQueuedAnnouncementOverride(cueBar, (targetSpan.isCount || targetSpan.isPreSong) ? "" : cueKey);
     } else {
         metronome_.clearQueuedAnnouncementOverride();
     }
@@ -2374,7 +2767,8 @@ void AudioEngine::toggleRepeatCurrentSection() {
     const auto& targetSpan = sectionSpans_[static_cast<size_t>(nextQueued)];
     const int cueBar = ctx.boundaryBar - 1;
     if (cueBar >= 0) {
-        metronome_.setQueuedAnnouncementOverride(cueBar, (targetSpan.isCount || targetSpan.isPreSong) ? "" : targetSpan.normalizedKey);
+        const std::string cueKey = targetSpan.cueKey.empty() ? targetSpan.normalizedKey : targetSpan.cueKey;
+        metronome_.setQueuedAnnouncementOverride(cueBar, (targetSpan.isCount || targetSpan.isPreSong) ? "" : cueKey);
     } else {
         metronome_.clearQueuedAnnouncementOverride();
     }
@@ -2421,7 +2815,8 @@ void AudioEngine::selectOrQueueSection(int sectionIndex) {
     const auto& targetSpan = sectionSpans_[static_cast<size_t>(nextQueued)];
     const int cueBar = ctx.boundaryBar - 1;
     if (cueBar >= 0) {
-        metronome_.setQueuedAnnouncementOverride(cueBar, (targetSpan.isCount || targetSpan.isPreSong) ? "" : targetSpan.normalizedKey);
+        const std::string cueKey = targetSpan.cueKey.empty() ? targetSpan.normalizedKey : targetSpan.cueKey;
+        metronome_.setQueuedAnnouncementOverride(cueBar, (targetSpan.isCount || targetSpan.isPreSong) ? "" : cueKey);
     } else {
         metronome_.clearQueuedAnnouncementOverride();
     }

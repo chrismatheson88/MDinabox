@@ -38,6 +38,10 @@ public:
     void refreshStageDisplayStatus();
     void addOptionalControlRow(ControlAction action);
     int getVisibleControlRowCount() const { return static_cast<int>(midiRows_.size()); }
+    bool isExclusiveOutputToggleOn() const { return exclusiveOutputToggle_.getToggleState(); }
+    void setExclusiveOutputToggleForTesting(bool enabled) {
+        exclusiveOutputToggle_.setToggleState(enabled, juce::sendNotificationSync);
+    }
     std::function<void()> onLibraryImported;
     std::function<void()> onStorageChanged;
     std::function<void()> onControlBindingsChanged;
@@ -78,6 +82,8 @@ private:
     std::vector<std::string> cachedOutputDeviceNames_;
     juce::TextButton refreshDevicesButton_{"Refresh"};
     juce::Label channelCountLabel_;
+    juce::ToggleButton exclusiveOutputToggle_{"Exclusive Output (Block System Sounds & Notifications)"};
+    juce::Label exclusiveOutputStatusLabel_;
 
     // Assets
     juce::Rectangle<int> audioAssetsCardBounds_;
@@ -189,6 +195,7 @@ private:
     void updateGuideVoiceStatusUi();
     void handlePreloadSelectedGuideVoice();
     void populateDevices();
+    void updateExclusiveOutputUi();
     void populateMidiInputs();
     void populateMidiProfiles();
     void populateAddControlDropdown();

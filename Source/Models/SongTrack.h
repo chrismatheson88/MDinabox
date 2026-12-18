@@ -9,8 +9,8 @@ struct SongTrack {
     std::optional<int64_t> id;
     std::string name;
     std::string filePath;
-    int outputChannel = 0; // 0-indexed
-    bool stereoOutput = true; // true = stereo pair [ch, ch+1] when stereo track; false = mono sum on single ch
+    int outputChannel = 1; // 0-indexed (default Ch 2 / Right; Click & Guide default to Ch 1 / Left)
+    bool stereoOutput = false; // default mono sum on Ch 2 (Right) until changed; true = stereo pair [ch, ch+1]
     float gain = 1.0f;
     bool muted = false;
     std::string trackKey;

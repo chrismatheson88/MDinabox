@@ -4325,6 +4325,318 @@ void testGoToClickSeamlessFadeAndBarEndSwitch() {
     fs::remove_all(tmpDir, ec);
 }
 
+void testDefaultSplitRoutingClickGuideLeftTracksRight() {
+    std::cout << "[Test] Default Split Routing (Click & Guide L / Ch 1, Tracks R / Ch 2)..." << std::endl;
+
+    using namespace tracks;
+    namespace fs = std::filesystem;
+
+    // 1. Default-constructed SongTrack routes to Ch 2 (Right, mono)
+    {
+        SongTrack defTrack;
+        require(defTrack.outputChannel == 1, "SongTrack defaults to Ch 2 (index 1 / Right)");
+        require(defTrack.stereoOutput == false, "SongTrack defaults to mono output on Ch 2 (Right)");
+    }
+
+    // 2. Fresh AudioEngine defaults Click & Guide to Ch 1 (index 0 / Left)
+    AudioEngine eng(false);
+    require(eng.getClickChannel() == 0, "AudioEngine Click channel defaults to Ch 1 (Left)");
+    require(eng.getGuideChannel() == 0, "AudioEngine Guide channel defaults to Ch 1 (Left)");
+
+    // 3. inspectAudioDirectory defaults both stereo and mono stems to Ch 2 (Right, mono)
+    const fs::path tmpDir = fs::temp_directory_path() / "mdinabox_default_split_routing_test";
+    std::error_code ec;
+    fs::remove_all(tmpDir, ec);
+    fs::create_directories(tmpDir, ec);
+
+    const fs::path stereoWav = tmpDir / "Keys.wav";
+    const fs::path monoWav = tmpDir / "Bass.wav";
+    {
+        juce::WavAudioFormat wavFormat;
+        auto writeTone = [&](const fs::path& p, int numCh) {
+            juce::File f(p.string());
+            f.deleteFile();
+            std::unique_ptr<juce::FileOutputStream> out(f.createOutputStream());
+            require(out != nullptr, "Created WAV output stream for routing test");
+            std::unique_ptr<juce::AudioFormatWriter> writer(
+                wavFormat.createWriterFor(out.get(), 44100.0, static_cast<unsigned int>(numCh), 16, {}, 0));
+            require(writer != nullptr, "Created WAV writer for routing test");
+            out.release();
+            juce::AudioBuffer<float> buf(numCh, 44100 * 4);
+            for (int ch = 0; ch < numCh; ++ch) {
+                float* d = buf.getWritePointer(ch);
+                for (int i = 0; i < buf.getNumSamples(); ++i) {
+                    d[i] = 0.5f * std::sin(2.0 * juce::MathConstants<double>::pi * 440.0 * static_cast<double>(i) / 44100.0);
+                }
+            }
+            writer->writeFromAudioSampleBuffer(buf, 0, buf.getNumSamples());
+        };
+        writeTone(stereoWav, 2);
+        writeTone(monoWav, 1);
+    }
+
+    auto insp = AudioAttachmentService::inspectAudioDirectory(tmpDir.string());
+    require(!insp.error.has_value(), "inspectAudioDirectory succeeded");
+    require(insp.tracks.size() == 2, "inspectAudioDirectory found both stems");
+    for (const auto& t : insp.tracks) {
+        require(t.outputChannel == 1, "Inspected track '" + t.name + "' defaults to Ch 2 (Right)");
+        require(t.stereoOutput == false, "Inspected track '" + t.name + "' defaults to mono on Ch 2 (Right)");
+    }
+
+    // 4. Headless 2-channel playback: Click/Guide on L (ch 0), Tracks on R (ch 1)
+    eng.setMasterGain(1.0f);
+    eng.setClickGain(1.0f);
+    eng.setGuideGain(1.0f);
+
+    Song song;
+    song.id = 8801;
+    song.title = "SplitDefaultTest";
+    song.tempo = 120;
+    song.key = "C";
+    song.timeSignature = "4/4";
+    song.tracks = insp.tracks;
+    SongSection s1;
+    s1.name = "Verse";
+    s1.lengthBars = 4;
+    s1.orderIndex = 0;
+    song.sections.push_back(s1);
+
+    eng.setClickLoopMode(false);
+    eng.setUseTracks(true);
+    eng.loadSong(song);
+    waitForTracksLoaded(eng);
+    eng.play();
+
+    auto renderStereoPeak = [&](int frames, float& peakL, float& peakR) {
+        peakL = 0.0f;
+        peakR = 0.0f;
+        const int block = 256;
+        std::vector<float> b0(block, 0.0f), b1(block, 0.0f);
+        float* chans[2] = { b0.data(), b1.data() };
+        juce::AudioIODeviceCallbackContext ctx{};
+        int rem = frames;
+        while (rem > 0) {
+            const int n = std::min(block, rem);
+            eng.audioDeviceIOCallbackWithContext(nullptr, 0, chans, 2, n, ctx);
+            for (int i = 0; i < n; ++i) {
+                peakL = std::max(peakL, std::abs(b0[i]));
+                peakR = std::max(peakR, std::abs(b1[i]));
+            }
+            rem -= n;
+        }
+    };
+
+    // During 2-bar count-in (44100 * 4 frames at 120 BPM): Click & Guide play on L only; R is silent
+    float countInL = 0.0f, countInR = 0.0f;
+    renderStereoPeak(44100 * 4 - 256, countInL, countInR);
+    require(countInL > 0.05f, "Count-in Click/Guide heard on L (Ch 1)");
+    require(countInR < 1e-5f, "Count-in leaves R (Ch 2) completely silent");
+
+    // Mute click & guide during musical playback to isolate audio tracks -> heard on R only
+    eng.setClickGain(0.0f);
+    eng.setGuideGain(0.0f);
+    float tracksL = 0.0f, tracksR = 0.0f;
+    renderStereoPeak(44100 / 2, tracksL, tracksR);
+    require(tracksL < 1e-5f, "Default-routed audio tracks leave L (Ch 1) silent");
+    require(tracksR > 0.05f, "Default-routed audio tracks play on R (Ch 2)");
+
+    // Changing a stereo track to Stereo Ch 1-2 moves it onto both L and R
+    eng.setTrackOutputChannel(0, 0, true);
+    eng.setTrackOutputChannel(1, 0, true);
+    float stereoL = 0.0f, stereoR = 0.0f;
+    renderStereoPeak(44100 / 4, stereoL, stereoR);
+    require(stereoL > 0.05f && stereoR > 0.05f, "Overriding track routing to Stereo Ch 1-2 outputs on both L and R");
+
+    eng.stop();
+    fs::remove_all(tmpDir, ec);
+}
+
+void testExclusiveOutputHogModeStateAndPersistence() {
+    std::cout << "[Test] Exclusive Output (CoreAudio Hog Mode) State, Settings UI & Persistence..." << std::endl;
+
+    using namespace tracks;
+    namespace fs = std::filesystem;
+
+    const fs::path tmpDir = fs::temp_directory_path() / "mdinabox_exclusive_output_test";
+    std::error_code ec;
+    fs::remove_all(tmpDir, ec);
+    fs::create_directories(tmpDir, ec);
+    const std::string dbPath = (tmpDir / "test.sqlite3").string();
+
+    // 1. Fresh AudioEngine defaults to Exclusive Output OFF
+    {
+        DatabaseService db(dbPath);
+        AudioEngine eng(false);
+        ControlSurfaceService cs(db, false);
+        require(!eng.isExclusiveOutputEnabled(), "Exclusive output defaults to OFF");
+        require(!eng.isExclusiveOutputActive(), "Exclusive output not active when OFF");
+        require(eng.getExclusiveOutputStatus() == AudioEngine::ExclusiveOutputStatus::Off,
+                "Status is Off initially");
+
+        int deviceChangedCount = 0;
+        eng.onAudioDeviceChanged = [&]() { ++deviceChangedCount; };
+
+        SettingsView settings(db, eng, cs, nullptr);
+        settings.setBounds(0, 0, 900, 700);
+        require(!settings.isExclusiveOutputToggleOn(), "SettingsView toggle starts OFF");
+
+        // Toggle ON via SettingsView -> persists to DB and activates on AudioEngine
+        settings.setExclusiveOutputToggleForTesting(true);
+        require(eng.isExclusiveOutputEnabled(), "AudioEngine exclusive output enabled after toggle ON");
+        require(eng.isExclusiveOutputActive(), "AudioEngine exclusive output active in headless mode");
+        require(db.getAppSetting("audio.exclusive_output", "0") == "1",
+                "audio.exclusive_output persisted as 1 in DB");
+        require(deviceChangedCount >= 1, "onAudioDeviceChanged notified when enabling exclusive output");
+        require(eng.getExclusiveOutputStatusText().find("Hog Mode") != std::string::npos,
+                "Active status text mentions CoreAudio Hog Mode");
+
+        // Toggle OFF -> persists 0 and deactivates
+        settings.setExclusiveOutputToggleForTesting(false);
+        require(!eng.isExclusiveOutputEnabled() && !eng.isExclusiveOutputActive(),
+                "AudioEngine exclusive output disabled after toggle OFF");
+        require(db.getAppSetting("audio.exclusive_output", "1") == "0",
+                "audio.exclusive_output persisted as 0 in DB");
+
+        // Re-enable before closing so we can verify reload on restart
+        settings.setExclusiveOutputToggleForTesting(true);
+        require(db.getAppSetting("audio.exclusive_output", "0") == "1",
+                "audio.exclusive_output re-saved as 1");
+    }
+
+    // 2. Restarting with persisted DB restores Exclusive Output ON automatically
+    {
+        DatabaseService db(dbPath);
+        AudioEngine eng(false);
+        ControlSurfaceService cs(db, false);
+        SettingsView settings(db, eng, cs, nullptr);
+        require(eng.isExclusiveOutputEnabled(), "Restarted engine restored Exclusive Output ON from DB");
+        require(eng.isExclusiveOutputActive(), "Restarted engine reports Exclusive Output Active");
+        require(settings.isExclusiveOutputToggleOn(), "SettingsView toggle synced ON after restart");
+    }
+
+    // 3. Header status pills jump directly to their corresponding Settings sub-tab
+    {
+        MainComponent mainComp(dbPath, /*headless=*/true);
+        mainComp.setBounds(0, 0, 1280, 820);
+        mainComp.resized();
+
+        auto findPill = [&](const juce::String& name) -> juce::Button* {
+            for (auto* child : mainComp.getChildren()) {
+                if (auto* btn = dynamic_cast<juce::Button*>(child); btn != nullptr && btn->getName() == name) {
+                    return btn;
+                }
+            }
+            return nullptr;
+        };
+
+        auto* audioPill = findPill("Audio Status");
+        auto* midiPill = findPill("MIDI Status");
+        auto* storagePill = findPill("Storage Status");
+        auto* stagePill = findPill("Stage Display");
+        require(audioPill && midiPill && storagePill && stagePill, "Found all 4 top header status pills");
+        require(audioPill->onClick && midiPill->onClick && storagePill->onClick && stagePill->onClick,
+                "All 4 top header status pills have click handlers");
+
+        // Start on Library tab, click MIDI -> opens Settings -> MIDI & Shortcuts
+        mainComp.switchView(MainComponent::ActiveView::Library);
+        midiPill->onClick();
+        require(mainComp.getActiveView() == MainComponent::ActiveView::Settings, "MIDI pill switches to Settings");
+        require(mainComp.getSettingsView()->getActiveTab() == SettingsView::SettingsTab::MidiAndShortcuts,
+                "MIDI pill selects MIDI & Shortcuts tab");
+
+        // Switch back to Play Live, click Storage -> opens Settings -> Storage & Backup
+        mainComp.switchView(MainComponent::ActiveView::OpenSet);
+        storagePill->onClick();
+        require(mainComp.getActiveView() == MainComponent::ActiveView::Settings, "Storage pill switches to Settings");
+        require(mainComp.getSettingsView()->getActiveTab() == SettingsView::SettingsTab::StorageAndBackup,
+                "Storage pill selects Storage & Backup tab");
+
+        // Click Stage Display pill -> selects Stage Display tab
+        mainComp.switchView(MainComponent::ActiveView::OpenSet);
+        stagePill->onClick();
+        require(mainComp.getActiveView() == MainComponent::ActiveView::Settings, "Stage pill switches to Settings");
+        require(mainComp.getSettingsView()->getActiveTab() == SettingsView::SettingsTab::StageDisplay,
+                "Stage pill selects Stage Display tab");
+
+        // Click Audio pill while on Stage Display -> switches directly to Audio tab
+        audioPill->onClick();
+        require(mainComp.getActiveView() == MainComponent::ActiveView::Settings, "Audio pill stays in Settings");
+        require(mainComp.getSettingsView()->getActiveTab() == SettingsView::SettingsTab::Audio,
+                "Audio pill selects Audio tab");
+    }
+
+    // 4. Duplicate Arrangement seed preserves everything, clears DB IDs, and appends " copy"
+    {
+        SongArrangement orig;
+        orig.id = 77;
+        orig.name = "Full Band";
+        orig.tempo = 78;
+        orig.key = "Bb";
+        orig.timeSignature = "6/8";
+        orig.clickAccent = false;
+        orig.clickEighths = true;
+        orig.clickSixteenths = true;
+        orig.clickEighthsGain = 0.75f;
+        orig.clickSixteenthsGain = 0.55f;
+        orig.audioAnchorSeconds = 1.825;
+        orig.audioAnchorBar = 2;
+
+        SongTrack tr;
+        tr.id = 901;
+        tr.name = "Drums";
+        tr.filePath = "1_Song/77_Full_Band/tracks/Drums.flac";
+        tr.outputChannel = 2;
+        tr.stereoOutput = true;
+        tr.gain = 0.85f;
+        tr.muted = true;
+        tr.numChannels = 2;
+        orig.tracks.push_back(tr);
+
+        SongSection sec;
+        sec.id = 401;
+        sec.name = "Bridge";
+        sec.lengthBars = 8;
+        sec.orderIndex = 0;
+        sec.clickEighths = 1;
+        sec.clickSixteenths = 0;
+        orig.sections.push_back(sec);
+
+        TempoPoint tp;
+        tp.id = 501;
+        tp.bar = 5;
+        tp.beat = 1.0;
+        tp.bpm = 84.0;
+        tp.rampBars = 2.0;
+        tp.timeSignature = "4/4";
+        orig.tempoPoints.push_back(tp);
+
+        SongArrangement dup = LibraryView::makeDuplicateArrangementSeed(orig);
+        require(!dup.id.has_value(), "Duplicate arrangement seed clears arrangement DB id");
+        require(dup.name == "Full Band copy", "Duplicate arrangement appends ' copy' to name");
+        require(dup.tempo == 78 && dup.key == "Bb" && dup.timeSignature == "6/8",
+                "Duplicate arrangement preserves tempo, key, and time signature");
+        require(!dup.clickAccent && dup.clickEighths && dup.clickSixteenths &&
+                    std::abs(dup.clickEighthsGain - 0.75f) < 1e-4f &&
+                    std::abs(dup.clickSixteenthsGain - 0.55f) < 1e-4f,
+                "Duplicate arrangement preserves click accent/subdivision settings");
+        require(std::abs(dup.audioAnchorSeconds - 1.825) < 1e-6 && dup.audioAnchorBar == 2,
+                "Duplicate arrangement preserves Beat Grid anchor");
+        require(dup.tracks.size() == 1 && !dup.tracks[0].id.has_value() &&
+                    dup.tracks[0].name == "Drums" && dup.tracks[0].outputChannel == 2 &&
+                    dup.tracks[0].stereoOutput && dup.tracks[0].muted,
+                "Duplicate arrangement preserves tracks with cleared DB id");
+        require(dup.sections.size() == 1 && !dup.sections[0].id.has_value() &&
+                    dup.sections[0].name == "Bridge" && dup.sections[0].clickEighths == 1 &&
+                    dup.sections[0].clickSixteenths == 0,
+                "Duplicate arrangement preserves sections and click overrides with cleared DB id");
+        require(dup.tempoPoints.size() == 1 && !dup.tempoPoints[0].id.has_value() &&
+                    dup.tempoPoints[0].bar == 5 && dup.tempoPoints[0].timeSignature == "4/4",
+                "Duplicate arrangement preserves tempo & meter map with cleared DB id");
+    }
+
+    fs::remove_all(tmpDir, ec);
+}
+
 } // namespace
 
 int main() {
@@ -4337,6 +4649,8 @@ int main() {
         testAudioOutputDeviceHotPlugPolicy();
         testPlayLiveTimeSignatureReadOnlyWithMeterChanges();
         testGoToClickSeamlessFadeAndBarEndSwitch();
+        testDefaultSplitRoutingClickGuideLeftTracksRight();
+        testExclusiveOutputHogModeStateAndPersistence();
         testOpenSetViewOverridesSaveToLibraryAndAppend();
         testHeadlessAudioEngineBackToStartAndFadeOut();
         testAudioEngineMultiTrackRoutingPitchAndTempoStretch();

@@ -306,6 +306,13 @@ MainComponent::MainComponent(const std::string& dbPathOverride, bool headless) {
             audioEngine_->setFollowSystemDefaultOutput(true);
         }
     }
+    {
+        const std::string exclVal = db_->getAppSetting("audio.exclusive_output", "0");
+        const bool exclOn = (exclVal == "1" || exclVal == "true");
+        if (exclOn) {
+            audioEngine_->setExclusiveOutputEnabled(true);
+        }
+    }
 
     // Keyboard & MIDI Controller Service
     controlSurface_ = std::make_unique<ControlSurfaceService>(*db_, !headless);
@@ -339,15 +346,22 @@ MainComponent::MainComponent(const std::string& dbPathOverride, bool headless) {
     setupNavTab(navOpenSetButton_, "Play Live", AppTheme::tabLiveAccent, AppTheme::pageBgLive, ActiveView::OpenSet);
     setupNavTab(navSettingsButton_, "Settings", AppTheme::tabSettingsAccent, AppTheme::pageBgSettings, ActiveView::Settings);
 
-    auto setupStatusPill = [this](std::unique_ptr<HardwareStatusPill>& pill, const juce::String& name) {
+    auto setupStatusPill = [this](std::unique_ptr<HardwareStatusPill>& pill,
+                                  const juce::String& name,
+                                  SettingsView::SettingsTab targetTab) {
         pill = std::make_unique<HardwareStatusPill>(name);
-        pill->onClick = [this]() { switchView(ActiveView::Settings); };
+        pill->onClick = [this, targetTab]() {
+            switchView(ActiveView::Settings);
+            if (settingsView_) {
+                settingsView_->selectTab(targetTab);
+            }
+        };
         addAndMakeVisible(pill.get());
     };
-    setupStatusPill(audioStatusPill_, "Audio Status");
-    setupStatusPill(midiStatusPill_, "MIDI Status");
-    setupStatusPill(storageStatusPill_, "Storage Status");
-    setupStatusPill(stageStatusPill_, "Stage Display");
+    setupStatusPill(audioStatusPill_, "Audio Status", SettingsView::SettingsTab::Audio);
+    setupStatusPill(midiStatusPill_, "MIDI Status", SettingsView::SettingsTab::MidiAndShortcuts);
+    setupStatusPill(storageStatusPill_, "Storage Status", SettingsView::SettingsTab::StorageAndBackup);
+    setupStatusPill(stageStatusPill_, "Stage Display", SettingsView::SettingsTab::StageDisplay);
     stageStatusPill_->setVisible(false);
 
     // Initialize Network Stage Display server (LAN read-only views & printable /help manual)
@@ -1024,13 +1038,18 @@ void MainComponent::updateHardwareStatusPills() {
                                        ? (juce::String(sr / 1000.0, (std::fmod(sr, 1000.0) < 1.0) ? 0 : 1) + "k")
                                        : juce::String(static_cast<int>(sr));
             juce::String shortName = (devName.length() > 20) ? (devName.substring(0, 18) + "..") : devName;
-            juce::String pillText = shortName + " - " + srLabel;
+            const bool exclActive = audioEngine_->isExclusiveOutputActive();
+            juce::String pillText = shortName + " - " + srLabel + (exclActive ? " [Excl]" : "");
             juce::String tip = "Audio Output: " + devName + " (" + juce::String(ch) + " ch, " +
-                               juce::String(static_cast<int>(std::llround(sr))) + " Hz) - Click to open Settings";
+                               juce::String(static_cast<int>(std::llround(sr))) + " Hz)";
+            if (audioEngine_->isExclusiveOutputEnabled()) {
+                tip += "\nExclusive Output: " + juce::String::fromUTF8(audioEngine_->getExclusiveOutputStatusText().c_str());
+            }
+            tip += "\nClick to open Audio Settings";
             audioStatusPill_->setStatus(pillText, AppTheme::accentGreen, tip, false);
         } else {
             audioStatusPill_->setStatus("No Audio Device", AppTheme::warningAmber,
-                                        "No active audio output device - Click to configure in Settings", true);
+                                        "No active audio output device - Click to open Audio Settings", true);
         }
     }
 
@@ -1038,18 +1057,18 @@ void MainComponent::updateHardwareStatusPills() {
         const std::string sel = controlSurface_->getSelectedMidiInputIdentifier();
         if (sel.empty()) {
             midiStatusPill_->setStatus("MIDI Off", AppTheme::textMuted,
-                                       "MIDI input is disabled - Click to configure in Settings", false);
+                                       "MIDI input is disabled - Click to open MIDI & Shortcuts Settings", false);
         } else {
             const int activeCount = controlSurface_->getActiveMidiInputCount();
             if (activeCount > 0) {
                 juce::String txt = (activeCount == 1) ? "MIDI Ready" : ("MIDI (" + juce::String(activeCount) + ")");
                 midiStatusPill_->setStatus(txt, AppTheme::accentGreen,
                                            juce::String(activeCount) + (activeCount == 1 ? " MIDI controller connected" : " MIDI controllers connected") +
-                                               " - Click to open Settings",
+                                               " - Click to open MIDI & Shortcuts Settings",
                                            false);
             } else {
                 midiStatusPill_->setStatus("No MIDI", AppTheme::textMuted,
-                                           "No MIDI controllers detected - Click to configure in Settings", false);
+                                           "No MIDI controllers detected - Click to open MIDI & Shortcuts Settings", false);
             }
         }
     }
@@ -1063,16 +1082,16 @@ void MainComponent::updateHardwareStatusPills() {
         const bool prevWarn = storageStatusPill_->isWarning();
         if (!avail) {
             storageStatusPill_->setStatus("Drive Missing", AppTheme::warningAmber,
-                                          "Audio storage drive is disconnected: " + rootPath + " - Click to open Settings", true);
+                                          "Audio storage drive is disconnected: " + rootPath + " - Click to open Storage & Backup Settings", true);
         } else if (!chordAvail) {
             storageStatusPill_->setStatus("Charts Missing", AppTheme::warningAmber,
-                                          "Chord sheets folder is disconnected: " + chordRootPath + " - Click to open Settings", true);
+                                          "Chord sheets folder is disconnected: " + chordRootPath + " - Click to open Storage & Backup Settings", true);
         } else if (isCustom) {
             storageStatusPill_->setStatus("External Audio", AppTheme::accentGreen,
-                                          "External audio storage ready: " + rootPath + " | Chord sheets: " + chordRootPath + " - Click to open Settings", false);
+                                          "External audio storage ready: " + rootPath + " | Chord sheets: " + chordRootPath + " - Click to open Storage & Backup Settings", false);
         } else {
             storageStatusPill_->setStatus("Local Audio", AppTheme::primaryBlue.brighter(0.25f),
-                                          "Audio storage: " + rootPath + " | Chord sheets: " + chordRootPath + " - Click to open Settings", false);
+                                          "Audio storage: " + rootPath + " | Chord sheets: " + chordRootPath + " - Click to open Storage & Backup Settings", false);
         }
         if (prevWarn != storageStatusPill_->isWarning()) {
             layoutNeeded = true;
@@ -1090,7 +1109,7 @@ void MainComponent::updateHardwareStatusPills() {
             const juce::String tip = "Network Stage Display running at " +
                 juce::String(stageDisplayServer_->getBaseUrl()) + " (" +
                 juce::String(clients) + (clients == 1 ? " viewer connected" : " viewers connected") +
-                ") - Click to configure in Settings";
+                ") - Click to open Stage Display Settings";
             stageStatusPill_->setStatus(lbl, AppTheme::tabLiveAccent.brighter(0.25f), tip, false);
         }
         if (prevVis != stageOn) {

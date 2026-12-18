@@ -604,10 +604,10 @@ void runDatabaseTests() {
             tracks::TempoPoint{ std::nullopt, 13, 3.0, 110.0, 0.0, 3, "" }     // Tempo-only step
         };
         arr.sections = {
-            tracks::SongSection{ std::nullopt, "Intro", 4, 0, 1, 0 },   // +8ths
-            tracks::SongSection{ std::nullopt, "Chorus", 8, 1, -1, -1 }, // Default
-            tracks::SongSection{ std::nullopt, "Bridge", 4, 2, 0, 1 },  // +16ths
-            tracks::SongSection{ std::nullopt, "Outro", 4, 3, 0, 0 }    // Forced Quarter
+            tracks::SongSection{ std::nullopt, "Intro", 4, 0, 1, 0, "" },             // +8ths
+            tracks::SongSection{ std::nullopt, "Chorus", 8, 1, -1, -1, "drop down" }, // Direction text
+            tracks::SongSection{ std::nullopt, "Bridge", 4, 2, 0, 1, "drums in" },    // +16ths + Direction
+            tracks::SongSection{ std::nullopt, "Outro", 4, 3, 0, 0, "" }              // Forced Quarter
         };
         meterSong.arrangements.push_back(arr);
 
@@ -624,11 +624,11 @@ void runDatabaseTests() {
         require(reloaded.has_value() && reloaded->arrangements.size() == 1, "reloaded meterSong");
         const auto& secs = reloaded->arrangements[0].sections;
         require(secs.size() == 4 &&
-                    secs[0].clickEighths == 1 && secs[0].clickSixteenths == 0 &&
-                    secs[1].clickEighths == -1 && secs[1].clickSixteenths == -1 &&
-                    secs[2].clickEighths == 0 && secs[2].clickSixteenths == 1 &&
-                    secs[3].clickEighths == 0 && secs[3].clickSixteenths == 0,
-                "per-section clickEighths/clickSixteenths persisted and reloaded cleanly");
+                    secs[0].clickEighths == 1 && secs[0].clickSixteenths == 0 && secs[0].direction.empty() &&
+                    secs[1].clickEighths == -1 && secs[1].clickSixteenths == -1 && secs[1].direction == "drop down" &&
+                    secs[2].clickEighths == 0 && secs[2].clickSixteenths == 1 && secs[2].direction == "drums in" &&
+                    secs[3].clickEighths == 0 && secs[3].clickSixteenths == 0 && secs[3].direction.empty(),
+                "per-section clickEighths/clickSixteenths and direction persisted and reloaded cleanly");
         const auto& pts = reloaded->arrangements[0].tempoPoints;
         require(pts.size() == 4, "all 4 tempo/meter points persisted including meter-only rows");
         require(pts[0].bar == 5 && !pts[0].hasTempoChange() && pts[0].hasTimeSignatureChange() && pts[0].timeSignature == "2/4",
@@ -650,8 +650,11 @@ void runDatabaseTests() {
                 foundInList = true;
                 require(s.arrangements.size() == 1 && s.arrangements[0].tempoPoints.size() == 4 &&
                             s.arrangements[0].tempoPoints[0].timeSignature == "2/4" &&
-                            s.arrangements[0].tempoPoints[2].timeSignature == "6/8",
-                        "listSongs() preserves meter-only and combined tempo/meter rows");
+                            s.arrangements[0].tempoPoints[2].timeSignature == "6/8" &&
+                            s.arrangements[0].sections.size() == 4 &&
+                            s.arrangements[0].sections[1].direction == "drop down" &&
+                            s.arrangements[0].sections[2].direction == "drums in",
+                        "listSongs() preserves meter-only, combined tempo/meter, and section direction rows");
             }
         }
         require(foundInList, "meterSong found in listSongs()");

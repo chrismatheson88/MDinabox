@@ -174,6 +174,8 @@ private:
     void syncEffectiveSubdivisionAtomicsForBar(int bar);
     int overrideAnnouncementBar_ = -1;
     std::string overrideAnnouncementKey_;
+    int activeSectionCueBar_ = -1;
+    int64_t activeSectionCueEndFrame_ = -1;
     bool suppressGuideCues_ = false;
     bool useSectionCountIn_ = false;
     int leadingCountBars_ = 0;

@@ -15,6 +15,8 @@ struct SectionSpan {
     int startBar = 0; // Metronome bar index (inclusive)
     int endBar = 0;   // Metronome bar index (exclusive)
     bool isPreSong = false;
+    std::string direction;
+    std::string cueKey;
 };
 
 struct SectionContext {
@@ -55,6 +57,9 @@ inline int duplicateSectionAt(std::vector<SongSection>& sections, int index) {
     SongSection copy;
     copy.name = sections[static_cast<size_t>(index)].name;
     copy.lengthBars = std::max(1, sections[static_cast<size_t>(index)].lengthBars);
+    copy.clickEighths = sections[static_cast<size_t>(index)].clickEighths;
+    copy.clickSixteenths = sections[static_cast<size_t>(index)].clickSixteenths;
+    copy.direction = sections[static_cast<size_t>(index)].direction;
     const int insertIdx = index + 1;
     sections.insert(sections.begin() + insertIdx, std::move(copy));
     for (size_t i = 0; i < sections.size(); ++i) {
@@ -105,6 +110,8 @@ inline std::vector<SectionSpan> buildSectionSpans(const std::vector<SongSection>
         SectionSpan span;
         span.name = sec.name;
         span.normalizedKey = sec.normalizedKey();
+        span.direction = sec.trimmedDirection();
+        span.cueKey = sec.guideCueKey();
         span.isCount = sec.isCountSection();
         span.isPreSong = sec.isPreSongSection();
         span.startBar = cursorBar;

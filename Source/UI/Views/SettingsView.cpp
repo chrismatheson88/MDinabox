@@ -395,6 +395,21 @@ SettingsView::SettingsView(DatabaseService& db,
     channelCountLabel_.setColour(juce::Label::textColourId, AppTheme::accentGreen);
     addAndMakeVisible(channelCountLabel_);
 
+    exclusiveOutputToggle_.setWantsKeyboardFocus(false);
+    exclusiveOutputToggle_.setTooltip("Uses macOS CoreAudio Hog Mode to take exclusive control of the active output device, blocking Messages, system alerts, and other apps from playing through your live outputs.");
+    exclusiveOutputToggle_.onClick = [this]() {
+        const bool enabled = exclusiveOutputToggle_.getToggleState();
+        saveSetting("audio.exclusive_output", enabled ? "1" : "0");
+        audioEngine_.setExclusiveOutputEnabled(enabled);
+        updateExclusiveOutputUi();
+    };
+    addAndMakeVisible(exclusiveOutputToggle_);
+
+    exclusiveOutputStatusLabel_.setFont(juce::FontOptions(10.5f));
+    exclusiveOutputStatusLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
+    exclusiveOutputStatusLabel_.setJustificationType(juce::Justification::centredLeft);
+    addAndMakeVisible(exclusiveOutputStatusLabel_);
+
     // Assets section
     setupSection(assetsSectionLabel_);
 
@@ -820,6 +835,8 @@ void SettingsView::updateTabVisibility() {
     deviceBox_.setVisible(showAudio);
     refreshDevicesButton_.setVisible(showAudio);
     channelCountLabel_.setVisible(showAudio);
+    exclusiveOutputToggle_.setVisible(showAudio);
+    exclusiveOutputStatusLabel_.setVisible(showAudio);
     assetsSectionLabel_.setVisible(showAudio);
     clickSoundLabel_.setVisible(showAudio);
     clickSoundBox_.setVisible(showAudio);
@@ -1099,6 +1116,27 @@ void SettingsView::populateDevices() {
         channelCountLabel_.setText("Available Channels: " + juce::String(chCount),
                                    juce::dontSendNotification);
     }
+
+    updateExclusiveOutputUi();
+}
+
+void SettingsView::updateExclusiveOutputUi() {
+    const bool enabled = audioEngine_.isExclusiveOutputEnabled();
+    exclusiveOutputToggle_.setToggleState(enabled, juce::dontSendNotification);
+
+    const auto status = audioEngine_.getExclusiveOutputStatus();
+    juce::Colour col = AppTheme::textMuted;
+    if (enabled) {
+        if (status == AudioEngine::ExclusiveOutputStatus::Active) {
+            col = AppTheme::accentGreen;
+        } else {
+            col = AppTheme::warningAmber;
+        }
+    }
+    exclusiveOutputStatusLabel_.setColour(juce::Label::textColourId, col);
+    exclusiveOutputStatusLabel_.setText(
+        juce::String::fromUTF8(audioEngine_.getExclusiveOutputStatusText().c_str()),
+        juce::dontSendNotification);
 }
 
 void SettingsView::applySavedChannelRouting() {
@@ -1377,6 +1415,13 @@ void SettingsView::updateMidiStatusLabel(const std::string& activityOverride) {
 }
 
 void SettingsView::refreshSettings() {
+    {
+        const std::string exclVal = db_.getAppSetting("audio.exclusive_output", "0");
+        const bool wantExcl = (exclVal == "1" || exclVal == "true");
+        if (wantExcl != audioEngine_.isExclusiveOutputEnabled()) {
+            audioEngine_.setExclusiveOutputEnabled(wantExcl);
+        }
+    }
     populateDevices();
     applySavedChannelRouting();
     keyboardShortcutsToggle_.setToggleState(controlSurface_.isKeyboardShortcutsEnabled(), juce::dontSendNotification);
@@ -2561,7 +2606,7 @@ void SettingsView::resized() {
         auto col = fullArea.withWidth(std::min(760, fullArea.getWidth()));
 
         // Card 1: Audio Output Device
-        audioDeviceCardBounds_ = col.removeFromTop(std::min(108, col.getHeight()));
+        audioDeviceCardBounds_ = col.removeFromTop(std::min(156, col.getHeight()));
         {
             auto card = audioDeviceCardBounds_.reduced(16, 12);
             deviceSectionLabel_.setBounds(card.removeFromTop(20));
@@ -2573,6 +2618,10 @@ void SettingsView::resized() {
             deviceBox_.setBounds(dRow);
             card.removeFromTop(6);
             channelCountLabel_.setBounds(card.removeFromTop(18));
+            card.removeFromTop(6);
+            exclusiveOutputToggle_.setBounds(card.removeFromTop(24));
+            card.removeFromTop(2);
+            exclusiveOutputStatusLabel_.setBounds(card.removeFromTop(18));
         }
 
         col.removeFromTop(14);

@@ -460,8 +460,8 @@ AudioDirectoryInspectionResult AudioAttachmentService::inspectAudioDirectory(con
         SongTrack track;
         track.name = file.stem().string();
         track.filePath = fs::absolute(file).string();
-        track.outputChannel = 0; // Default to Ch 1 (or Stereo Ch 1-2 for stereo files)
-        track.stereoOutput = (numChannels >= 2);
+        track.outputChannel = 1; // Default to Ch 2 (Right) until changed; Click & Guide default to Ch 1 (Left)
+        track.stereoOutput = false;
         track.gain = 1.0f;
         track.muted = false;
         track.numChannels = numChannels;

@@ -46,9 +46,27 @@ struct SongSection {
     // Per-section click subdivision overrides: -1 = inherit arrangement default, 0 = force off, 1 = force on
     int clickEighths = -1;
     int clickSixteenths = -1;
+    // Optional free-text spoken direction announced after section name (e.g. "drop down" -> "Chorus, drop down")
+    std::string direction;
 
     bool hasClickSubdivisionOverride() const {
         return clickEighths >= 0 || clickSixteenths >= 0;
+    }
+
+    static std::string trimDirectionText(const std::string& raw) {
+        size_t start = 0;
+        while (start < raw.size() && std::isspace(static_cast<unsigned char>(raw[start]))) {
+            ++start;
+        }
+        size_t end = raw.size();
+        while (end > start && std::isspace(static_cast<unsigned char>(raw[end - 1]))) {
+            --end;
+        }
+        return raw.substr(start, end - start);
+    }
+
+    std::string trimmedDirection() const {
+        return trimDirectionText(direction);
     }
 
     static std::string normalizeSectionName(const std::string& raw) {
@@ -74,6 +92,21 @@ struct SongSection {
 
     std::string normalizedKey() const {
         return normalizeSectionName(name);
+    }
+
+    // Guide cue lookup key combining section name and optional direction (preserves normalizedKey() for ChordPro matching)
+    std::string guideCueKey() const {
+        const std::string base = normalizedKey();
+        if (base.empty()) return "";
+        const std::string dirNorm = normalizeSectionName(direction);
+        if (dirNorm.empty()) return base;
+        return base + " | " + dirNorm;
+    }
+
+    std::string spokenCueText() const {
+        const std::string dir = trimmedDirection();
+        if (dir.empty()) return name;
+        return name + ", " + dir;
     }
 
     bool isCountSection() const {

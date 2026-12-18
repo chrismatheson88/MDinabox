@@ -47,6 +47,7 @@ public:
     bool openEditArrangementDialogForSong(int64_t songId,
                                           std::optional<int64_t> arrangementId,
                                           std::function<void()> onSaved = nullptr);
+    static SongArrangement makeDuplicateArrangementSeed(const SongArrangement& source);
 
     std::function<void(const Song&)> onSongLoadedForPlayback;
     std::function<void(int64_t)> onSongAddedToSetlist;
@@ -128,6 +129,7 @@ private:
     juce::ComboBox arrangementPicker_;
     juce::TextButton attachFolderButton_{"Add Arrangement"};
     juce::TextButton editArrangementButton_{"Edit Arrangement"};
+    juce::TextButton duplicateArrangementButton_{"Duplicate Arrangement"};
     juce::TextButton removeArrangementButton_{"Delete Arrangement"};
     juce::Label attachmentStatusLabel_;
     juce::TextEditor attachmentWarningBox_;
@@ -161,9 +163,12 @@ private:
     void setAttachmentWarning(const juce::String& warningText);
     void rebuildTrackWidgets();
     void saveCurrentSong(bool refreshTrackPanel = false, bool forceFallbackForEmptyFields = false);
-    void openArrangementDialog(std::optional<int> editIndex, std::function<void()> onSaved = nullptr);
+    void openArrangementDialog(std::optional<int> editIndex,
+                               std::function<void()> onSaved = nullptr,
+                               std::optional<int> duplicateFromIndex = std::nullopt);
     void handleChooseFolder();
     void handleEditArrangement();
+    void handleDuplicateArrangement();
     void handleRemoveArrangement();
     class RowAddToSetOverlay;
 

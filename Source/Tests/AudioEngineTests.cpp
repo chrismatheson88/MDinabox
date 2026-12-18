@@ -3553,6 +3553,158 @@ void testPerSectionClickSubdivisions() {
     std::cout << "[Test] Per-Section Click Subdivisions verified!" << std::endl;
 }
 
+void testSectionDirectionAnnouncementAndCountFit() {
+    std::cout << "[Test] Section Direction Announcements & Adaptive Count-In Fit..." << std::endl;
+    using namespace tracks;
+    auto require = [](bool cond, const std::string& msg) {
+        if (!cond) throw std::runtime_error("SectionDirection test failed: " + msg);
+    };
+
+    // 1. Model helpers: direction combines into guideCueKey & spokenCueText without breaking normalizedKey()
+    {
+        SongSection s;
+        s.name = "Chorus";
+        s.direction = "  drop down  ";
+        require(s.normalizedKey() == "chorus", "normalizedKey() ignores direction for ChordPro matching");
+        require(s.trimmedDirection() == "drop down", "trimmedDirection() trims surrounding whitespace");
+        require(s.guideCueKey() == "chorus | drop down", "guideCueKey() combines normalized section and direction");
+        require(s.spokenCueText() == "Chorus, drop down", "spokenCueText() formats 'Chorus, drop down'");
+
+        SongSection plain;
+        plain.name = "Verse 1";
+        plain.direction = "   ";
+        require(plain.guideCueKey() == "verse 1", "empty direction uses base normalizedKey()");
+        require(plain.spokenCueText() == "Verse 1", "empty direction speaks section name only");
+
+        // duplicateSectionAt preserves direction
+        std::vector<SongSection> secs = { s };
+        const int dupIdx = duplicateSectionAt(secs, 0);
+        require(dupIdx == 1 && secs.size() == 2 && secs[1].direction == "  drop down  ",
+                "duplicateSectionAt preserves section direction");
+
+        // buildSectionSpans propagates direction and cueKey
+        auto spans = buildSectionSpans({ s }, 2);
+        require(spans.size() == 1 && spans[0].normalizedKey == "chorus" &&
+                    spans[0].direction == "drop down" && spans[0].cueKey == "chorus | drop down",
+                "buildSectionSpans populates direction and cueKey");
+    }
+
+    // 2. Metronome adaptive count-in fit: plays "Chorus, drop down" on Beat 1, then ONLY count numbers after it finishes
+    auto runCueBarCheck = [&](int bpm, int cueDurationSamples, bool expectTwo, bool expectThree, bool expectFour) {
+        const double sr = 44100.0;
+        Metronome met;
+        met.prepare(sr);
+        met.setTempo(bpm);
+        met.setTimeSignature("4/4");
+        met.setClickChannel(0);
+        met.setGuideChannel(1);
+        met.setClickGain(0.0f);
+        met.setGuideGain(1.0f);
+
+        // Build distinct marker buffers for section cue (0.20) and count words "two" (0.40), "three" (0.60), "four" (0.80)
+        auto makeMarker = [](int len, float amp) {
+            juce::AudioBuffer<float> b(1, std::max(1, len));
+            for (int i = 0; i < b.getNumSamples(); ++i) b.setSample(0, i, amp);
+            return b;
+        };
+
+        met.loadVoiceWord("one", makeMarker(256, 0.10f));
+        met.loadVoiceWord("two", makeMarker(256, 0.40f));
+        met.loadVoiceWord("three", makeMarker(256, 0.60f));
+        met.loadVoiceWord("four", makeMarker(256, 0.80f));
+        met.loadSectionCue("chorus | drop down", makeMarker(cueDurationSamples, 0.20f));
+
+        SongSection intro;
+        intro.name = "Intro";
+        intro.lengthBars = 1;
+        SongSection chorus;
+        chorus.name = "Chorus";
+        chorus.lengthBars = 4;
+        chorus.direction = "drop down";
+
+        met.setSections({ intro, chorus });
+        met.setUseSectionCountIn(true);
+        // Timeline: bars 0..1 = prepended count-in, bar 2 = Intro (cue bar for Chorus!), bar 3..6 = Chorus
+        require(met.getScheduledGuideCueForBeat(2, 0) == "section:chorus | drop down",
+                "Bar 2 Beat 1 schedules 'section:chorus | drop down'");
+
+        const int64_t bar2Start = met.getFrameForBar(2.0);
+        const int64_t bar3Start = met.getFrameForBar(3.0);
+        const int barFrames = static_cast<int>(bar3Start - bar2Start);
+        const int beatFrames = barFrames / 4;
+
+        met.jumpToFrame(bar2Start);
+        juce::AudioBuffer<float> out(2, barFrames);
+        out.clear();
+        const int block = 256;
+        for (int off = 0; off < barFrames; off += block) {
+            met.renderBlock(out, off, std::min(block, barFrames - off));
+        }
+
+        // Sample 10 frames after each beat start on Guide channel (ch 1)
+        const float v1 = out.getSample(1, 10);
+        const float v2 = out.getSample(1, beatFrames + 10);
+        const float v3 = out.getSample(1, beatFrames * 2 + 10);
+        const float v4 = out.getSample(1, beatFrames * 3 + 10);
+
+        require(std::abs(v1 - 0.20f) < 0.02f, "Beat 1 plays the section+direction cue (0.20)");
+        if (expectTwo) {
+            require(v2 > 0.35f, "Beat 2 plays 'two' when cue finished before Beat 2");
+        } else {
+            require(v2 < 0.25f, "Beat 2 skips 'two' while section+direction cue is still playing");
+        }
+        if (expectThree) {
+            require(v3 > 0.55f, "Beat 3 plays 'three' when cue finished before Beat 3");
+        } else {
+            require(v3 < 0.25f, "Beat 3 skips 'three' while section+direction cue is still playing");
+        }
+        if (expectFour) {
+            require(v4 > 0.75f, "Beat 4 plays 'four' when cue finished before Beat 4");
+        } else {
+            require(v4 < 0.25f, "Beat 4 skips 'four' while section+direction cue is still playing");
+        }
+    };
+
+    // 1.10s cue at 120 BPM (0.50s/beat): finishes at ~1.135s -> skips 2 & 3, plays 4!
+    runCueBarCheck(120, static_cast<int>(44100 * 1.10), false, false, true);
+    // 1.10s cue at 75 BPM (0.80s/beat): finishes at ~1.135s -> skips 2, plays 3 & 4!
+    runCueBarCheck(75, static_cast<int>(44100 * 1.10), false, true, true);
+    // Short 0.35s cue at 120 BPM (0.50s/beat): finishes at ~0.385s -> plays 2, 3, 4!
+    runCueBarCheck(120, static_cast<int>(44100 * 0.35), true, true, true);
+    // Long 1.85s cue at 120 BPM (2.00s/bar): finishes at ~1.885s -> skips 2, 3, 4!
+    runCueBarCheck(120, static_cast<int>(44100 * 1.85), false, false, false);
+
+    // 3. Fallback: if "chorus | drop down" isn't loaded yet, Metronome falls back to base "chorus" buffer
+    {
+        Metronome met;
+        met.prepare(44100.0);
+        met.setTempo(120);
+        met.setTimeSignature("4/4");
+        met.setClickChannel(0);
+        met.setGuideChannel(1);
+        met.setClickGain(0.0f);
+        met.setGuideGain(1.0f);
+
+        juce::AudioBuffer<float> baseChorus(1, 4410); // 0.1s
+        for (int i = 0; i < baseChorus.getNumSamples(); ++i) baseChorus.setSample(0, i, 0.33f);
+        met.loadSectionCue("chorus", baseChorus);
+
+        SongSection intro; intro.name = "Intro"; intro.lengthBars = 1;
+        SongSection chorus; chorus.name = "Chorus"; chorus.lengthBars = 4; chorus.direction = "drop down";
+        met.setSections({ intro, chorus });
+        met.setUseSectionCountIn(true);
+
+        met.jumpToFrame(met.getFrameForBar(2.0));
+        juce::AudioBuffer<float> out(2, 512);
+        out.clear();
+        met.renderBlock(out, 0, 512);
+        require(std::abs(out.getSample(1, 10) - 0.33f) < 0.02f,
+                "Falls back cleanly to base 'chorus' cue while custom direction WAV is synthesizing");
+    }
+
+    std::cout << "[Test] Section Direction Announcements & Adaptive Count-In Fit verified!" << std::endl;
+}
+
 int main() {
     try {
         testMetronomeCalculations();
@@ -3576,6 +3728,7 @@ int main() {
         testChordFlowArrangementsAndStageExpansion();
         testTimeSignatureChangesTempoMapMetronomeAndMidi();
         testPerSectionClickSubdivisions();
+        testSectionDirectionAnnouncementAndCountFit();
         std::cout << "[Test] All AudioEngine tests passed!" << std::endl;
         return 0;
     } catch (const std::exception& e) {

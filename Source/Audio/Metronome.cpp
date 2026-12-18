@@ -21,6 +21,8 @@ void Metronome::reset() {
     currentBar_ = 0;
     overrideAnnouncementBar_ = -1;
     overrideAnnouncementKey_.clear();
+    activeSectionCueBar_ = -1;
+    activeSectionCueEndFrame_ = -1;
     suppressGuideCues_ = false;
     manualSubdivisionOverrideSection_ = -2;
     const auto m = tempoMap_.getMeterAtBar(0);
@@ -41,6 +43,10 @@ void Metronome::jumpToFrame(int64_t newFrame) {
     // without cutting off abruptly or replaying later on the timeline.
     for (auto& sample : activeSamples_) {
         sample.startFrame += delta;
+    }
+    if (activeSectionCueEndFrame_ >= 0) {
+        activeSectionCueBar_ = -1;
+        activeSectionCueEndFrame_ = -1;
     }
 
     metronomeFrame_ = clampedFrame;
@@ -74,6 +80,8 @@ void Metronome::enterClickLoopAtCurrentBar(int lockedBpm, const std::string& loc
     suppressGuideCues_ = false;
     overrideAnnouncementBar_ = -1;
     overrideAnnouncementKey_.clear();
+    activeSectionCueBar_ = -1;
+    activeSectionCueEndFrame_ = -1;
     tempo_ = clampedBpm;
     baseTempo_ = clampedBpm;
     timeSignature_ = lockedTimeSig.empty() ? "4/4" : lockedTimeSig;
@@ -86,6 +94,10 @@ void Metronome::enterClickLoopAtCurrentBar(int lockedBpm, const std::string& loc
     const int64_t delta = bar2Frame - oldFrame;
     for (auto& sample : activeSamples_) {
         sample.startFrame += delta;
+    }
+    if (activeSectionCueEndFrame_ >= 0) {
+        activeSectionCueBar_ = -1;
+        activeSectionCueEndFrame_ = -1;
     }
 
     metronomeFrame_ = bar2Frame;
@@ -199,6 +211,8 @@ void Metronome::setSections(const std::vector<SongSection>& sections) {
     manualSubdivisionOverrideSection_ = -2;
     overrideAnnouncementBar_ = -1;
     overrideAnnouncementKey_.clear();
+    activeSectionCueBar_ = -1;
+    activeSectionCueEndFrame_ = -1;
     leadingCountBars_ = 0;
     leadingPreSongBars_ = 0;
     postPreSongCountBars_ = 0;
@@ -253,7 +267,7 @@ void Metronome::setSections(const std::vector<SongSection>& sections) {
                 sectionCountWindows_.push_back({ cursorBar, len });
             }
         } else {
-            std::string key = sec.normalizedKey();
+            std::string key = sec.guideCueKey();
             if (!key.empty() && cursorBar >= 1) {
                 sectionAnnouncements_.push_back({ cursorBar - 1, key });
             }
@@ -269,6 +283,8 @@ void Metronome::setSections(const std::vector<SongSection>& sections) {
 void Metronome::clearSectionCues() {
     activeSamples_.clear();
     sectionCues_.clear();
+    activeSectionCueBar_ = -1;
+    activeSectionCueEndFrame_ = -1;
 }
 
 void Metronome::loadSectionCue(const std::string& normalizedKey, const juce::AudioBuffer<float>& buffer) {
@@ -278,24 +294,38 @@ void Metronome::loadSectionCue(const std::string& normalizedKey, const juce::Aud
 }
 
 const juce::AudioBuffer<float>* Metronome::findSectionCueBuffer(const std::string& normalizedKey) const {
-    auto it = sectionCues_.find(normalizedKey);
-    if (it != sectionCues_.end() && it->second.getNumSamples() > 0) {
-        return &it->second;
-    }
+    auto lookupWithDigitFallback = [&](const std::string& key) -> const juce::AudioBuffer<float>* {
+        auto it = sectionCues_.find(key);
+        if (it != sectionCues_.end() && it->second.getNumSamples() > 0) {
+            return &it->second;
+        }
 
-    // Fallback: strip trailing number (e.g. "intro 1" -> "intro", "chorus 9" -> "chorus")
-    auto lastSpace = normalizedKey.rfind(' ');
-    if (lastSpace != std::string::npos) {
-        std::string tail = normalizedKey.substr(lastSpace + 1);
-        bool allDigits = !tail.empty() && std::all_of(tail.begin(), tail.end(),
-                                                      [](unsigned char c) { return std::isdigit(c) != 0; });
-        if (allDigits) {
-            std::string baseKey = normalizedKey.substr(0, lastSpace);
-            auto baseIt = sectionCues_.find(baseKey);
-            if (baseIt != sectionCues_.end() && baseIt->second.getNumSamples() > 0) {
-                return &baseIt->second;
+        // Fallback: strip trailing number (e.g. "intro 1" -> "intro", "chorus 9" -> "chorus")
+        auto lastSpace = key.rfind(' ');
+        if (lastSpace != std::string::npos) {
+            std::string tail = key.substr(lastSpace + 1);
+            bool allDigits = !tail.empty() && std::all_of(tail.begin(), tail.end(),
+                                                          [](unsigned char c) { return std::isdigit(c) != 0; });
+            if (allDigits) {
+                std::string baseKey = key.substr(0, lastSpace);
+                auto baseIt = sectionCues_.find(baseKey);
+                if (baseIt != sectionCues_.end() && baseIt->second.getNumSamples() > 0) {
+                    return &baseIt->second;
+                }
             }
         }
+        return nullptr;
+    };
+
+    if (const auto* exact = lookupWithDigitFallback(normalizedKey)) {
+        return exact;
+    }
+
+    // If this cue includes a custom direction ("chorus | drop down") whose TTS audio is still synthesizing,
+    // gracefully fall back to the base section name ("chorus") so the cue is never silent.
+    const auto sepPos = normalizedKey.find(" | ");
+    if (sepPos != std::string::npos) {
+        return lookupWithDigitFallback(normalizedKey.substr(0, sepPos));
     }
 
     return nullptr;
@@ -701,13 +731,16 @@ void Metronome::renderBlock(juce::AudioBuffer<float>& outputBuffer, int startSam
                 const juce::AudioBuffer<float>* cueBuf = nullptr;
 
                 const std::string sectionPrefix = "section:";
+                bool isSectionAnnouncementCue = false;
                 if (cue.rfind(sectionPrefix, 0) == 0) {
+                    isSectionAnnouncementCue = true;
                     std::string secKey = cue.substr(sectionPrefix.size());
                     cueBuf = findSectionCueBuffer(secKey);
 
                     // If the active guide pack has no audio clip for this section name and this
                     // bar is also a count-in bar, fall back to the count-in word (e.g. "one").
                     if (!cueBuf) {
+                        isSectionAnnouncementCue = false;
                         std::string fallbackWord = getCountInVoiceWordForBeat(currentBar_, beatInBar);
                         if (!fallbackWord.empty()) {
                             auto it = voiceWords_.find(fallbackWord);
@@ -717,14 +750,26 @@ void Metronome::renderBlock(juce::AudioBuffer<float>& outputBuffer, int startSam
                         }
                     }
                 } else if (!cue.empty()) {
-                    auto it = voiceWords_.find(cue);
-                    if (it != voiceWords_.end() && it->second.getNumSamples() > 0) {
-                        cueBuf = &it->second;
+                    // Only speak count numbers after a section/direction announcement once the cue has finished
+                    // (plus a tiny breathing gap), so longer directions like "Chorus, drop down" never get talked over.
+                    const bool overlapsActiveSectionCue =
+                        (currentBar_ == activeSectionCueBar_ && beatStart < activeSectionCueEndFrame_);
+                    if (!overlapsActiveSectionCue) {
+                        auto it = voiceWords_.find(cue);
+                        if (it != voiceWords_.end() && it->second.getNumSamples() > 0) {
+                            cueBuf = &it->second;
+                        }
                     }
                 }
 
                 if (cueBuf != nullptr) {
                     activeSamples_.push_back({ cueBuf, beatStart, guideGain_, effGuideCh });
+                    if (isSectionAnnouncementCue) {
+                        activeSectionCueBar_ = currentBar_;
+                        const int64_t breatheGapFrames = static_cast<int64_t>(std::llround(sampleRate_ * 0.035));
+                        activeSectionCueEndFrame_ =
+                            beatStart + static_cast<int64_t>(cueBuf->getNumSamples()) + breatheGapFrames;
+                    }
                 }
             }
         }

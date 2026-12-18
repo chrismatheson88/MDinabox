@@ -47,6 +47,14 @@ public:
         CrossfadeNext = 3
     };
 
+    enum class ExclusiveOutputStatus : int {
+        Off = 0,
+        Active = 1,
+        NoDevice = 2,
+        Unsupported = 3,
+        BusyByOtherApp = 4
+    };
+
     explicit AudioEngine(bool openAudioDevice = true);
     ~AudioEngine() override;
 
@@ -62,6 +70,11 @@ public:
     std::string getPreferredOutputDeviceName() const;
     std::string getSystemDefaultOutputDeviceName();
     std::string getCurrentOutputDeviceName() const;
+    bool setExclusiveOutputEnabled(bool enabled);
+    bool isExclusiveOutputEnabled() const;
+    bool isExclusiveOutputActive() const;
+    ExclusiveOutputStatus getExclusiveOutputStatus() const;
+    std::string getExclusiveOutputStatusText() const;
     bool checkForAudioDeviceChanges(bool forceNotify = false);
     void triggerAudioDeviceReconcileFromHardware();
     std::function<void()> onAudioDeviceChanged;
@@ -535,6 +548,11 @@ private:
     std::string lastKnownSystemDefaultDevice_;
     std::string lastActiveOutputDeviceName_;
     int lastActiveOutputChannels_ = 0;
+    bool exclusiveOutputEnabled_ = false;
+    ExclusiveOutputStatus exclusiveOutputStatus_ = ExclusiveOutputStatus::Off;
+    uint32_t hoggedAudioDeviceId_ = 0;
+    uint32_t hoggedAudioScope_ = 0;
+    std::string hoggedAudioDeviceName_;
     bool reconcilingAudioDevice_ = false;
     std::atomic<bool> pendingDeviceReconcile_{false};
     std::atomic<bool> delayedReconcileScheduled_{false};
@@ -544,6 +562,8 @@ private:
     void changeListenerCallback(juce::ChangeBroadcaster* source) override;
     void installCoreAudioDeviceListeners();
     void removeCoreAudioDeviceListeners();
+    void releaseExclusiveOutputLock();
+    ExclusiveOutputStatus applyExclusiveOutputToCurrentDevice(bool notifyIfChanged = true);
     void scheduleDelayedDeviceReconcile();
     bool openOutputDeviceByName(const std::string& deviceName, int preferredChannels);
     bool reconcileAudioOutputDevice(bool forceNotify);

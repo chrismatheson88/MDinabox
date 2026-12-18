@@ -407,6 +407,11 @@ LibraryView::LibraryView(DatabaseService& db, AudioEngine& audioEngine)
     editArrangementButton_.onClick = [this]() { handleEditArrangement(); };
     addAndMakeVisible(editArrangementButton_);
 
+    duplicateArrangementButton_.setEnabled(false);
+    duplicateArrangementButton_.setTooltip("Create a new arrangement pre-populated from the selected arrangement");
+    duplicateArrangementButton_.onClick = [this]() { handleDuplicateArrangement(); };
+    addAndMakeVisible(duplicateArrangementButton_);
+
     removeArrangementButton_.setColour(juce::TextButton::buttonColourId, AppTheme::dangerRed);
     removeArrangementButton_.setEnabled(false);
     removeArrangementButton_.onClick = [this]() { handleRemoveArrangement(); };
@@ -797,6 +802,7 @@ void LibraryView::updateAttachmentStatusAndButtons() {
     const bool hasSelection = (selectedArrangementIndex_ >= 0 &&
                                selectedArrangementIndex_ < static_cast<int>(pendingArrangements_.size()));
     editArrangementButton_.setEnabled(hasSelection);
+    duplicateArrangementButton_.setEnabled(hasSelection);
     removeArrangementButton_.setEnabled(hasSelection);
 
     if (!hasSelection) {
@@ -934,6 +940,32 @@ void LibraryView::handleEditArrangement() {
     openArrangementDialog(selectedArrangementIndex_);
 }
 
+void LibraryView::handleDuplicateArrangement() {
+    if (selectedArrangementIndex_ < 0 ||
+        selectedArrangementIndex_ >= static_cast<int>(pendingArrangements_.size())) {
+        return;
+    }
+    flushPendingAutoSave();
+    openArrangementDialog(std::nullopt, nullptr, selectedArrangementIndex_);
+}
+
+SongArrangement LibraryView::makeDuplicateArrangementSeed(const SongArrangement& source) {
+    SongArrangement copy = source;
+    copy.id = std::nullopt;
+    const std::string baseName = source.name.empty() ? "Main" : source.name;
+    copy.name = baseName + " copy";
+    for (auto& track : copy.tracks) {
+        track.id = std::nullopt;
+    }
+    for (auto& sec : copy.sections) {
+        sec.id = std::nullopt;
+    }
+    for (auto& pt : copy.tempoPoints) {
+        pt.id = std::nullopt;
+    }
+    return copy;
+}
+
 bool LibraryView::openEditArrangementDialogForSong(int64_t songId,
                                                    std::optional<int64_t> arrangementId,
                                                    std::function<void()> onSaved) {
@@ -967,10 +999,16 @@ bool LibraryView::openEditArrangementDialogForSong(int64_t songId,
     return true;
 }
 
-void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::function<void()> onSaved) {
+void LibraryView::openArrangementDialog(std::optional<int> editIndex,
+                                        std::function<void()> onSaved,
+                                        std::optional<int> duplicateFromIndex) {
     const bool isEditMode = editIndex.has_value() &&
                             *editIndex >= 0 &&
                             *editIndex < static_cast<int>(pendingArrangements_.size());
+    const bool isDuplicateMode = !isEditMode &&
+                                 duplicateFromIndex.has_value() &&
+                                 *duplicateFromIndex >= 0 &&
+                                 *duplicateFromIndex < static_cast<int>(pendingArrangements_.size());
 
     struct SectionCopySource {
         std::string displayLabel;
@@ -1022,7 +1060,9 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::funct
             dirEditor_.setTextToShowWhenEmpty(
                 (editMode && !initialArr.tracks.empty())
                     ? "Leave blank to keep current tracks, or browse to replace..."
-                    : "Optional - leave blank for click/guide-only arrangement...",
+                    : (!initialArr.tracks.empty()
+                           ? "Leave blank to copy existing tracks, or browse to replace..."
+                           : "Optional - leave blank for click/guide-only arrangement..."),
                 AppTheme::textMuted.withAlpha(0.6f));
             dirEditor_.onTextChange = [this]() {
                 const bool empty = dirEditor_.getText().trim().isEmpty();
@@ -1176,9 +1216,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::funct
                     detectedBpm_.reset();
                     applyDetectedBpmButton_.setVisible(false);
                     syncAnchorWaveformAudioFiles({});
-                    setStatusMessage("Current tracks marked for removal (will be deleted when you save).",
-                                     AppTheme::warningAmber,
-                                     false);
+                    restoreDefaultTrackStatusAndWaveform();
                 } else {
                     tracksCleared_ = false;
                     restoreDefaultTrackStatusAndWaveform();
@@ -1219,6 +1257,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::funct
             };
             setupColHdr(colNumLabel_, juce::Justification::centredLeft);
             setupColHdr(colNameLabel_, juce::Justification::centredLeft);
+            setupColHdr(colDirectionLabel_, juce::Justification::centredLeft);
             setupColHdr(colClickLabel_, juce::Justification::centred);
             setupColHdr(colBarsLabel_, juce::Justification::centredRight);
 
@@ -1367,7 +1406,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::funct
             }
             refreshTracksPanel();
             updateSummary();
-            setSize(680, 690);
+            setSize(760, 690);
             refreshRowsLayout(true);
             refreshTempoRowsLayout(true);
         }
@@ -1532,7 +1571,11 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::funct
                     auto barsHdrArea = secCols.removeFromRight(172);
                     colBarsLabel_.setBounds(barsHdrArea.withTrimmedRight(10));
                     colClickLabel_.setBounds(secCols.removeFromRight(68));
-                    colNameLabel_.setBounds(secCols);
+                    const int splitGap = 6;
+                    const int halfW = std::max(60, (secCols.getWidth() - splitGap) / 2);
+                    colNameLabel_.setBounds(secCols.removeFromLeft(halfW));
+                    secCols.removeFromLeft(splitGap);
+                    colDirectionLabel_.setBounds(secCols);
                 }
                 {
                     auto tpCols = colRow;
@@ -1837,6 +1880,24 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::funct
                 };
                 addAndMakeVisible(dropdownBtn_);
 
+                directionEditor_.setJustification(juce::Justification::centredLeft);
+                directionEditor_.setTextToShowWhenEmpty("Direction (optional)...", AppTheme::textMuted.withAlpha(0.55f));
+                directionEditor_.setTooltip("Optional spoken direction announced after section name (e.g. 'drop down' -> 'Chorus, drop down')");
+                directionEditor_.onTextChange = [this]() {
+                    owner_.onInlineDirectionChanged();
+                };
+                directionEditor_.onReturnKey = [this]() {
+                    owner_.submitInlineRow();
+                };
+                directionEditor_.onEscapeKey = [this]() {
+                    if (owner_.editingRow_ >= 0) {
+                        owner_.cancelInlineEdit(true);
+                    } else {
+                        owner_.cancelNewRowDraft();
+                    }
+                };
+                addAndMakeVisible(directionEditor_);
+
                 barsEditor_.setJustification(juce::Justification::centred);
                 barsEditor_.setInputRestrictions(4, "0123456789");
                 barsEditor_.setText("4", false);
@@ -1927,6 +1988,8 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::funct
 
             std::string getFilterText() const { return filterEditor_.getText().trim().toStdString(); }
             void setFilterText(const std::string& text) { filterEditor_.setText(text, false); }
+            std::string getDirectionText() const { return directionEditor_.getText().trim().toStdString(); }
+            void setDirectionText(const std::string& text) { directionEditor_.setText(text, false); }
             int getBarsValue() const { return barsEditor_.getText().trim().getIntValue(); }
             void setBarsValue(int bars) { barsEditor_.setText(juce::String(std::max(1, bars)), false); }
             void getClickSubdivisionValues(int& outEighths, int& outSixteenths) const {
@@ -1972,6 +2035,11 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::funct
                 barsEditor_.selectAll();
             }
 
+            void focusDirectionEditorAndSelectAll() {
+                directionEditor_.grabKeyboardFocus();
+                directionEditor_.selectAll();
+            }
+
             juce::Rectangle<int> getDropdownAnchorBounds() const {
                 return filterEditor_.getBounds().getUnion(dropdownBtn_.getBounds());
             }
@@ -2015,12 +2083,19 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::funct
                 auto barsBounds = barsGroup;
                 row.removeFromRight(6);
 
-                auto dropBtnBounds = row.removeFromRight(24);
-                row.removeFromRight(2);
-                auto filterBounds = row;
+                const int splitGap = 6;
+                const int leftHalfW = std::max(80, (row.getWidth() - splitGap) / 2);
+                auto nameArea = row.removeFromLeft(leftHalfW);
+                row.removeFromLeft(splitGap);
+                auto dirBounds = row;
+
+                auto dropBtnBounds = nameArea.removeFromRight(24);
+                nameArea.removeFromRight(2);
+                auto filterBounds = nameArea;
 
                 filterEditor_.setBounds(filterBounds);
                 dropdownBtn_.setBounds(dropBtnBounds);
+                directionEditor_.setBounds(dirBounds);
                 barsEditor_.setBounds(barsBounds);
                 const int halfH = stepperCol.getHeight() / 2;
                 barsUpBtn_.setBounds(stepperCol.removeFromTop(halfH));
@@ -2084,16 +2159,37 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::funct
                     g.drawText(juce::String(i + 1) + ".", 16, y, 24, kRowHeight, juce::Justification::centredLeft);
 
                     if (!isEditingThis) {
+                        const int clickColX = w - 238;
+                        const int clickColW = 64;
+                        const int textRegionX = 42;
+                        const int textRegionW = std::max(80, clickColX - textRegionX - 6);
+                        const int splitGap = 6;
+                        const int nameColW = std::max(40, (textRegionW - splitGap) / 2);
+                        const int dirColX = textRegionX + nameColW + splitGap;
+                        const int dirColW = std::max(40, textRegionW - nameColW - splitGap);
+
                         g.setFont(juce::Font(12.5f, juce::Font::bold));
                         const juce::Colour nameCol = sec.isPreSongSection()
                                                          ? AppTheme::tabLiveAccent.brighter(0.30f)
                                                          : (sec.isCountSection() ? AppTheme::warningAmber : AppTheme::textLight);
                         g.setColour(isDraggedRow ? nameCol.withAlpha(0.65f) : nameCol);
-                        g.drawText(sec.name, 42, y, std::max(40, w - 284), kRowHeight, juce::Justification::centredLeft, true);
+                        g.drawText(sec.name, textRegionX, y, nameColW, kRowHeight, juce::Justification::centredLeft, true);
+
+                        const std::string dirTrimmed = sec.trimmedDirection();
+                        if (!dirTrimmed.empty()) {
+                            g.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::italic)));
+                            const juce::Colour dirCol = juce::Colour(0xff93c5fd);
+                            g.setColour(isDraggedRow ? dirCol.withAlpha(0.55f) : dirCol.withAlpha(0.92f));
+                            g.drawText(juce::String::fromUTF8(dirTrimmed.c_str()),
+                                       dirColX,
+                                       y,
+                                       dirColW,
+                                       kRowHeight,
+                                       juce::Justification::centredLeft,
+                                       true);
+                        }
 
                         // Click subdivision badge column (bright pill where changed; subtle carried-forward tag after)
-                        const int clickColX = w - 238;
-                        const int clickColW = 64;
                         if (isExplicit) {
                             juce::String badgeTxt;
                             juce::Colour badgeCol = AppTheme::textMuted;
@@ -2219,7 +2315,15 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::funct
                 const int clickedRow = e.y / kRowHeight;
                 if (clickedRow >= 0 && clickedRow < n) {
                     dragPressedRow_ = clickedRow;
-                    dragPressedBarsCol_ = (e.x >= getWidth() - 185);
+                    const int clickColX = getWidth() - 238;
+                    const int dirStartX = 42 + std::max(40, (std::max(80, clickColX - 48) - 6) / 2) + 6;
+                    if (e.x >= getWidth() - 185) {
+                        dragPressedFocusCol_ = 2; // Bars
+                    } else if (e.x >= dirStartX && e.x < clickColX) {
+                        dragPressedFocusCol_ = 1; // Direction
+                    } else {
+                        dragPressedFocusCol_ = 0; // Section Name
+                    }
                     isDragging_ = false;
                     dragInsertIndex_ = -1;
                 } else {
@@ -2271,7 +2375,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::funct
                 setMouseCursor(juce::MouseCursor::NormalCursor);
                 const int n = static_cast<int>(owner_.sections_.size());
                 const int pressedRow = dragPressedRow_;
-                const bool wasBarsCol = dragPressedBarsCol_;
+                const int focusCol = dragPressedFocusCol_;
                 const bool wasDragging = isDragging_;
                 const int dropSlot = dragInsertIndex_;
 
@@ -2285,7 +2389,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::funct
                     }
                     repaint();
                 } else if (pressedRow >= 0 && pressedRow < n) {
-                    owner_.beginInlineEdit(pressedRow, wasBarsCol);
+                    owner_.beginInlineEdit(pressedRow, focusCol);
                 }
             }
 
@@ -2297,6 +2401,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::funct
             ArrangementDialogContent& owner_;
             FilterTextEditor filterEditor_;
             DropdownToggleButton dropdownBtn_;
+            FilterTextEditor directionEditor_;
             FilterTextEditor barsEditor_;
             MiniStepArrowButton barsUpBtn_{true};
             MiniStepArrowButton barsDownBtn_{false};
@@ -2308,7 +2413,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::funct
             juce::TextButton deleteBtn_{"Delete"};
 
             int dragPressedRow_ = -1;
-            bool dragPressedBarsCol_ = false;
+            int dragPressedFocusCol_ = 0; // 0 = Name, 1 = Direction, 2 = Bars
             int dragInsertIndex_ = -1;
             bool isDragging_ = false;
             int hoveredRow_ = -1;
@@ -2748,6 +2853,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::funct
 
         juce::Label colNumLabel_{{}, "#"};
         juce::Label colNameLabel_{{}, "Section Name"};
+        juce::Label colDirectionLabel_{{}, "Direction"};
         juce::Label colClickLabel_{{}, "Click"};
         juce::Label colBarsLabel_{{}, "Length"};
 
@@ -2841,6 +2947,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::funct
 
             colNumLabel_.setVisible(showSections);
             colNameLabel_.setVisible(showSections);
+            colDirectionLabel_.setVisible(showSections);
             colClickLabel_.setVisible(showSections);
             colBarsLabel_.setVisible(showSections);
             viewport_.setVisible(showSections);
@@ -2920,6 +3027,12 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::funct
             }
         }
 
+        void onInlineDirectionChanged() {
+            if (editingRow_ >= 0) {
+                applyLiveEditIfValid(false);
+            }
+        }
+
         void onInlineBarsChanged() {
             if (editingRow_ >= 0) {
                 applyLiveEditIfValid(false);
@@ -2953,6 +3066,12 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::funct
             const int bars = rowsContent_->getBarsValue();
             if (bars > 0 && sec.lengthBars != bars) {
                 sec.lengthBars = bars;
+                changed = true;
+            }
+
+            const std::string dirText = rowsContent_->getDirectionText();
+            if (sec.direction != dirText) {
+                sec.direction = dirText;
                 changed = true;
             }
 
@@ -3016,6 +3135,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::funct
             sectionErrorLabel_.setText("", juce::dontSendNotification);
             if (rowsContent_) {
                 rowsContent_->setFilterText("");
+                rowsContent_->setDirectionText("");
                 rowsContent_->setBarsValue(4);
                 rowsContent_->setClickSubdivisionValues(-1, -1);
             }
@@ -3039,6 +3159,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::funct
             sectionErrorLabel_.setText("", juce::dontSendNotification);
             if (rowsContent_) {
                 rowsContent_->setFilterText("");
+                rowsContent_->setDirectionText("");
                 rowsContent_->setBarsValue(4);
                 rowsContent_->setClickSubdivisionValues(-1, -1);
                 rowsContent_->setEditModeVisual(false);
@@ -3083,7 +3204,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::funct
             }
         }
 
-        void beginInlineEdit(int rowIdx, bool focusBars) {
+        void beginInlineEdit(int rowIdx, int focusCol) {
             if (!rowsContent_ || rowIdx < 0 || rowIdx >= static_cast<int>(sections_.size())) return;
             if (editingRow_ >= 0 && editingRow_ != rowIdx) {
                 commitActiveEditIfValid();
@@ -3093,14 +3214,17 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::funct
             editingRow_ = rowIdx;
             const auto& sec = sections_[static_cast<size_t>(rowIdx)];
             rowsContent_->setFilterText(sec.name);
+            rowsContent_->setDirectionText(sec.direction);
             rowsContent_->setBarsValue(sec.lengthBars);
             rowsContent_->setClickSubdivisionValues(sec.clickEighths, sec.clickSixteenths);
             rowsContent_->setEditModeVisual(true);
             sectionErrorLabel_.setText("", juce::dontSendNotification);
             refreshRowsLayout(false);
 
-            if (focusBars) {
+            if (focusCol == 2) {
                 rowsContent_->focusBarsEditorAndSelectAll();
+            } else if (focusCol == 1) {
+                rowsContent_->focusDirectionEditorAndSelectAll();
             } else {
                 rowsContent_->focusFilterEditor(true);
             }
@@ -3113,6 +3237,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::funct
             sectionErrorLabel_.setText("", juce::dontSendNotification);
             if (rowsContent_) {
                 rowsContent_->setFilterText("");
+                rowsContent_->setDirectionText("");
                 rowsContent_->setBarsValue(4);
                 rowsContent_->setClickSubdivisionValues(-1, -1);
                 rowsContent_->setEditModeVisual(false);
@@ -3202,6 +3327,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::funct
                 int c8 = -1, c16 = -1;
                 rowsContent_->getClickSubdivisionValues(c8, c16);
                 sections_[static_cast<size_t>(editingRow_)].name = secName;
+                sections_[static_cast<size_t>(editingRow_)].direction = rowsContent_->getDirectionText();
                 sections_[static_cast<size_t>(editingRow_)].lengthBars = bars;
                 sections_[static_cast<size_t>(editingRow_)].clickEighths = c8;
                 sections_[static_cast<size_t>(editingRow_)].clickSixteenths = c16;
@@ -3223,6 +3349,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::funct
                 selectedRow_ = editingRow_;
                 editingRow_ = -1;
                 rowsContent_->setFilterText("");
+                rowsContent_->setDirectionText("");
                 rowsContent_->setBarsValue(4);
                 rowsContent_->setClickSubdivisionValues(-1, -1);
                 rowsContent_->setEditModeVisual(false);
@@ -3244,6 +3371,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::funct
                 }
                 SongSection sec;
                 sec.name = secName;
+                sec.direction = rowsContent_->getDirectionText();
                 sec.lengthBars = bars;
                 rowsContent_->getClickSubdivisionValues(sec.clickEighths, sec.clickSixteenths);
                 sections_.insert(sections_.begin() + static_cast<std::ptrdiff_t>(insertIdx), std::move(sec));
@@ -3260,6 +3388,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::funct
                 reindexSections();
                 selectedRow_ = static_cast<int>(insertIdx);
                 rowsContent_->setFilterText("");
+                rowsContent_->setDirectionText("");
                 rowsContent_->setClickSubdivisionValues(-1, -1);
                 refreshRowsLayout(false);
                 viewport_.setViewPosition(0, 0);
@@ -3277,6 +3406,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::funct
 
             SongSection sec;
             sec.name = secName;
+            sec.direction = rowsContent_->getDirectionText();
             sec.lengthBars = bars;
             rowsContent_->getClickSubdivisionValues(sec.clickEighths, sec.clickSixteenths);
             sec.orderIndex = static_cast<int>(sections_.size());
@@ -3284,6 +3414,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::funct
 
             selectedRow_ = static_cast<int>(sections_.size()) - 1;
             rowsContent_->setFilterText("");
+            rowsContent_->setDirectionText("");
             rowsContent_->setClickSubdivisionValues(-1, -1);
             refreshRowsLayout(true);
             updateSummary();
@@ -3301,6 +3432,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::funct
             const int editedBars = rowsContent_->getBarsValue();
             if (!editedName.empty() && editedBars > 0) {
                 sections_[static_cast<size_t>(srcRow)].name = editedName;
+                sections_[static_cast<size_t>(srcRow)].direction = rowsContent_->getDirectionText();
                 sections_[static_cast<size_t>(srcRow)].lengthBars = editedBars;
                 rowsContent_->getClickSubdivisionValues(sections_[static_cast<size_t>(srcRow)].clickEighths,
                                                         sections_[static_cast<size_t>(srcRow)].clickSixteenths);
@@ -3313,6 +3445,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::funct
             editingRow_ = insertedIdx;
             const auto& dup = sections_[static_cast<size_t>(insertedIdx)];
             rowsContent_->setFilterText(dup.name);
+            rowsContent_->setDirectionText(dup.direction);
             rowsContent_->setBarsValue(dup.lengthBars);
             rowsContent_->setClickSubdivisionValues(dup.clickEighths, dup.clickSixteenths);
             rowsContent_->setEditModeVisual(true);
@@ -3842,17 +3975,23 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::funct
         }
 
         void restoreDefaultTrackStatusAndWaveform() {
-            if (isEditMode_ && !originalArr_.tracks.empty()) {
+            if (!originalArr_.tracks.empty()) {
                 if (tracksCleared_) {
-                    setStatusMessage("Current tracks marked for removal (will be deleted when you save).",
-                                     AppTheme::warningAmber,
-                                     false);
+                    setStatusMessage(
+                        isEditMode_
+                            ? "Current tracks marked for removal (will be deleted when you save)."
+                            : "Copied tracks removed (new arrangement will be click/guide-only).",
+                        AppTheme::warningAmber,
+                        false);
                     syncAnchorWaveformAudioFiles({});
                 } else {
-                    setStatusMessage(juce::String(originalArr_.tracks.size()) +
-                                         " existing audio file(s) attached (browse above to replace)",
-                                     AppTheme::textMuted,
-                                     false);
+                    setStatusMessage(
+                        juce::String(originalArr_.tracks.size()) +
+                            (isEditMode_
+                                 ? " existing audio file(s) attached (browse above to replace)"
+                                 : " audio file(s) will be copied into new arrangement (browse above to replace)"),
+                        AppTheme::textMuted,
+                        false);
                     std::vector<std::string> origPaths;
                     for (const auto& t : originalArr_.tracks) {
                         if (!t.filePath.empty()) {
@@ -3887,7 +4026,9 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::funct
                     juce::Colour hdrCol = AppTheme::accentGreen;
                     if (hasOriginal) {
                         hdr = "NEW TRACKS TO IMPORT (" + juce::String(pendingImportedTracks_.size()) +
-                              ") - WILL REPLACE " + juce::String(originalArr_.tracks.size()) + " EXISTING ON SAVE";
+                              (isEditMode_
+                                   ? (") - WILL REPLACE " + juce::String(originalArr_.tracks.size()) + " EXISTING ON SAVE")
+                                   : (") - REPLACING " + juce::String(originalArr_.tracks.size()) + " COPIED TRACKS"));
                         hdrCol = AppTheme::warningAmber;
                     }
                     currentTracksHeaderLabel_.setText(hdr, juce::dontSendNotification);
@@ -3897,15 +4038,17 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::funct
                 } else {
                     if (tracksCleared_) {
                         currentTracksHeaderLabel_.setText(
-                            "CURRENT TRACKS (" + juce::String(originalArr_.tracks.size()) +
-                                ") - WILL BE REMOVED ON SAVE",
+                            (isEditMode_ ? "CURRENT TRACKS (" : "COPIED TRACKS (") +
+                                juce::String(originalArr_.tracks.size()) +
+                                (isEditMode_ ? ") - WILL BE REMOVED ON SAVE" : ") - REMOVED FOR NEW ARRANGEMENT"),
                             juce::dontSendNotification);
                         currentTracksHeaderLabel_.setColour(juce::Label::textColourId, AppTheme::dangerRed);
                         currentTracksBox_.setColour(juce::TextEditor::textColourId,
                                                     AppTheme::textMuted.withAlpha(0.55f));
                     } else {
                         currentTracksHeaderLabel_.setText(
-                            "CURRENT TRACKS (" + juce::String(originalArr_.tracks.size()) + ")",
+                            (isEditMode_ ? "CURRENT TRACKS (" : "COPIED TRACKS (") +
+                                juce::String(originalArr_.tracks.size()) + ")",
                             juce::dontSendNotification);
                         currentTracksHeaderLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
                         currentTracksBox_.setColour(juce::TextEditor::textColourId, AppTheme::textLight);
@@ -3919,12 +4062,16 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::funct
                 if (tracksCleared_) {
                     removeCurrentTracksButton_.setButtonText("Undo Remove");
                     removeCurrentTracksButton_.setColour(juce::TextButton::buttonColourId, AppTheme::bgPanel);
-                    removeCurrentTracksButton_.setTooltip("Keep the current attached tracks");
+                    removeCurrentTracksButton_.setTooltip(isEditMode_
+                                                              ? "Keep the current attached tracks"
+                                                              : "Keep the copied audio tracks in this new arrangement");
                 } else {
-                    removeCurrentTracksButton_.setButtonText("Remove Current Tracks");
+                    removeCurrentTracksButton_.setButtonText(isEditMode_ ? "Remove Current Tracks" : "Remove Copied Tracks");
                     removeCurrentTracksButton_.setColour(juce::TextButton::buttonColourId, AppTheme::dangerRed);
                     removeCurrentTracksButton_.setTooltip(
-                        "Mark all currently attached tracks to be removed when you click Save Changes");
+                        isEditMode_
+                            ? "Mark all currently attached tracks to be removed when you click Save Changes"
+                            : "Create this new arrangement without audio tracks (original arrangement is untouched)");
                 }
             }
 
@@ -4195,17 +4342,21 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::funct
         void confirmSelection() {
             hideDropdown();
             auto dirText = dirEditor_.getText().trim();
-            const bool dirChanged = (!isEditMode_) || (dirText.isNotEmpty() && dirText != initialDir_);
+            const bool hasInitialTracks = !originalArr_.tracks.empty();
+            const bool dirChanged = dirText.isNotEmpty() && (!hasInitialTracks || dirText != initialDir_);
             const bool willReplaceExistingTracks = isEditMode_ &&
-                                                   !originalArr_.tracks.empty() &&
+                                                   hasInitialTracks &&
                                                    dirText.isNotEmpty() &&
                                                    dirChanged;
             const bool willRemoveExistingTracks = isEditMode_ &&
-                                                  !originalArr_.tracks.empty() &&
+                                                  hasInitialTracks &&
                                                   dirText.isEmpty() &&
                                                   tracksCleared_;
 
-            SongArrangement arr = isEditMode_ ? originalArr_ : SongArrangement{};
+            SongArrangement arr = originalArr_;
+            if (!isEditMode_) {
+                arr.id = std::nullopt;
+            }
             arr.name = nameEditor_.getText().trim().toStdString();
             if (arr.name.empty()) arr.name = "Main";
             arr.clickOnly = false;
@@ -4220,7 +4371,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::funct
             bool filesReplacedOrRenamed = (isEditMode_ && arr.name != originalArr_.name);
 
             if (dirText.isEmpty()) {
-                if (!isEditMode_ || tracksCleared_) {
+                if (!hasInitialTracks || tracksCleared_) {
                     if (!arr.tracks.empty()) {
                         filesReplacedOrRenamed = true;
                     }
@@ -4228,6 +4379,9 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::funct
                 } else {
                     for (auto& track : arr.tracks) {
                         track.trackKey = arr.key;
+                    }
+                    if (!isEditMode_) {
+                        filesReplacedOrRenamed = true;
                     }
                 }
             } else if (dirChanged) {
@@ -4259,6 +4413,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::funct
                 int bars = rowsContent_->getBarsValue();
                 if (!secName.empty() && bars > 0) {
                     finalSections[static_cast<size_t>(editingRow_)].name = secName;
+                    finalSections[static_cast<size_t>(editingRow_)].direction = rowsContent_->getDirectionText();
                     finalSections[static_cast<size_t>(editingRow_)].lengthBars = bars;
                     rowsContent_->getClickSubdivisionValues(finalSections[static_cast<size_t>(editingRow_)].clickEighths,
                                                             finalSections[static_cast<size_t>(editingRow_)].clickSixteenths);
@@ -4269,6 +4424,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::funct
                 if (!pendingName.empty() && pendingBars > 0) {
                     SongSection sec;
                     sec.name = pendingName;
+                    sec.direction = rowsContent_->getDirectionText();
                     sec.lengthBars = pendingBars;
                     rowsContent_->getClickSubdivisionValues(sec.clickEighths, sec.clickSixteenths);
                     sec.orderIndex = static_cast<int>(finalSections.size());
@@ -4420,6 +4576,12 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex, std::funct
     juce::String initialDir;
     if (isEditMode) {
         initialArr = pendingArrangements_[static_cast<size_t>(*editIndex)];
+        if (!initialArr.tracks.empty() && !initialArr.tracks[0].filePath.empty()) {
+            const std::string resolved = AudioAttachmentService::resolveTrackPath(initialArr.tracks[0].filePath);
+            initialDir = juce::File(resolved).getParentDirectory().getFullPathName();
+        }
+    } else if (isDuplicateMode) {
+        initialArr = makeDuplicateArrangementSeed(pendingArrangements_[static_cast<size_t>(*duplicateFromIndex)]);
         if (!initialArr.tracks.empty() && !initialArr.tracks[0].filePath.empty()) {
             const std::string resolved = AudioAttachmentService::resolveTrackPath(initialArr.tracks[0].filePath);
             initialDir = juce::File(resolved).getParentDirectory().getFullPathName();
@@ -6750,18 +6912,37 @@ void LibraryView::resized() {
     arrangementPicker_.setBounds(arrCol.removeFromTop(26));
 
     arrCol.removeFromTop(6);
-    auto attachRow2 = arrCol.removeFromTop(26);
     {
         const int bGap = 5;
-        const int avail = std::max(0, attachRow2.getWidth() - bGap * 2);
-        const int addArrW = avail / 3;
-        const int editArrW = avail / 3;
-        const int remArrW = std::max(0, avail - addArrW - editArrW);
-        attachFolderButton_.setBounds(attachRow2.removeFromLeft(addArrW));
-        attachRow2.removeFromLeft(bGap);
-        editArrangementButton_.setBounds(attachRow2.removeFromLeft(editArrW));
-        attachRow2.removeFromLeft(bGap);
-        removeArrangementButton_.setBounds(attachRow2.removeFromLeft(remArrW));
+        if (arrCol.getWidth() >= 540) {
+            auto attachRow2 = arrCol.removeFromTop(26);
+            const int avail = std::max(0, attachRow2.getWidth() - bGap * 3);
+            const int w1 = avail / 4;
+            const int w2 = avail / 4;
+            const int w3 = avail / 4;
+            const int w4 = std::max(0, avail - w1 - w2 - w3);
+            attachFolderButton_.setBounds(attachRow2.removeFromLeft(w1));
+            attachRow2.removeFromLeft(bGap);
+            editArrangementButton_.setBounds(attachRow2.removeFromLeft(w2));
+            attachRow2.removeFromLeft(bGap);
+            duplicateArrangementButton_.setBounds(attachRow2.removeFromLeft(w3));
+            attachRow2.removeFromLeft(bGap);
+            removeArrangementButton_.setBounds(attachRow2.removeFromLeft(w4));
+        } else {
+            auto attachRow2a = arrCol.removeFromTop(26);
+            const int availA = std::max(0, attachRow2a.getWidth() - bGap);
+            const int leftW = availA / 2;
+            const int rightW = std::max(0, availA - leftW);
+            attachFolderButton_.setBounds(attachRow2a.removeFromLeft(leftW));
+            attachRow2a.removeFromLeft(bGap);
+            editArrangementButton_.setBounds(attachRow2a.removeFromLeft(rightW));
+
+            arrCol.removeFromTop(5);
+            auto attachRow2b = arrCol.removeFromTop(26);
+            duplicateArrangementButton_.setBounds(attachRow2b.removeFromLeft(leftW));
+            attachRow2b.removeFromLeft(bGap);
+            removeArrangementButton_.setBounds(attachRow2b.removeFromLeft(rightW));
+        }
     }
 
     arrCol.removeFromTop(6);
