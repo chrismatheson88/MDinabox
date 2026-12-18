@@ -1,6 +1,7 @@
 #include "AudioEngine.h"
 #include "../Models/AvailableSections.h"
 #include "../Services/AudioAttachmentService.h"
+#include "../Services/MidiOutputService.h"
 #include <BinaryData.h>
 #include <algorithm>
 #include <cctype>
@@ -3137,21 +3138,33 @@ void AudioEngine::play() {
     }
     isPaused_.store(false);
     isPlaying_.store(true);
+    if (midiOut_) {
+        midiOut_->enqueueMidiStartFromAudioThread(juce::Time::getMillisecondCounterHiRes());
+    }
     notifyStreamer(false);
 }
 
 void AudioEngine::pause() {
     isPaused_.store(true);
+    if (midiOut_) {
+        midiOut_->sendMidiStopNow();
+    }
 }
 
 void AudioEngine::resume() {
     isPaused_.store(false);
+    if (midiOut_) {
+        midiOut_->enqueueMidiStartFromAudioThread(juce::Time::getMillisecondCounterHiRes());
+    }
     notifyStreamer(false);
 }
 
 void AudioEngine::stop() {
     const bool wasPlaying = isPlaying_.exchange(false);
     isPaused_.store(false);
+    if (wasPlaying && midiOut_) {
+        midiOut_->sendMidiStopNow();
+    }
     stopAnchorPreview(false);
     fadeOutActive_.store(false, std::memory_order_relaxed);
     pendingFadeStopCleanup_.store(false, std::memory_order_relaxed);
@@ -4173,6 +4186,12 @@ void AudioEngine::setClickChannel(int channel) {
 
 void AudioEngine::setGuideChannel(int channel) {
     metronome_.setGuideChannel(channel);
+}
+
+void AudioEngine::setMidiOutputService(MidiOutputService* midiOut) {
+    std::lock_guard<std::mutex> lock(audioMutex_);
+    midiOut_ = midiOut;
+    metronome_.setMidiOutputService(midiOut);
 }
 
 void AudioEngine::setTempo(int tempo) {
@@ -5215,6 +5234,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const*,
                     } else if (hasNextSong && transitionMode == SongTransitionMode::CueNextSong) {
                         isPlaying_.store(false);
                         isPaused_.store(false);
+                        if (midiOut_) midiOut_->enqueueMidiStopFromAudioThread(juce::Time::getMillisecondCounterHiRes());
                         metronome_.reset();
                         clearQueuedSectionLocked();
                         sectionStartFadeStartFrame_ = 0;
@@ -5226,6 +5246,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const*,
                     } else {
                         isPlaying_.store(false);
                         isPaused_.store(false);
+                        if (midiOut_) midiOut_->enqueueMidiStopFromAudioThread(juce::Time::getMillisecondCounterHiRes());
                         metronome_.reset();
                         clearQueuedSectionLocked();
                         sectionStartFadeStartFrame_ = 0;
@@ -5341,11 +5362,13 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const*,
                             } else if (hasNextSong && transitionMode == SongTransitionMode::CueNextSong) {
                                 isPlaying_.store(false);
                                 isPaused_.store(false);
+                                if (midiOut_) midiOut_->enqueueMidiStopFromAudioThread(juce::Time::getMillisecondCounterHiRes());
                                 pendingTransitionTrigger_.store(static_cast<int>(TransitionTrigger::CueNext), std::memory_order_release);
                                 shouldTriggerAsync = true;
                             } else {
                                 isPlaying_.store(false);
                                 isPaused_.store(false);
+                                if (midiOut_) midiOut_->enqueueMidiStopFromAudioThread(juce::Time::getMillisecondCounterHiRes());
                             }
                             break;
                         }
@@ -5387,11 +5410,13 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const*,
                         } else if (hasNextSong && transitionMode == SongTransitionMode::CueNextSong) {
                             isPlaying_.store(false);
                             isPaused_.store(false);
+                            if (midiOut_) midiOut_->enqueueMidiStopFromAudioThread(juce::Time::getMillisecondCounterHiRes());
                             pendingTransitionTrigger_.store(static_cast<int>(TransitionTrigger::CueNext), std::memory_order_release);
                             shouldTriggerAsync = true;
                         } else {
                             isPlaying_.store(false);
                             isPaused_.store(false);
+                            if (midiOut_) midiOut_->enqueueMidiStopFromAudioThread(juce::Time::getMillisecondCounterHiRes());
                         }
                         break;
                     }
@@ -5470,6 +5495,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const*,
                     fadeOutTotalSamples_ = 0;
                     isPlaying_.store(false);
                     isPaused_.store(false);
+                    if (midiOut_) midiOut_->enqueueMidiStopFromAudioThread(juce::Time::getMillisecondCounterHiRes());
                     metronome_.reset();
                     clearQueuedSectionLocked();
                     clearCrossfadeOutLocked();

@@ -38,6 +38,110 @@ struct SongPrintSettings {
     bool operator!=(const SongPrintSettings& other) const { return !(*this == other); }
 };
 
+enum class MidiCueType : int {
+    None = 0,
+    ProgramChange = 1, // Channel 1..16, Program 0..127
+    ControlChange = 2, // Channel 1..16, CC# 0..127, Value 0..127
+    NoteOn = 3         // Channel 1..16, Note# 0..127, Velocity 1..127 (auto NoteOff)
+};
+
+struct SectionMidiCue {
+    MidiCueType type = MidiCueType::None;
+    int channel = 1; // 1..16
+    int data1 = 0;   // Program / CC# / Note# (0..127)
+    int data2 = 127; // CC value / Note velocity (0..127)
+
+    bool isValid() const {
+        return type != MidiCueType::None;
+    }
+
+    bool operator==(const SectionMidiCue& other) const {
+        if (type == MidiCueType::None && other.type == MidiCueType::None) return true;
+        return type == other.type && channel == other.channel && data1 == other.data1 &&
+               (type == MidiCueType::ProgramChange || data2 == other.data2);
+    }
+    bool operator!=(const SectionMidiCue& other) const { return !(*this == other); }
+
+    std::string serialize() const {
+        if (type == MidiCueType::None) return "";
+        const int ch = std::clamp(channel, 1, 16);
+        const int d1 = std::clamp(data1, 0, 127);
+        const int d2 = std::clamp(data2, 0, 127);
+        if (type == MidiCueType::ProgramChange) {
+            return "PC:" + std::to_string(ch) + ":" + std::to_string(d1);
+        }
+        if (type == MidiCueType::ControlChange) {
+            return "CC:" + std::to_string(ch) + ":" + std::to_string(d1) + ":" + std::to_string(d2);
+        }
+        if (type == MidiCueType::NoteOn) {
+            return "NOTE:" + std::to_string(ch) + ":" + std::to_string(d1) + ":" + std::to_string(std::max(1, d2));
+        }
+        return "";
+    }
+
+    static SectionMidiCue parse(const std::string& raw) {
+        SectionMidiCue out;
+        if (raw.empty()) return out;
+        std::vector<std::string> parts;
+        std::stringstream ss(raw);
+        std::string tok;
+        while (std::getline(ss, tok, ':')) {
+            parts.push_back(tok);
+        }
+        if (parts.size() < 3) return out;
+        std::string kind = parts[0];
+        std::transform(kind.begin(), kind.end(), kind.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+        try {
+            const int ch = std::clamp(std::stoi(parts[1]), 1, 16);
+            const int d1 = std::clamp(std::stoi(parts[2]), 0, 127);
+            const int d2 = (parts.size() >= 4) ? std::clamp(std::stoi(parts[3]), 0, 127) : 127;
+            if (kind == "PC") {
+                out.type = MidiCueType::ProgramChange;
+                out.channel = ch;
+                out.data1 = d1;
+                out.data2 = 0;
+            } else if (kind == "CC") {
+                out.type = MidiCueType::ControlChange;
+                out.channel = ch;
+                out.data1 = d1;
+                out.data2 = d2;
+            } else if (kind == "NOTE") {
+                out.type = MidiCueType::NoteOn;
+                out.channel = ch;
+                out.data1 = d1;
+                out.data2 = std::max(1, d2);
+            }
+        } catch (...) {
+            return {};
+        }
+        return out;
+    }
+
+    std::string shortBadge() const {
+        if (type == MidiCueType::ProgramChange) return "PC " + std::to_string(std::clamp(data1, 0, 127));
+        if (type == MidiCueType::ControlChange) return "CC " + std::to_string(std::clamp(data1, 0, 127));
+        if (type == MidiCueType::NoteOn) return "N" + std::to_string(std::clamp(data1, 0, 127));
+        return "";
+    }
+
+    std::string displayLabel() const {
+        const int ch = std::clamp(channel, 1, 16);
+        const int d1 = std::clamp(data1, 0, 127);
+        const int d2 = std::clamp(data2, 0, 127);
+        if (type == MidiCueType::ProgramChange) {
+            return "PC " + std::to_string(d1) + " (Ch " + std::to_string(ch) + ")";
+        }
+        if (type == MidiCueType::ControlChange) {
+            return "CC " + std::to_string(d1) + "=" + std::to_string(d2) + " (Ch " + std::to_string(ch) + ")";
+        }
+        if (type == MidiCueType::NoteOn) {
+            return "Note " + std::to_string(d1) + " v" + std::to_string(std::max(1, d2)) + " (Ch " + std::to_string(ch) + ")";
+        }
+        return "None";
+    }
+};
+
 struct SongSection {
     std::optional<int64_t> id;
     std::string name;
@@ -48,6 +152,16 @@ struct SongSection {
     int clickSixteenths = -1;
     // Optional free-text spoken direction announced after section name (e.g. "drop down" -> "Chorus, drop down")
     std::string direction;
+    // Optional outgoing MIDI cue fired on Beat 1 of this section (serialized SectionMidiCue, e.g. "PC:1:12")
+    std::string midiCue;
+
+    SectionMidiCue parsedMidiCue() const {
+        return SectionMidiCue::parse(midiCue);
+    }
+
+    bool hasMidiCue() const {
+        return parsedMidiCue().isValid();
+    }
 
     bool hasClickSubdivisionOverride() const {
         return clickEighths >= 0 || clickSixteenths >= 0;

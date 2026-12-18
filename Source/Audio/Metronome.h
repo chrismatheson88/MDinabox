@@ -12,6 +12,8 @@
 
 namespace tracks {
 
+class MidiOutputService;
+
 class Metronome {
 public:
     Metronome();
@@ -71,6 +73,7 @@ public:
     void setGuideGain(float gain);
     void setClickChannel(int channel);
     void setGuideChannel(int channel);
+    void setMidiOutputService(MidiOutputService* midiOut) { midiOut_ = midiOut; }
     int getClickChannel() const { return clickChannel_; }
     int getGuideChannel() const { return guideChannel_; }
     float getClickGain() const { return clickGain_; }
@@ -156,9 +159,15 @@ private:
         int clickEighths = -1;
         int clickSixteenths = -1;
     };
+    struct SectionMidiTrigger {
+        int startBar = 0;
+        SectionMidiCue cue;
+    };
     std::vector<CountWindow> sectionCountWindows_;
     std::vector<SectionAnnouncement> sectionAnnouncements_;
     std::vector<SectionSubdivisionSpan> sectionSubdivisionSpans_;
+    std::vector<SectionMidiTrigger> sectionMidiTriggers_;
+    MidiOutputService* midiOut_ = nullptr;
     int manualSubdivisionOverrideSection_ = -2;
     bool manualOverrideEighths_ = false;
     bool manualOverrideSixteenths_ = false;

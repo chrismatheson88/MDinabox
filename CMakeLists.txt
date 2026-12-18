@@ -95,6 +95,8 @@ target_sources(MDinabox PRIVATE
     Source/Services/LibraryBackupService.cpp
     Source/Services/ControlSurfaceService.h
     Source/Services/ControlSurfaceService.cpp
+    Source/Services/MidiOutputService.h
+    Source/Services/MidiOutputService.cpp
     Source/Services/StageDisplayServer.h
     Source/Services/StageDisplayServer.cpp
     Source/Services/YouTubeStemService.h
@@ -190,6 +192,7 @@ add_executable(AudioEngineTests
     Source/Services/AudioAttachmentService.cpp
     Source/Services/ChordProService.cpp
     Source/Services/LibraryBackupService.cpp
+    Source/Services/MidiOutputService.cpp
     Source/Services/StageDisplayServer.cpp
     Source/Services/YouTubeStemService.cpp
 )
@@ -214,6 +217,7 @@ target_link_libraries(AudioEngineTests
         juce::juce_graphics
         juce::juce_gui_basics
         juce::juce_audio_basics
+        juce::juce_audio_devices
         juce::juce_audio_formats
 )
 
@@ -231,6 +235,7 @@ add_executable(AppIntegrationTests
     Source/Services/ChordProService.cpp
     Source/Services/LibraryBackupService.cpp
     Source/Services/ControlSurfaceService.cpp
+    Source/Services/MidiOutputService.cpp
     Source/Services/StageDisplayServer.cpp
     Source/Services/YouTubeStemService.cpp
     Source/UI/Widgets/AnchorWaveformComponent.cpp

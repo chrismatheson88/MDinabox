@@ -661,6 +661,9 @@ SettingsView::SettingsView(DatabaseService& db,
     refreshMidiButton_.setWantsKeyboardFocus(false);
     refreshMidiButton_.onClick = [this]() {
         controlSurface_.refreshMidiInputs();
+        if (auto* midiOut = audioEngine_.getMidiOutputService()) {
+            midiOut->refreshMidiOutputs();
+        }
         refreshMidiDeviceState();
     };
     addAndMakeVisible(refreshMidiButton_);
@@ -681,6 +684,66 @@ SettingsView::SettingsView(DatabaseService& db,
         }
     };
     addAndMakeVisible(midiProfileBox_);
+
+    setupField(midiOutputLabel_);
+    midiOutputBox_.setWantsKeyboardFocus(false);
+    midiOutputBox_.setTooltip("Destination MIDI device for MIDI Clock Out and per-section MIDI cues (e.g. Helix, Strymon, IAC Driver)");
+    midiOutputBox_.onChange = [this]() {
+        auto* midiOut = audioEngine_.getMidiOutputService();
+        if (!midiOut) return;
+        const int selId = midiOutputBox_.getSelectedId();
+        if (selId == 1) {
+            midiOut->selectMidiOutput("");
+        } else if (selId == 2) {
+            midiOut->selectMidiOutput(MidiOutputService::kAllMidiOutputsId);
+        } else if (selId >= 100) {
+            const size_t idx = static_cast<size_t>(selId - 100);
+            if (idx < cachedMidiOutputs_.size()) {
+                midiOut->selectMidiOutput(cachedMidiOutputs_[idx].identifier);
+            }
+        }
+        const bool hasSel = !midiOut->getSelectedMidiOutputIdentifier().empty();
+        midiClockOutToggle_.setEnabled(hasSel);
+        midiSectionCuesToggle_.setEnabled(hasSel);
+        midiOutputTestButton_.setEnabled(hasSel);
+        updateMidiStatusLabel();
+    };
+    addAndMakeVisible(midiOutputBox_);
+
+    midiClockOutToggle_.setWantsKeyboardFocus(false);
+    midiClockOutToggle_.setTooltip("Stream 24-PPQN MIDI Clock + Start/Stop locked to live BPM and tempo ramps");
+    midiClockOutToggle_.onClick = [this]() {
+        if (auto* midiOut = audioEngine_.getMidiOutputService()) {
+            midiOut->setMidiClockEnabled(midiClockOutToggle_.getToggleState());
+            updateMidiStatusLabel();
+        }
+    };
+    addAndMakeVisible(midiClockOutToggle_);
+
+    midiSectionCuesToggle_.setWantsKeyboardFocus(false);
+    midiSectionCuesToggle_.setTooltip("Fire per-section MIDI PC / CC / Note cues on Beat 1 when each section starts");
+    midiSectionCuesToggle_.onClick = [this]() {
+        if (auto* midiOut = audioEngine_.getMidiOutputService()) {
+            midiOut->setSectionCuesEnabled(midiSectionCuesToggle_.getToggleState());
+            updateMidiStatusLabel();
+        }
+    };
+    addAndMakeVisible(midiSectionCuesToggle_);
+
+    midiOutputTestButton_.setWantsKeyboardFocus(false);
+    midiOutputTestButton_.setTooltip("Send a test MIDI message (CC 127 = 127 on Ch 1) to the selected MIDI Output");
+    midiOutputTestButton_.onClick = [this]() {
+        if (auto* midiOut = audioEngine_.getMidiOutputService()) {
+            SectionMidiCue testCue;
+            testCue.type = MidiCueType::ControlChange;
+            testCue.channel = 1;
+            testCue.data1 = 127;
+            testCue.data2 = 127;
+            midiOut->sendSectionCueNow(testCue);
+            updateMidiStatusLabel("Sent test MIDI cue: CC 127=127 (Ch 1)");
+        }
+    };
+    addAndMakeVisible(midiOutputTestButton_);
 
     midiStatusLabel_.setFont(juce::Font(11.0f, juce::Font::plain));
     midiStatusLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
@@ -886,6 +949,11 @@ void SettingsView::updateTabVisibility() {
     refreshMidiButton_.setVisible(showMidi);
     midiProfileLabel_.setVisible(showMidi);
     midiProfileBox_.setVisible(showMidi);
+    midiOutputLabel_.setVisible(showMidi);
+    midiOutputBox_.setVisible(showMidi);
+    midiClockOutToggle_.setVisible(showMidi);
+    midiSectionCuesToggle_.setVisible(showMidi);
+    midiOutputTestButton_.setVisible(showMidi);
     midiStatusLabel_.setVisible(showMidi);
     addControlLabel_.setVisible(showMidi);
     addControlBox_.setVisible(showMidi);
@@ -1205,8 +1273,59 @@ void SettingsView::populateMidiProfiles() {
     }
 }
 
+void SettingsView::populateMidiOutputs() {
+    auto* midiOut = audioEngine_.getMidiOutputService();
+    midiOutputBox_.clear(juce::dontSendNotification);
+    cachedMidiOutputs_.clear();
+
+    midiOutputBox_.addItem("Disabled", 1);
+    midiOutputBox_.addItem("All MIDI Outputs", 2);
+
+    if (!midiOut) {
+        midiOutputBox_.setSelectedId(1, juce::dontSendNotification);
+        midiClockOutToggle_.setToggleState(false, juce::dontSendNotification);
+        midiSectionCuesToggle_.setToggleState(true, juce::dontSendNotification);
+        midiClockOutToggle_.setEnabled(false);
+        midiSectionCuesToggle_.setEnabled(false);
+        midiOutputTestButton_.setEnabled(false);
+        return;
+    }
+
+    cachedMidiOutputs_ = midiOut->getAvailableMidiOutputs();
+    const std::string selectedId = midiOut->getSelectedMidiOutputIdentifier();
+    if (!cachedMidiOutputs_.empty()) {
+        midiOutputBox_.addSeparator();
+    }
+
+    int chosenId = selectedId.empty() ? 1 : (selectedId == MidiOutputService::kAllMidiOutputsId ? 2 : 1);
+    bool foundSaved = selectedId.empty() || selectedId == MidiOutputService::kAllMidiOutputsId;
+    for (size_t i = 0; i < cachedMidiOutputs_.size(); ++i) {
+        const int itemId = 100 + static_cast<int>(i);
+        midiOutputBox_.addItem(cachedMidiOutputs_[i].name, itemId);
+        if (!selectedId.empty() && selectedId != MidiOutputService::kAllMidiOutputsId &&
+            (cachedMidiOutputs_[i].identifier == selectedId || cachedMidiOutputs_[i].name == selectedId)) {
+            chosenId = itemId;
+            foundSaved = true;
+        }
+    }
+    if (!foundSaved && !selectedId.empty()) {
+        midiOutputBox_.addSeparator();
+        midiOutputBox_.addItem(selectedId + " (Disconnected)", 9998);
+        chosenId = 9998;
+    }
+
+    midiOutputBox_.setSelectedId(chosenId, juce::dontSendNotification);
+    midiClockOutToggle_.setToggleState(midiOut->isMidiClockEnabled(), juce::dontSendNotification);
+    midiSectionCuesToggle_.setToggleState(midiOut->isSectionCuesEnabled(), juce::dontSendNotification);
+    const bool hasSel = !selectedId.empty();
+    midiClockOutToggle_.setEnabled(hasSel);
+    midiSectionCuesToggle_.setEnabled(hasSel);
+    midiOutputTestButton_.setEnabled(hasSel);
+}
+
 void SettingsView::refreshMidiDeviceState() {
     populateMidiInputs();
+    populateMidiOutputs();
     populateMidiProfiles();
     rebuildVisibleMidiRows();
     updateMidiStatusLabel();
@@ -2794,6 +2913,17 @@ void SettingsView::resized() {
             auto profRow = card.removeFromTop(rowH);
             midiProfileLabel_.setBounds(profRow.removeFromLeft(90));
             midiProfileBox_.setBounds(profRow);
+
+            card.removeFromTop(6);
+            auto outRow = card.removeFromTop(rowH);
+            midiOutputLabel_.setBounds(outRow.removeFromLeft(90));
+            midiOutputTestButton_.setBounds(outRow.removeFromRight(58));
+            outRow.removeFromRight(6);
+            midiSectionCuesToggle_.setBounds(outRow.removeFromRight(114));
+            outRow.removeFromRight(6);
+            midiClockOutToggle_.setBounds(outRow.removeFromRight(98));
+            outRow.removeFromRight(8);
+            midiOutputBox_.setBounds(outRow);
 
             card.removeFromTop(5);
             midiStatusLabel_.setBounds(card.removeFromTop(18));

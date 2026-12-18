@@ -26,6 +26,8 @@
 
 namespace tracks {
 
+class MidiOutputService;
+
 struct AudioDeviceInfo {
     int index = 0;
     std::string name;
@@ -111,6 +113,8 @@ public:
     void setGuideGain(float gain);
     void setClickChannel(int channel);
     void setGuideChannel(int channel);
+    void setMidiOutputService(MidiOutputService* midiOut);
+    MidiOutputService* getMidiOutputService() const { return midiOut_; }
     int getClickChannel() const { return metronome_.getClickChannel(); }
     int getGuideChannel() const { return metronome_.getGuideChannel(); }
 
@@ -334,6 +338,7 @@ private:
     juce::AudioDeviceManager deviceManager_;
     juce::AudioFormatManager formatManager_;
     Metronome metronome_;
+    MidiOutputService* midiOut_ = nullptr;
 
     std::vector<LoadedTrack> loadedTracks_;
     int64_t maxSongLengthFrames_ = 0;

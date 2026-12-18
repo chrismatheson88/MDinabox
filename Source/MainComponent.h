@@ -5,6 +5,7 @@
 #include "Database/DatabaseService.h"
 #include "Audio/AudioEngine.h"
 #include "Services/ControlSurfaceService.h"
+#include "Services/MidiOutputService.h"
 #include "Services/StageDisplayServer.h"
 #include "UI/Widgets/OnboardingTourOverlay.h"
 #include "UI/Widgets/TransportComponent.h"
@@ -32,6 +33,7 @@ public:
     ActiveView getActiveView() const { return activeView_; }
     AudioEngine* getAudioEngine() { return audioEngine_.get(); }
     DatabaseService* getDatabase() { return db_.get(); }
+    MidiOutputService* getMidiOutputService() { return midiOutput_.get(); }
     OpenSetView* getOpenSetView() { return openSetView_.get(); }
     LibraryView* getLibraryView() { return libraryView_.get(); }
     SettingsView* getSettingsView() { return settingsView_.get(); }
@@ -55,6 +57,7 @@ private:
     std::unique_ptr<DatabaseService> db_;
     std::unique_ptr<AudioEngine> audioEngine_;
     std::unique_ptr<ControlSurfaceService> controlSurface_;
+    std::unique_ptr<MidiOutputService> midiOutput_;
     std::unique_ptr<StageDisplayServer> stageDisplayServer_;
 
     // Top Navigation Bar

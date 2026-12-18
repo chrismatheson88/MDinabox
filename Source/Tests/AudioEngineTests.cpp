@@ -15,6 +15,7 @@
 #include "../Services/AudioAttachmentService.h"
 #include "../Services/ChordProService.h"
 #include "../Services/LibraryBackupService.h"
+#include "../Services/MidiOutputService.h"
 #include "../Services/StageDisplayServer.h"
 #include "../Services/YouTubeStemService.h"
 #include <signalsmith-stretch.h>
@@ -3705,6 +3706,150 @@ void testSectionDirectionAnnouncementAndCountFit() {
     std::cout << "[Test] Section Direction Announcements & Adaptive Count-In Fit verified!" << std::endl;
 }
 
+void testMidiClockOutAndSectionMidiCues() {
+    std::cout << "[Test] MIDI Clock Out (24 PPQN, 6/8, Ramps) & Per-Section MIDI Cues..." << std::endl;
+    using namespace tracks;
+    namespace fs = std::filesystem;
+    auto require = [](bool cond, const std::string& msg) {
+        if (!cond) throw std::runtime_error("MIDI Out test failed: " + msg);
+    };
+
+    // 1. SectionMidiCue serialization / parsing / formatting
+    {
+        auto pc = SectionMidiCue::parse("PC:3:42");
+        require(pc.type == MidiCueType::ProgramChange && pc.channel == 3 && pc.data1 == 42, "PC parsed");
+        require(pc.serialize() == "PC:3:42" && pc.shortBadge() == "PC 42", "PC serialize/badge");
+
+        auto cc = SectionMidiCue::parse("CC:2:64:127");
+        require(cc.type == MidiCueType::ControlChange && cc.channel == 2 && cc.data1 == 64 && cc.data2 == 127, "CC parsed");
+        require(cc.serialize() == "CC:2:64:127" && cc.shortBadge() == "CC 64", "CC serialize/badge");
+
+        auto nt = SectionMidiCue::parse("NOTE:10:36:110");
+        require(nt.type == MidiCueType::NoteOn && nt.channel == 10 && nt.data1 == 36 && nt.data2 == 110, "Note parsed");
+        require(nt.serialize() == "NOTE:10:36:110" && nt.shortBadge() == "N36", "Note serialize/badge");
+
+        auto none = SectionMidiCue::parse("");
+        require(!none.isValid() && none.serialize().empty(), "Empty cue is invalid");
+    }
+
+    const fs::path tmpDir = fs::temp_directory_path() / "mdinabox_midi_out_test";
+    std::error_code ec;
+    fs::remove_all(tmpDir, ec);
+    fs::create_directories(tmpDir, ec);
+    const std::string dbPath = (tmpDir / "test.sqlite3").string();
+
+    {
+        DatabaseService db(dbPath);
+        MidiOutputService midiOut(db, /*openMidiDevices=*/false);
+        midiOut.selectMidiOutput(MidiOutputService::kAllMidiOutputsId);
+        midiOut.setMidiClockEnabled(true);
+        midiOut.setSectionCuesEnabled(true);
+
+        std::vector<std::pair<juce::MidiMessage, double>> sent;
+        midiOut.onMidiMessageSentForTesting = [&](const juce::MidiMessage& msg, double tsMs) {
+            sent.push_back({ msg, tsMs });
+        };
+
+        // 2. 4/4 at 120 BPM: 1 full bar = 4 quarter notes = exactly 96 MIDI clock pulses (0xF8)
+        {
+            Metronome met;
+            met.prepare(44100.0);
+            met.setTempo(120);
+            met.setTimeSignature("4/4");
+            met.setMidiOutputService(&midiOut);
+            met.reset();
+
+            const int barFrames = static_cast<int>(met.getFrameForBar(1.0));
+            juce::AudioBuffer<float> buf(2, 256);
+            for (int off = 0; off < barFrames; off += 256) {
+                buf.clear();
+                met.renderBlock(buf, 0, std::min(256, barFrames - off));
+            }
+            midiOut.flushForTesting(true);
+            int clocks = 0;
+            for (const auto& [m, ts] : sent) {
+                if (m.isMidiClock()) ++clocks;
+            }
+            require(clocks == 96, "4/4 1 bar emits exactly 96 MIDI clock ticks (got " + std::to_string(clocks) + ")");
+        }
+
+        // 3. Compound 6/8 at 60 dotted-quarter BPM: 1 full bar = 2 dotted-quarters = 48 MIDI clock ticks
+        {
+            sent.clear();
+            Metronome met;
+            met.prepare(44100.0);
+            met.setTempo(60);
+            met.setTimeSignature("6/8");
+            met.setMidiOutputService(&midiOut);
+            met.reset();
+
+            const int barFrames = static_cast<int>(met.getFrameForBar(1.0));
+            juce::AudioBuffer<float> buf(2, 256);
+            for (int off = 0; off < barFrames; off += 256) {
+                buf.clear();
+                met.renderBlock(buf, 0, std::min(256, barFrames - off));
+            }
+            midiOut.flushForTesting(true);
+            int clocks = 0;
+            for (const auto& [m, ts] : sent) {
+                if (m.isMidiClock()) ++clocks;
+            }
+            require(clocks == 48, "6/8 1 bar emits exactly 48 MIDI clock ticks (24 per dotted quarter; got " + std::to_string(clocks) + ")");
+        }
+
+        // 4. Per-section MIDI Cues (PC, CC, NoteOn + automatic NoteOff) on Beat 1 downbeats
+        {
+            sent.clear();
+            Metronome met;
+            met.prepare(44100.0);
+            met.setTempo(120);
+            met.setTimeSignature("4/4");
+            met.setMidiOutputService(&midiOut);
+
+            SongSection sIntro{ std::nullopt, "Intro", 1, 0, -1, -1, "", "PC:1:5" };
+            SongSection sChorus{ std::nullopt, "Chorus", 1, 1, -1, -1, "", "CC:2:64:127" };
+            SongSection sBridge{ std::nullopt, "Bridge", 1, 2, -1, -1, "", "NOTE:3:60:110" };
+            met.setSections({ sIntro, sChorus, sBridge });
+            met.setUseSectionCountIn(true);
+            met.reset();
+
+            // Render Bars 0..5 (bars 0..1 count-in, bar 2 Intro, bar 3 Chorus, bar 4 Bridge)
+            const int totalFrames = static_cast<int>(met.getFrameForBar(5.0));
+            juce::AudioBuffer<float> buf(2, 256);
+            for (int off = 0; off < totalFrames; off += 256) {
+                buf.clear();
+                met.renderBlock(buf, 0, std::min(256, totalFrames - off));
+            }
+            midiOut.flushForTesting(true);
+
+            bool sawPc = false, sawCc = false, sawNoteOn = false, sawNoteOff = false;
+            int clocks = 0;
+            for (const auto& [m, ts] : sent) {
+                if (m.isMidiClock()) ++clocks;
+                if (m.isProgramChange() && m.getChannel() == 1 && m.getProgramChangeNumber() == 5) sawPc = true;
+                if (m.isController() && m.getChannel() == 2 && m.getControllerNumber() == 64 && m.getControllerValue() == 127) sawCc = true;
+                if (m.isNoteOn() && m.getChannel() == 3 && m.getNoteNumber() == 60 && m.getVelocity() == 110) sawNoteOn = true;
+                if (m.isNoteOff() && m.getChannel() == 3 && m.getNoteNumber() == 60) sawNoteOff = true;
+            }
+            require(clocks == 96 * 5, "5 bars emitted 480 MIDI clock ticks (got " + std::to_string(clocks) + ")");
+            require(sawPc, "Intro downbeat fired PC 5 on Ch 1");
+            require(sawCc, "Chorus downbeat fired CC 64=127 on Ch 2");
+            require(sawNoteOn && sawNoteOff, "Bridge downbeat fired NoteOn 60 v110 and automatic NoteOff on Ch 3");
+        }
+
+        // 5. Persistence reload check
+        DatabaseService db2(dbPath);
+        MidiOutputService midiOut2(db2, false);
+        require(midiOut2.getSelectedMidiOutputIdentifier() == MidiOutputService::kAllMidiOutputsId,
+                "Persisted selected MIDI output device");
+        require(midiOut2.isMidiClockEnabled() && midiOut2.isSectionCuesEnabled(),
+                "Persisted MIDI clock & section cue toggles");
+    }
+
+    fs::remove_all(tmpDir, ec);
+    std::cout << "[Test] MIDI Clock Out & Per-Section MIDI Cues verified!" << std::endl;
+}
+
 int main() {
     try {
         testMetronomeCalculations();
@@ -3729,6 +3874,7 @@ int main() {
         testTimeSignatureChangesTempoMapMetronomeAndMidi();
         testPerSectionClickSubdivisions();
         testSectionDirectionAnnouncementAndCountFit();
+        testMidiClockOutAndSectionMidiCues();
         std::cout << "[Test] All AudioEngine tests passed!" << std::endl;
         return 0;
     } catch (const std::exception& e) {

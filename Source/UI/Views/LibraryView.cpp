@@ -6,6 +6,7 @@
 #include "../../Audio/MidiTempoImporter.h"
 #include "../../Audio/SectionJumpUtils.h"
 #include "../../Services/ChordProService.h"
+#include "../../Services/MidiOutputService.h"
 #include "../../Services/YouTubeStemService.h"
 #include "../Widgets/AnchorWaveformComponent.h"
 #include "../Widgets/ChordSheetViewerComponent.h"
@@ -1258,6 +1259,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
             setupColHdr(colNumLabel_, juce::Justification::centredLeft);
             setupColHdr(colNameLabel_, juce::Justification::centredLeft);
             setupColHdr(colDirectionLabel_, juce::Justification::centredLeft);
+            setupColHdr(colMidiLabel_, juce::Justification::centred);
             setupColHdr(colClickLabel_, juce::Justification::centred);
             setupColHdr(colBarsLabel_, juce::Justification::centredRight);
 
@@ -1406,7 +1408,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
             }
             refreshTracksPanel();
             updateSummary();
-            setSize(760, 690);
+            setSize(810, 690);
             refreshRowsLayout(true);
             refreshTempoRowsLayout(true);
         }
@@ -1571,6 +1573,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
                     auto barsHdrArea = secCols.removeFromRight(172);
                     colBarsLabel_.setBounds(barsHdrArea.withTrimmedRight(10));
                     colClickLabel_.setBounds(secCols.removeFromRight(68));
+                    colMidiLabel_.setBounds(secCols.removeFromRight(58));
                     const int splitGap = 6;
                     const int halfW = std::max(60, (secCols.getWidth() - splitGap) / 2);
                     colNameLabel_.setBounds(secCols.removeFromLeft(halfW));
@@ -1984,12 +1987,191 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
                     owner_.onInlineClickSubChanged();
                 };
                 addAndMakeVisible(clickSubBox_);
+
+                midiCueBtn_.setWantsKeyboardFocus(false);
+                midiCueBtn_.onClick = [this]() { openMidiCuePopover(); };
+                addAndMakeVisible(midiCueBtn_);
+                updateMidiCueButtonVisual();
             }
 
             std::string getFilterText() const { return filterEditor_.getText().trim().toStdString(); }
             void setFilterText(const std::string& text) { filterEditor_.setText(text, false); }
             std::string getDirectionText() const { return directionEditor_.getText().trim().toStdString(); }
             void setDirectionText(const std::string& text) { directionEditor_.setText(text, false); }
+            std::string getMidiCueSerialized() const { return currentMidiCue_.serialize(); }
+            void setMidiCueSerialized(const std::string& raw) {
+                currentMidiCue_ = SectionMidiCue::parse(raw);
+                updateMidiCueButtonVisual();
+            }
+            void updateMidiCueButtonVisual() {
+                if (currentMidiCue_.isValid()) {
+                    midiCueBtn_.setButtonText(currentMidiCue_.shortBadge());
+                    midiCueBtn_.setColour(juce::TextButton::buttonColourId, AppTheme::tabLiveAccent.darker(0.12f));
+                    midiCueBtn_.setColour(juce::TextButton::textColourOffId, juce::Colours::white);
+                    midiCueBtn_.setTooltip("MIDI Cue on Beat 1: " + currentMidiCue_.displayLabel() + " (click to edit)");
+                } else {
+                    midiCueBtn_.setButtonText("MIDI");
+                    midiCueBtn_.setColour(juce::TextButton::buttonColourId, AppTheme::bgPanel);
+                    midiCueBtn_.setColour(juce::TextButton::textColourOffId, AppTheme::textMuted);
+                    midiCueBtn_.setTooltip("Optional outgoing MIDI cue (PC / CC / Note) fired on Beat 1 of this section");
+                }
+            }
+            void openMidiCuePopover() {
+                class MidiCuePopover : public juce::Component {
+                public:
+                    MidiCuePopover(SectionMidiCue initial,
+                                   MidiOutputService* midiOut,
+                                   std::function<void(SectionMidiCue)> onChanged)
+                        : cue_(initial), midiOut_(midiOut), onChanged_(std::move(onChanged)) {
+                        auto setupLbl = [this](juce::Label& l) {
+                            l.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::bold)));
+                            l.setColour(juce::Label::textColourId, AppTheme::textMuted);
+                            addAndMakeVisible(l);
+                        };
+                        titleLabel_.setFont(juce::Font(juce::FontOptions(12.5f, juce::Font::bold)));
+                        titleLabel_.setColour(juce::Label::textColourId, AppTheme::tabLiveAccent.brighter(0.30f));
+                        addAndMakeVisible(titleLabel_);
+
+                        setupLbl(typeLabel_);
+                        typeBox_.addItem("None", 1);
+                        typeBox_.addItem("Program Change (PC)", 2);
+                        typeBox_.addItem("Control Change (CC)", 3);
+                        typeBox_.addItem("Note On/Off", 4);
+                        typeBox_.setSelectedId(static_cast<int>(cue_.type) + 1, juce::dontSendNotification);
+                        typeBox_.onChange = [this]() { emitFromControls(); };
+                        addAndMakeVisible(typeBox_);
+
+                        setupLbl(chLabel_);
+                        for (int ch = 1; ch <= 16; ++ch) chBox_.addItem("Ch " + juce::String(ch), ch);
+                        chBox_.setSelectedId(std::clamp(cue_.channel, 1, 16), juce::dontSendNotification);
+                        chBox_.onChange = [this]() { emitFromControls(); };
+                        addAndMakeVisible(chBox_);
+
+                        setupLbl(d1Label_);
+                        d1Editor_.setInputRestrictions(3, "0123456789");
+                        d1Editor_.setJustification(juce::Justification::centred);
+                        d1Editor_.setText(juce::String(std::clamp(cue_.data1, 0, 127)), false);
+                        d1Editor_.onTextChange = [this]() { emitFromControls(); };
+                        addAndMakeVisible(d1Editor_);
+
+                        setupLbl(d2Label_);
+                        d2Editor_.setInputRestrictions(3, "0123456789");
+                        d2Editor_.setJustification(juce::Justification::centred);
+                        d2Editor_.setText(juce::String(std::clamp(cue_.data2, 0, 127)), false);
+                        d2Editor_.onTextChange = [this]() { emitFromControls(); };
+                        addAndMakeVisible(d2Editor_);
+
+                        testBtn_.setColour(juce::TextButton::buttonColourId, AppTheme::primaryBlue);
+                        testBtn_.onClick = [this]() {
+                            if (midiOut_ && cue_.isValid()) {
+                                midiOut_->sendSectionCueNow(cue_);
+                            }
+                        };
+                        addAndMakeVisible(testBtn_);
+
+                        clearBtn_.setColour(juce::TextButton::buttonColourId, AppTheme::bgPanel);
+                        clearBtn_.onClick = [this]() {
+                            typeBox_.setSelectedId(1, juce::sendNotificationSync);
+                        };
+                        addAndMakeVisible(clearBtn_);
+
+                        refreshControlState();
+                        setSize(286, 178);
+                    }
+
+                    void resized() override {
+                        auto area = getLocalBounds().reduced(12, 10);
+                        titleLabel_.setBounds(area.removeFromTop(20));
+                        area.removeFromTop(6);
+
+                        auto r1 = area.removeFromTop(26);
+                        typeLabel_.setBounds(r1.removeFromLeft(68));
+                        typeBox_.setBounds(r1);
+                        area.removeFromTop(6);
+
+                        auto r2 = area.removeFromTop(26);
+                        chLabel_.setBounds(r2.removeFromLeft(68));
+                        chBox_.setBounds(r2.removeFromLeft(78));
+                        r2.removeFromLeft(8);
+                        d1Label_.setBounds(r2.removeFromLeft(56));
+                        d1Editor_.setBounds(r2);
+                        area.removeFromTop(6);
+
+                        auto r3 = area.removeFromTop(26);
+                        d2Label_.setBounds(r3.removeFromLeft(68));
+                        d2Editor_.setBounds(r3.removeFromLeft(64));
+                        area.removeFromTop(10);
+
+                        auto btnRow = area.removeFromTop(26);
+                        clearBtn_.setBounds(btnRow.removeFromRight(66));
+                        btnRow.removeFromRight(6);
+                        testBtn_.setBounds(btnRow.removeFromRight(72));
+                    }
+
+                private:
+                    void refreshControlState() {
+                        const bool hasCue = cue_.isValid();
+                        const bool needsD2 = (cue_.type == MidiCueType::ControlChange || cue_.type == MidiCueType::NoteOn);
+                        chBox_.setEnabled(hasCue);
+                        d1Editor_.setEnabled(hasCue);
+                        d2Label_.setVisible(needsD2);
+                        d2Editor_.setVisible(needsD2);
+                        d2Editor_.setEnabled(needsD2);
+                        if (cue_.type == MidiCueType::ProgramChange) {
+                            d1Label_.setText("Program:", juce::dontSendNotification);
+                        } else if (cue_.type == MidiCueType::ControlChange) {
+                            d1Label_.setText("CC #:", juce::dontSendNotification);
+                            d2Label_.setText("Value:", juce::dontSendNotification);
+                        } else if (cue_.type == MidiCueType::NoteOn) {
+                            d1Label_.setText("Note #:", juce::dontSendNotification);
+                            d2Label_.setText("Velocity:", juce::dontSendNotification);
+                        } else {
+                            d1Label_.setText("Number:", juce::dontSendNotification);
+                        }
+                        testBtn_.setEnabled(hasCue && midiOut_ != nullptr);
+                        clearBtn_.setEnabled(hasCue);
+                    }
+
+                    void emitFromControls() {
+                        const int tid = typeBox_.getSelectedId();
+                        cue_.type = static_cast<MidiCueType>(std::clamp(tid - 1, 0, 3));
+                        cue_.channel = std::clamp(chBox_.getSelectedId(), 1, 16);
+                        cue_.data1 = std::clamp(d1Editor_.getText().trim().getIntValue(), 0, 127);
+                        int v2 = std::clamp(d2Editor_.getText().trim().getIntValue(), 0, 127);
+                        if (cue_.type == MidiCueType::NoteOn) v2 = std::max(1, v2);
+                        cue_.data2 = v2;
+                        refreshControlState();
+                        if (onChanged_) onChanged_(cue_);
+                    }
+
+                    SectionMidiCue cue_;
+                    MidiOutputService* midiOut_ = nullptr;
+                    std::function<void(SectionMidiCue)> onChanged_;
+                    juce::Label titleLabel_{{}, "SECTION MIDI CUE (BEAT 1)"};
+                    juce::Label typeLabel_{{}, "Message:"};
+                    juce::ComboBox typeBox_;
+                    juce::Label chLabel_{{}, "Channel:"};
+                    juce::ComboBox chBox_;
+                    juce::Label d1Label_{{}, "Program:"};
+                    juce::TextEditor d1Editor_;
+                    juce::Label d2Label_{{}, "Value:"};
+                    juce::TextEditor d2Editor_;
+                    juce::TextButton testBtn_{"Test"};
+                    juce::TextButton clearBtn_{"Clear"};
+                };
+
+                juce::Component::SafePointer<RowsContainer> safeRows(this);
+                auto pop = std::make_unique<MidiCuePopover>(
+                    currentMidiCue_,
+                    owner_.audioEngine_.getMidiOutputService(),
+                    [safeRows](SectionMidiCue updated) {
+                        if (safeRows == nullptr) return;
+                        safeRows->currentMidiCue_ = updated;
+                        safeRows->updateMidiCueButtonVisual();
+                        safeRows->owner_.onInlineMidiCueChanged();
+                    });
+                juce::CallOutBox::launchAsynchronously(std::move(pop), midiCueBtn_.getScreenBounds(), nullptr);
+            }
             int getBarsValue() const { return barsEditor_.getText().trim().getIntValue(); }
             void setBarsValue(int bars) { barsEditor_.setText(juce::String(std::max(1, bars)), false); }
             void getClickSubdivisionValues(int& outEighths, int& outSixteenths) const {
@@ -2074,7 +2256,9 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
                     cancelNewBtn_.setBounds(cancelBounds);
                 }
                 row.removeFromRight(6);
-                auto clickSubBounds = row.removeFromRight(78);
+                auto clickSubBounds = row.removeFromRight(76);
+                row.removeFromRight(5);
+                auto midiBtnBounds = row.removeFromRight(54);
                 row.removeFromRight(6);
                 auto unitBounds = row.removeFromRight(30);
                 row.removeFromRight(3);
@@ -2101,6 +2285,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
                 barsUpBtn_.setBounds(stepperCol.removeFromTop(halfH));
                 barsDownBtn_.setBounds(stepperCol);
                 barsUnitLabel_.setBounds(unitBounds);
+                midiCueBtn_.setBounds(midiBtnBounds);
                 clickSubBox_.setBounds(clickSubBounds);
             }
 
@@ -2161,8 +2346,10 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
                     if (!isEditingThis) {
                         const int clickColX = w - 238;
                         const int clickColW = 64;
+                        const int midiColX = clickColX - 58;
+                        const int midiColW = 54;
                         const int textRegionX = 42;
-                        const int textRegionW = std::max(80, clickColX - textRegionX - 6);
+                        const int textRegionW = std::max(80, midiColX - textRegionX - 6);
                         const int splitGap = 6;
                         const int nameColW = std::max(40, (textRegionW - splitGap) / 2);
                         const int dirColX = textRegionX + nameColW + splitGap;
@@ -2187,6 +2374,28 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
                                        kRowHeight,
                                        juce::Justification::centredLeft,
                                        true);
+                        }
+
+                        // Outgoing MIDI Cue badge column
+                        const auto parsedMidi = sec.parsedMidiCue();
+                        if (parsedMidi.isValid()) {
+                            const juce::Colour midiCol = AppTheme::tabLiveAccent.brighter(0.28f);
+                            juce::Rectangle<float> mPill(static_cast<float>(midiColX) + 3.0f,
+                                                         static_cast<float>(y) + 8.0f,
+                                                         static_cast<float>(midiColW) - 6.0f,
+                                                         static_cast<float>(kRowHeight) - 16.0f);
+                            g.setColour(midiCol.withAlpha(0.20f));
+                            g.fillRoundedRectangle(mPill, 4.0f);
+                            g.setColour(midiCol.withAlpha(0.78f));
+                            g.drawRoundedRectangle(mPill, 4.0f, 1.0f);
+                            g.setFont(juce::Font(juce::FontOptions(10.0f, juce::Font::bold)));
+                            g.setColour(midiCol.brighter(0.25f));
+                            g.drawText(parsedMidi.shortBadge(), mPill, juce::Justification::centred, true);
+                        } else {
+                            g.setFont(juce::Font(11.5f, juce::Font::plain));
+                            g.setColour(AppTheme::textMuted.withAlpha(0.35f));
+                            g.drawText(juce::String::fromUTF8("\xE2\x80\x94"), midiColX, y, midiColW, kRowHeight,
+                                       juce::Justification::centred, false);
                         }
 
                         // Click subdivision badge column (bright pill where changed; subtle carried-forward tag after)
@@ -2315,11 +2524,11 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
                 const int clickedRow = e.y / kRowHeight;
                 if (clickedRow >= 0 && clickedRow < n) {
                     dragPressedRow_ = clickedRow;
-                    const int clickColX = getWidth() - 238;
-                    const int dirStartX = 42 + std::max(40, (std::max(80, clickColX - 48) - 6) / 2) + 6;
+                    const int midiColX = getWidth() - 296;
+                    const int dirStartX = 42 + std::max(40, (std::max(80, midiColX - 48) - 6) / 2) + 6;
                     if (e.x >= getWidth() - 185) {
                         dragPressedFocusCol_ = 2; // Bars
-                    } else if (e.x >= dirStartX && e.x < clickColX) {
+                    } else if (e.x >= dirStartX && e.x < midiColX) {
                         dragPressedFocusCol_ = 1; // Direction
                     } else {
                         dragPressedFocusCol_ = 0; // Section Name
@@ -2406,6 +2615,8 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
             MiniStepArrowButton barsUpBtn_{true};
             MiniStepArrowButton barsDownBtn_{false};
             juce::Label barsUnitLabel_{{}, "bars"};
+            juce::TextButton midiCueBtn_{"MIDI"};
+            SectionMidiCue currentMidiCue_;
             juce::ComboBox clickSubBox_;
             juce::TextButton addBtn_{"Add"};
             juce::TextButton cancelNewBtn_{"Cancel"};
@@ -2854,6 +3065,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
         juce::Label colNumLabel_{{}, "#"};
         juce::Label colNameLabel_{{}, "Section Name"};
         juce::Label colDirectionLabel_{{}, "Direction"};
+        juce::Label colMidiLabel_{{}, "MIDI"};
         juce::Label colClickLabel_{{}, "Click"};
         juce::Label colBarsLabel_{{}, "Length"};
 
@@ -2948,6 +3160,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
             colNumLabel_.setVisible(showSections);
             colNameLabel_.setVisible(showSections);
             colDirectionLabel_.setVisible(showSections);
+            colMidiLabel_.setVisible(showSections);
             colClickLabel_.setVisible(showSections);
             colBarsLabel_.setVisible(showSections);
             viewport_.setVisible(showSections);
@@ -3045,6 +3258,12 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
             }
         }
 
+        void onInlineMidiCueChanged() {
+            if (editingRow_ >= 0) {
+                applyLiveEditIfValid(false);
+            }
+        }
+
         void commitDropdownSelection(const std::string& canonicalName) {
             if (!rowsContent_) return;
             rowsContent_->setFilterText(canonicalName);
@@ -3072,6 +3291,12 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
             const std::string dirText = rowsContent_->getDirectionText();
             if (sec.direction != dirText) {
                 sec.direction = dirText;
+                changed = true;
+            }
+
+            const std::string midiCueText = rowsContent_->getMidiCueSerialized();
+            if (sec.midiCue != midiCueText) {
+                sec.midiCue = midiCueText;
                 changed = true;
             }
 
@@ -3136,6 +3361,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
             if (rowsContent_) {
                 rowsContent_->setFilterText("");
                 rowsContent_->setDirectionText("");
+                rowsContent_->setMidiCueSerialized("");
                 rowsContent_->setBarsValue(4);
                 rowsContent_->setClickSubdivisionValues(-1, -1);
             }
@@ -3160,6 +3386,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
             if (rowsContent_) {
                 rowsContent_->setFilterText("");
                 rowsContent_->setDirectionText("");
+                rowsContent_->setMidiCueSerialized("");
                 rowsContent_->setBarsValue(4);
                 rowsContent_->setClickSubdivisionValues(-1, -1);
                 rowsContent_->setEditModeVisual(false);
@@ -3215,6 +3442,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
             const auto& sec = sections_[static_cast<size_t>(rowIdx)];
             rowsContent_->setFilterText(sec.name);
             rowsContent_->setDirectionText(sec.direction);
+            rowsContent_->setMidiCueSerialized(sec.midiCue);
             rowsContent_->setBarsValue(sec.lengthBars);
             rowsContent_->setClickSubdivisionValues(sec.clickEighths, sec.clickSixteenths);
             rowsContent_->setEditModeVisual(true);
@@ -3238,6 +3466,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
             if (rowsContent_) {
                 rowsContent_->setFilterText("");
                 rowsContent_->setDirectionText("");
+                rowsContent_->setMidiCueSerialized("");
                 rowsContent_->setBarsValue(4);
                 rowsContent_->setClickSubdivisionValues(-1, -1);
                 rowsContent_->setEditModeVisual(false);
@@ -3328,6 +3557,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
                 rowsContent_->getClickSubdivisionValues(c8, c16);
                 sections_[static_cast<size_t>(editingRow_)].name = secName;
                 sections_[static_cast<size_t>(editingRow_)].direction = rowsContent_->getDirectionText();
+                sections_[static_cast<size_t>(editingRow_)].midiCue = rowsContent_->getMidiCueSerialized();
                 sections_[static_cast<size_t>(editingRow_)].lengthBars = bars;
                 sections_[static_cast<size_t>(editingRow_)].clickEighths = c8;
                 sections_[static_cast<size_t>(editingRow_)].clickSixteenths = c16;
@@ -3350,6 +3580,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
                 editingRow_ = -1;
                 rowsContent_->setFilterText("");
                 rowsContent_->setDirectionText("");
+                rowsContent_->setMidiCueSerialized("");
                 rowsContent_->setBarsValue(4);
                 rowsContent_->setClickSubdivisionValues(-1, -1);
                 rowsContent_->setEditModeVisual(false);
@@ -3372,6 +3603,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
                 SongSection sec;
                 sec.name = secName;
                 sec.direction = rowsContent_->getDirectionText();
+                sec.midiCue = rowsContent_->getMidiCueSerialized();
                 sec.lengthBars = bars;
                 rowsContent_->getClickSubdivisionValues(sec.clickEighths, sec.clickSixteenths);
                 sections_.insert(sections_.begin() + static_cast<std::ptrdiff_t>(insertIdx), std::move(sec));
@@ -3389,6 +3621,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
                 selectedRow_ = static_cast<int>(insertIdx);
                 rowsContent_->setFilterText("");
                 rowsContent_->setDirectionText("");
+                rowsContent_->setMidiCueSerialized("");
                 rowsContent_->setClickSubdivisionValues(-1, -1);
                 refreshRowsLayout(false);
                 viewport_.setViewPosition(0, 0);
@@ -3407,6 +3640,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
             SongSection sec;
             sec.name = secName;
             sec.direction = rowsContent_->getDirectionText();
+            sec.midiCue = rowsContent_->getMidiCueSerialized();
             sec.lengthBars = bars;
             rowsContent_->getClickSubdivisionValues(sec.clickEighths, sec.clickSixteenths);
             sec.orderIndex = static_cast<int>(sections_.size());
@@ -3415,6 +3649,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
             selectedRow_ = static_cast<int>(sections_.size()) - 1;
             rowsContent_->setFilterText("");
             rowsContent_->setDirectionText("");
+            rowsContent_->setMidiCueSerialized("");
             rowsContent_->setClickSubdivisionValues(-1, -1);
             refreshRowsLayout(true);
             updateSummary();
@@ -3433,6 +3668,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
             if (!editedName.empty() && editedBars > 0) {
                 sections_[static_cast<size_t>(srcRow)].name = editedName;
                 sections_[static_cast<size_t>(srcRow)].direction = rowsContent_->getDirectionText();
+                sections_[static_cast<size_t>(srcRow)].midiCue = rowsContent_->getMidiCueSerialized();
                 sections_[static_cast<size_t>(srcRow)].lengthBars = editedBars;
                 rowsContent_->getClickSubdivisionValues(sections_[static_cast<size_t>(srcRow)].clickEighths,
                                                         sections_[static_cast<size_t>(srcRow)].clickSixteenths);
@@ -3446,6 +3682,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
             const auto& dup = sections_[static_cast<size_t>(insertedIdx)];
             rowsContent_->setFilterText(dup.name);
             rowsContent_->setDirectionText(dup.direction);
+            rowsContent_->setMidiCueSerialized(dup.midiCue);
             rowsContent_->setBarsValue(dup.lengthBars);
             rowsContent_->setClickSubdivisionValues(dup.clickEighths, dup.clickSixteenths);
             rowsContent_->setEditModeVisual(true);
@@ -4414,6 +4651,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
                 if (!secName.empty() && bars > 0) {
                     finalSections[static_cast<size_t>(editingRow_)].name = secName;
                     finalSections[static_cast<size_t>(editingRow_)].direction = rowsContent_->getDirectionText();
+                    finalSections[static_cast<size_t>(editingRow_)].midiCue = rowsContent_->getMidiCueSerialized();
                     finalSections[static_cast<size_t>(editingRow_)].lengthBars = bars;
                     rowsContent_->getClickSubdivisionValues(finalSections[static_cast<size_t>(editingRow_)].clickEighths,
                                                             finalSections[static_cast<size_t>(editingRow_)].clickSixteenths);
@@ -4425,6 +4663,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
                     SongSection sec;
                     sec.name = pendingName;
                     sec.direction = rowsContent_->getDirectionText();
+                    sec.midiCue = rowsContent_->getMidiCueSerialized();
                     sec.lengthBars = pendingBars;
                     rowsContent_->getClickSubdivisionValues(sec.clickEighths, sec.clickSixteenths);
                     sec.orderIndex = static_cast<int>(finalSections.size());

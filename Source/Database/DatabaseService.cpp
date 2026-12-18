@@ -564,6 +564,7 @@ void DatabaseService::ensureSchema() {
         "  click_eighths INTEGER NOT NULL DEFAULT -1,"
         "  click_sixteenths INTEGER NOT NULL DEFAULT -1,"
         "  direction TEXT NOT NULL DEFAULT '',"
+        "  midi_cue TEXT NOT NULL DEFAULT '',"
         "  FOREIGN KEY(song_id) REFERENCES songs(id) ON DELETE CASCADE,"
         "  FOREIGN KEY(arrangement_id) REFERENCES arrangements(id) ON DELETE CASCADE"
         ");"
@@ -580,6 +581,9 @@ void DatabaseService::ensureSchema() {
     }
     if (!columnExists("song_sections", "direction")) {
         executeSimple("ALTER TABLE song_sections ADD COLUMN direction TEXT NOT NULL DEFAULT '';");
+    }
+    if (!columnExists("song_sections", "midi_cue")) {
+        executeSimple("ALTER TABLE song_sections ADD COLUMN midi_cue TEXT NOT NULL DEFAULT '';");
     }
 
     // Unified arrangements migration: convert any legacy Just Click arrangements (click_only=1 or
@@ -1190,7 +1194,7 @@ Song DatabaseService::saveSong(Song song) {
             throw std::runtime_error("Prepare failed for INSERT INTO tracks");
 
         sqlite3_stmt* secStmt = nullptr;
-        const char* insertSecSql = "INSERT INTO song_sections (song_id, arrangement_id, name, length_bars, order_index, click_eighths, click_sixteenths, direction) VALUES (?, ?, ?, ?, ?, ?, ?, ?);";
+        const char* insertSecSql = "INSERT INTO song_sections (song_id, arrangement_id, name, length_bars, order_index, click_eighths, click_sixteenths, direction, midi_cue) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);";
         if (sqlite3_prepare_v2(db_, insertSecSql, -1, &secStmt, nullptr) != SQLITE_OK) {
             sqlite3_finalize(trackStmt);
             throw std::runtime_error("Prepare failed for INSERT INTO song_sections");
@@ -1238,6 +1242,8 @@ Song DatabaseService::saveSong(Song song) {
                 sqlite3_bind_int(secStmt, 7, std::clamp(sec.clickSixteenths, -1, 1));
                 const std::string dirTrimmed = sec.trimmedDirection();
                 sqlite3_bind_text(secStmt, 8, dirTrimmed.c_str(), -1, SQLITE_TRANSIENT);
+                const std::string midiCueSer = sec.parsedMidiCue().serialize();
+                sqlite3_bind_text(secStmt, 9, midiCueSer.c_str(), -1, SQLITE_TRANSIENT);
 
                 if (sqlite3_step(secStmt) == SQLITE_DONE) {
                     sec.id = sqlite3_last_insert_rowid(db_);
@@ -1877,7 +1883,7 @@ void DatabaseService::saveArrangementSections(int64_t songId, int64_t arrangemen
         }
 
         sqlite3_stmt* secStmt = nullptr;
-        const char* insertSecSql = "INSERT INTO song_sections (song_id, arrangement_id, name, length_bars, order_index, click_eighths, click_sixteenths, direction) VALUES (?, ?, ?, ?, ?, ?, ?, ?);";
+        const char* insertSecSql = "INSERT INTO song_sections (song_id, arrangement_id, name, length_bars, order_index, click_eighths, click_sixteenths, direction, midi_cue) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);";
         if (sqlite3_prepare_v2(db_, insertSecSql, -1, &secStmt, nullptr) != SQLITE_OK)
             throw std::runtime_error("Prepare failed for INSERT INTO song_sections");
 
@@ -1894,6 +1900,8 @@ void DatabaseService::saveArrangementSections(int64_t songId, int64_t arrangemen
             sqlite3_bind_int(secStmt, 7, std::clamp(sec.clickSixteenths, -1, 1));
             const std::string dirTrimmed = sec.trimmedDirection();
             sqlite3_bind_text(secStmt, 8, dirTrimmed.c_str(), -1, SQLITE_TRANSIENT);
+            const std::string midiCueSer = sec.parsedMidiCue().serialize();
+            sqlite3_bind_text(secStmt, 9, midiCueSer.c_str(), -1, SQLITE_TRANSIENT);
 
             if (sqlite3_step(secStmt) == SQLITE_DONE) {
                 sec.id = sqlite3_last_insert_rowid(db_);
@@ -1938,7 +1946,7 @@ void DatabaseService::saveSongSections(int64_t songId, std::vector<SongSection>&
         }
 
         sqlite3_stmt* secStmt = nullptr;
-        const char* insertSecSql = "INSERT INTO song_sections (song_id, name, length_bars, order_index, click_eighths, click_sixteenths, direction) VALUES (?, ?, ?, ?, ?, ?, ?);";
+        const char* insertSecSql = "INSERT INTO song_sections (song_id, name, length_bars, order_index, click_eighths, click_sixteenths, direction, midi_cue) VALUES (?, ?, ?, ?, ?, ?, ?, ?);";
         if (sqlite3_prepare_v2(db_, insertSecSql, -1, &secStmt, nullptr) != SQLITE_OK)
             throw std::runtime_error("Prepare failed for INSERT INTO song_sections");
 
@@ -1954,6 +1962,8 @@ void DatabaseService::saveSongSections(int64_t songId, std::vector<SongSection>&
             sqlite3_bind_int(secStmt, 6, std::clamp(sec.clickSixteenths, -1, 1));
             const std::string dirTrimmed = sec.trimmedDirection();
             sqlite3_bind_text(secStmt, 7, dirTrimmed.c_str(), -1, SQLITE_TRANSIENT);
+            const std::string midiCueSer = sec.parsedMidiCue().serialize();
+            sqlite3_bind_text(secStmt, 8, midiCueSer.c_str(), -1, SQLITE_TRANSIENT);
 
             if (sqlite3_step(secStmt) == SQLITE_DONE) {
                 sec.id = sqlite3_last_insert_rowid(db_);
@@ -2104,7 +2114,7 @@ std::vector<Song> DatabaseService::listSongs() {
     }
 
     {
-        const char* secSql = "SELECT id, song_id, name, length_bars, order_index, arrangement_id, click_eighths, click_sixteenths, direction FROM song_sections ORDER BY song_id ASC, order_index ASC, id ASC;";
+        const char* secSql = "SELECT id, song_id, name, length_bars, order_index, arrangement_id, click_eighths, click_sixteenths, direction, midi_cue FROM song_sections ORDER BY song_id ASC, order_index ASC, id ASC;";
         sqlite3_stmt* sStmt = nullptr;
         if (sqlite3_prepare_v2(db_, secSql, -1, &sStmt, nullptr) == SQLITE_OK) {
             while (sqlite3_step(sStmt) == SQLITE_ROW) {
@@ -2122,6 +2132,8 @@ std::vector<Song> DatabaseService::listSongs() {
                 sec.clickSixteenths = std::clamp(sqlite3_column_int(sStmt, 7), -1, 1);
                 const unsigned char* dir = sqlite3_column_text(sStmt, 8);
                 sec.direction = dir ? reinterpret_cast<const char*>(dir) : "";
+                const unsigned char* mc = sqlite3_column_text(sStmt, 9);
+                sec.midiCue = mc ? reinterpret_cast<const char*>(mc) : "";
 
                 bool placed = false;
                 if (sqlite3_column_type(sStmt, 5) != SQLITE_NULL) {
@@ -2322,7 +2334,7 @@ std::optional<Song> DatabaseService::loadSong(int64_t songId) {
     }
 
     // Fetch sections
-    const char* secSql = "SELECT id, name, length_bars, order_index, arrangement_id, click_eighths, click_sixteenths, direction FROM song_sections WHERE song_id = ? ORDER BY order_index ASC, id ASC;";
+    const char* secSql = "SELECT id, name, length_bars, order_index, arrangement_id, click_eighths, click_sixteenths, direction, midi_cue FROM song_sections WHERE song_id = ? ORDER BY order_index ASC, id ASC;";
     sqlite3_stmt* sStmt = nullptr;
     if (sqlite3_prepare_v2(db_, secSql, -1, &sStmt, nullptr) == SQLITE_OK) {
         sqlite3_bind_int64(sStmt, 1, songId);
@@ -2337,6 +2349,8 @@ std::optional<Song> DatabaseService::loadSong(int64_t songId) {
             sec.clickSixteenths = std::clamp(sqlite3_column_int(sStmt, 6), -1, 1);
             const unsigned char* dir = sqlite3_column_text(sStmt, 7);
             sec.direction = dir ? reinterpret_cast<const char*>(dir) : "";
+            const unsigned char* mc = sqlite3_column_text(sStmt, 8);
+            sec.midiCue = mc ? reinterpret_cast<const char*>(mc) : "";
             bool placed = false;
             if (sqlite3_column_type(sStmt, 4) != SQLITE_NULL) {
                 int64_t arrId = sqlite3_column_int64(sStmt, 4);

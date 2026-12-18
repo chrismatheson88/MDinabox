@@ -5,6 +5,7 @@
 #include "../../Audio/AudioEngine.h"
 #include "../../Services/AudioAttachmentService.h"
 #include "../../Services/ControlSurfaceService.h"
+#include "../../Services/MidiOutputService.h"
 #include "../../Services/StageDisplayServer.h"
 #include <atomic>
 #include <functional>
@@ -174,6 +175,11 @@ private:
     juce::TextButton refreshMidiButton_{"Refresh"};
     juce::Label midiProfileLabel_{{}, "MIDI Profile:"};
     juce::ComboBox midiProfileBox_;
+    juce::Label midiOutputLabel_{{}, "MIDI Output:"};
+    juce::ComboBox midiOutputBox_;
+    juce::ToggleButton midiClockOutToggle_{"MIDI Clock"};
+    juce::ToggleButton midiSectionCuesToggle_{"Section Cues"};
+    juce::TextButton midiOutputTestButton_{"Test"};
     juce::Label midiStatusLabel_;
     juce::Label addControlLabel_{{}, "Add Control:"};
     juce::ComboBox addControlBox_;
@@ -182,6 +188,7 @@ private:
     std::vector<std::unique_ptr<MidiMappingRowComponent>> midiRows_;
     std::set<ControlAction> addedOptionalActions_;
     std::vector<MidiInputDeviceInfo> cachedMidiDevices_;
+    std::vector<MidiOutputDeviceInfo> cachedMidiOutputs_;
     std::vector<MidiDeviceProfileInfo> cachedMidiProfiles_;
 
     std::unique_ptr<juce::FileChooser> activeFileChooser_;
@@ -197,6 +204,7 @@ private:
     void populateDevices();
     void updateExclusiveOutputUi();
     void populateMidiInputs();
+    void populateMidiOutputs();
     void populateMidiProfiles();
     void populateAddControlDropdown();
     void rebuildVisibleMidiRows(std::optional<ControlAction> scrollToAction = std::nullopt);

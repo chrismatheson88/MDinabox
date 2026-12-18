@@ -4634,6 +4634,58 @@ void testExclusiveOutputHogModeStateAndPersistence() {
                 "Duplicate arrangement preserves tempo & meter map with cleared DB id");
     }
 
+    // 5. Headless AudioEngine + MidiOutputService sends Start (0xFA), 24-PPQN Clocks, Section PC cue, and Stop (0xFC)
+    {
+        DatabaseService db(dbPath);
+        MidiOutputService midiOut(db, /*openMidiDevices=*/false);
+        midiOut.selectMidiOutput(MidiOutputService::kAllMidiOutputsId);
+        midiOut.setMidiClockEnabled(true);
+        midiOut.setSectionCuesEnabled(true);
+
+        bool sawStart = false, sawStop = false, sawPc = false;
+        int clockCount = 0;
+        midiOut.onMidiMessageSentForTesting = [&](const juce::MidiMessage& msg, double) {
+            if (msg.isMidiStart()) sawStart = true;
+            if (msg.isMidiStop()) sawStop = true;
+            if (msg.isMidiClock()) ++clockCount;
+            if (msg.isProgramChange() && msg.getChannel() == 4 && msg.getProgramChangeNumber() == 17) sawPc = true;
+        };
+
+        AudioEngine eng(false);
+        eng.setMidiOutputService(&midiOut);
+        Song song;
+        song.id = 9901;
+        song.title = "MidiSyncSong";
+        song.tempo = 120;
+        song.key = "G";
+        song.timeSignature = "4/4";
+        song.sections = {
+            SongSection{ std::nullopt, "Intro", 2, 0, -1, -1, "", "PC:4:17" }
+        };
+        eng.setClickLoopMode(false);
+        eng.setUseTracks(false);
+        eng.loadSong(song);
+        eng.play();
+
+        const int block = 256;
+        std::vector<float> b0(block, 0.0f), b1(block, 0.0f);
+        float* chans[2] = { b0.data(), b1.data() };
+        juce::AudioIODeviceCallbackContext ctx{};
+        // Render 2.25 bars at 120 BPM (bar 0..1 count-in + beat 1 of Intro at bar 2)
+        const int totalFrames = 44100 * 5;
+        for (int off = 0; off < totalFrames; off += block) {
+            eng.audioDeviceIOCallbackWithContext(nullptr, 0, chans, 2, std::min(block, totalFrames - off), ctx);
+        }
+        eng.stop();
+        midiOut.flushForTesting(true);
+        eng.setMidiOutputService(nullptr);
+
+        require(sawStart, "AudioEngine::play() emitted MIDI Start (0xFA)");
+        require(sawStop, "AudioEngine::stop() emitted MIDI Stop (0xFC)");
+        require(clockCount >= 200, "AudioEngine streamed 24-PPQN MIDI Clock pulses during playback");
+        require(sawPc, "Intro downbeat fired PC 17 on Ch 4 through AudioEngine");
+    }
+
     fs::remove_all(tmpDir, ec);
 }
 

@@ -328,6 +328,14 @@ MainComponent::MainComponent(const std::string& dbPathOverride, bool headless) {
         updateHardwareStatusPills();
     };
 
+    // Outgoing MIDI Clock & Per-Section MIDI Cues service
+    midiOutput_ = std::make_unique<MidiOutputService>(*db_, !headless);
+    midiOutput_->onMidiOutputsChanged = [this]() {
+        if (settingsView_) settingsView_->refreshMidiDeviceState();
+        updateHardwareStatusPills();
+    };
+    audioEngine_->setMidiOutputService(midiOutput_.get());
+
     // Brand Wordmark
     brandWordmark_ = juce::ImageCache::getFromMemory(BinaryData::MDinaboxWordmark_png, BinaryData::MDinaboxWordmark_pngSize);
 
@@ -558,6 +566,7 @@ MainComponent::MainComponent(const std::string& dbPathOverride, bool headless) {
         suppressSongAnnouncement_ = true;
         lastAnnouncedSongKey_.clear();
         if (controlSurface_) controlSurface_->reloadFromDatabase();
+        if (midiOutput_) midiOutput_->reloadFromDatabase();
         syncShortcutHints();
         updateHardwareStatusPills();
         const std::string restoredAnnounce = db_->getAppSetting("audio.announce_song_name", "1");
@@ -891,6 +900,9 @@ void MainComponent::switchView(ActiveView view) {
 
 MainComponent::~MainComponent() {
     stopTimer();
+    if (audioEngine_) {
+        audioEngine_->setMidiOutputService(nullptr);
+    }
     if (stageDisplayServer_) {
         stageDisplayServer_->stop();
     }
@@ -1017,6 +1029,9 @@ void MainComponent::timerCallback() {
         }
         if (controlSurface_) {
             controlSurface_->checkForMidiDeviceChanges();
+        }
+        if (midiOutput_) {
+            midiOutput_->checkForMidiOutputDeviceChanges();
         }
         updateHardwareStatusPills();
         if (settingsView_ && activeView_ == ActiveView::Settings) {

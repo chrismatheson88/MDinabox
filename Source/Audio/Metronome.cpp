@@ -1,4 +1,5 @@
 #include "Metronome.h"
+#include "../Services/MidiOutputService.h"
 #include <cmath>
 #include <algorithm>
 
@@ -208,6 +209,7 @@ void Metronome::setSections(const std::vector<SongSection>& sections) {
     sectionCountWindows_.clear();
     sectionAnnouncements_.clear();
     sectionSubdivisionSpans_.clear();
+    sectionMidiTriggers_.clear();
     manualSubdivisionOverrideSection_ = -2;
     overrideAnnouncementBar_ = -1;
     overrideAnnouncementKey_.clear();
@@ -256,6 +258,9 @@ void Metronome::setSections(const std::vector<SongSection>& sections) {
         sectionSubdivisionSpans_.push_back({ cursorBar, cursorBar + len, c8, c16 });
         if (c8 >= 0 || c16 >= 0) {
             anySubOverride = true;
+        }
+        if (auto mc = sec.parsedMidiCue(); mc.isValid()) {
+            sectionMidiTriggers_.push_back({ cursorBar, mc });
         }
         if (sec.isPreSongSection()) {
             // Silent click loop before song audio; never spoken as a count-in or section cue
@@ -674,6 +679,9 @@ void Metronome::renderBlock(juce::AudioBuffer<float>& outputBuffer, int startSam
     int64_t lastBeatIndex = static_cast<int64_t>(std::ceil(tempoMap_.frameToPulse(blockEnd))) + 1;
     const int effClickCh = (numOutputChannels > 0) ? std::clamp(clickChannel_, 0, numOutputChannels - 1) : 0;
     const int effGuideCh = (numOutputChannels > 0) ? std::clamp(guideChannel_, 0, numOutputChannels - 1) : 0;
+    const bool sendMidiClock = (midiOut_ != nullptr && midiOut_->isMidiClockEnabled());
+    const bool sendSectionMidiCues = (midiOut_ != nullptr && midiOut_->isSectionCuesEnabled() && !sectionMidiTriggers_.empty());
+    const double blockNowMs = (sendMidiClock || sendSectionMidiCues) ? juce::Time::getMillisecondCounterHiRes() : 0.0;
 
     auto resolveEighthBuf = [this]() -> const juce::AudioBuffer<float>& {
         return (eighthClick_.getNumSamples() > 0) ? eighthClick_ : quarterClick_;
@@ -704,6 +712,16 @@ void Metronome::renderBlock(juce::AudioBuffer<float>& outputBuffer, int startSam
             currentMeterDenAtomic_.store(beatMeter.beatDivision, std::memory_order_relaxed);
             effectiveEighthsAtomic_.store(beatEighths, std::memory_order_relaxed);
             effectiveSixteenthsAtomic_.store(beatSixteenths, std::memory_order_relaxed);
+
+            // Per-section outgoing MIDI cue on exact Beat 1 downbeat
+            if (sendSectionMidiCues && beatInBar == 0) {
+                const double offsetMs = (static_cast<double>(beatStart - blockStart) * 1000.0) / std::max(1.0, sampleRate_);
+                for (const auto& trig : sectionMidiTriggers_) {
+                    if (trig.startBar == currentBar_) {
+                        midiOut_->enqueueSectionCueFromAudioThread(trig.cue, blockNowMs + offsetMs);
+                    }
+                }
+            }
 
             const bool isSixEight = beatMeter.isCompound && beatMeter.pulseCountPerBar == 6;
             const bool isAccent = enableAccent_ && ((beatMeter.isCompound && !isSixEight) ? (beatInBar % 3 == 0) : (beatInBar == 0));
@@ -770,6 +788,19 @@ void Metronome::renderBlock(juce::AudioBuffer<float>& outputBuffer, int startSam
                         activeSectionCueEndFrame_ =
                             beatStart + static_cast<int64_t>(cueBuf->getNumSamples()) + breatheGapFrames;
                     }
+                }
+            }
+        }
+
+        // 24-PPQN MIDI Clock Out (24 pulses per quarter note, or 8 per eighth-note pulse in compound 6/8 & 12/8 meters)
+        if (sendMidiClock) {
+            const int clocksPerPulse = beatMeter.isCompound ? 8 : 24;
+            for (int c = 0; c < clocksPerPulse; ++c) {
+                const double frac = static_cast<double>(c) / static_cast<double>(clocksPerPulse);
+                const int64_t clkFrame = tempoMap_.pulseToFrame(static_cast<double>(beatIndex) + frac);
+                if (clkFrame >= blockStart && clkFrame < blockEnd) {
+                    const double offsetMs = (static_cast<double>(clkFrame - blockStart) * 1000.0) / std::max(1.0, sampleRate_);
+                    midiOut_->enqueueMidiClockFromAudioThread(blockNowMs + offsetMs);
                 }
             }
         }
