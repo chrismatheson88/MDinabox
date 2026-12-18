@@ -4689,6 +4689,178 @@ void testExclusiveOutputHogModeStateAndPersistence() {
     fs::remove_all(tmpDir, ec);
 }
 
+void testSectionBarToggleAndBarLevelScrubbing() {
+    std::cout << "[Test] Waveform Section/Bar Toggle & Bar-Level Audition Scrubbing..." << std::endl;
+
+    using namespace tracks;
+
+    // 1. Headless AudioEngine bar-level pre-play selection, immediate Play, Stop retain/clear, live jump, and stepBar
+    {
+        AudioEngine eng(false);
+        Song song;
+        song.id = 9009;
+        song.title = "Bar Scrub Song";
+        song.tempo = 120;
+        song.key = "C";
+        song.timeSignature = "4/4";
+        song.sections = {
+            SongSection{ std::nullopt, "Intro", 4, 0 },
+            SongSection{ std::nullopt, "Verse 1", 8, 1 },
+            SongSection{ std::nullopt, "Chorus 1", 8, 2 }
+        };
+        eng.setClickLoopMode(false);
+        eng.setUseTracks(false);
+        eng.loadSong(song);
+
+        const int prepended = eng.getPrependedCountBars();
+        require(prepended == 2, "Standard song without Count section has 2 prepended count-in bars");
+        require(eng.getTrackBarCount() == 20, "Total track bars equals 20 (4+8+8)");
+
+        // Pre-play bar selection (audio bar 6 = 3rd bar of Verse 1, 1-based Bar 7)
+        eng.selectOrJumpToBar(6, true);
+        require(eng.getSelectedStartAudioBar() == 6, "Stopped selectOrJumpToBar selects audio bar 6");
+        require(eng.getSelectedStartSectionIndex() == -1, "Selecting bar clears start section");
+
+        // Dragging onto same bar with allowToggleOff=false preserves selection
+        eng.selectOrJumpToBar(6, false);
+        require(eng.getSelectedStartAudioBar() == 6, "Drag scrub onto same bar does not toggle off selection");
+
+        // Now/Next banner reflects mid-section start bar accurately
+        auto spans = buildSectionSpans(song.sections, false);
+        auto banner = computeNowNextBanner(spans, true, false, false, 0, 20, -1, -1, false,
+                                           false, true, false, SongTransitionMode::StayInCurrentSong, false, 6);
+        require(banner.nowLabel == "Verse 1", "Now/Next banner shows containing section for selected start bar");
+        require(banner.nowSubtext.find("Start Bar 7") != std::string::npos,
+                "Now/Next subtext displays 1-based Start Bar 7");
+        require(banner.nowSubtext.find("3/8") != std::string::npos,
+                "Now/Next subtext displays local section bar 3/8");
+
+        // Pressing Play jumps straight to Beat 1 of timeline bar (prepended + 6) with no 1-bar section count-in
+        eng.play();
+        require(eng.isPlaying(), "Engine is playing");
+        require(!eng.isInSectionStartCountIn(), "Bar audition starts directly on target bar without section count-in");
+        require(eng.getCurrentBar() == prepended + 6, "Play starts on exact selected bar (prepended + 6)");
+
+        // Live mid-section bar jump while playing
+        eng.selectOrJumpToBar(14, true); // Chorus 1, local bar 3
+        require(eng.getCurrentBar() == prepended + 14, "Live selectOrJumpToBar jumps immediately to audio bar 14");
+
+        // Live stepBar(-1 / +1)
+        eng.stepBar(-1);
+        require(eng.getCurrentBar() == prepended + 13, "Live stepBar(-1) jumps back 1 bar to audio bar 13");
+        eng.stepBar(2);
+        require(eng.getCurrentBar() == prepended + 15, "Live stepBar(+2) jumps forward to audio bar 15");
+
+        // First Stop preserves selectedStartAudioBar for repeated audition; second Stop clears back to bar 1
+        eng.stop();
+        require(!eng.isPlaying(), "Engine stopped");
+        require(eng.getSelectedStartAudioBar() == 6, "First Stop retains selectedStartAudioBar for repeat audition");
+        eng.stop();
+        require(eng.getSelectedStartAudioBar() == -1, "Second Stop clears selectedStartAudioBar back to Bar 1");
+
+        // Stopped stepBar(+1 / -1) and mutual exclusion with section selection
+        eng.stepBar(1);
+        require(eng.getSelectedStartAudioBar() == 1, "Stopped stepBar(+1) from 0 selects audio bar 1");
+        eng.stepBar(3);
+        require(eng.getSelectedStartAudioBar() == 4, "Stopped stepBar(+3) advances to audio bar 4");
+        eng.selectOrQueueSection(2);
+        require(eng.getSelectedStartSectionIndex() == 2, "Selecting section while stopped sets start section");
+        require(eng.getSelectedStartAudioBar() == -1, "Selecting section clears selectedStartAudioBar");
+        eng.selectOrJumpToBar(10, true);
+        require(eng.getSelectedStartAudioBar() == 10, "Selecting bar clears selectedStartSectionIndex");
+        require(eng.getSelectedStartSectionIndex() == -1, "Start section cleared when bar selected");
+        eng.selectOrJumpToBar(10, true);
+        require(eng.getSelectedStartAudioBar() == -1, "Clicking already-selected start bar toggles it off");
+    }
+
+    // 2. BeatPlayheadComponent Section/Bar toggle switch, bar click/drag, and offscreen paint
+    {
+        BeatPlayheadComponent playhead;
+        playhead.setSize(680, 120);
+        std::vector<SongSection> secs = {
+            SongSection{ std::nullopt, "Intro", 4, 0 },
+            SongSection{ std::nullopt, "Verse 1", 8, 1 },
+            SongSection{ std::nullopt, "Chorus 1", 8, 2 }
+        };
+        playhead.setSections(secs);
+        playhead.setWaveformData(std::vector<float>(256, 0.5f));
+        playhead.updatePlayhead(0.0, 0, 0, 4, false, false, false, true, 20.0, 20, false, false, -1, -1, false, true, false, false, -1);
+
+        require(playhead.getScrubGranularity() == BeatPlayheadComponent::ScrubGranularity::Section,
+                "BeatPlayheadComponent defaults to Section scrub mode");
+
+        int toggledCount = 0;
+        BeatPlayheadComponent::ScrubGranularity lastMode = BeatPlayheadComponent::ScrubGranularity::Section;
+        playhead.onScrubGranularityChanged = [&](BeatPlayheadComponent::ScrubGranularity m) {
+            ++toggledCount;
+            lastMode = m;
+        };
+
+        int lastSecClicked = -1;
+        playhead.onSectionClicked = [&](int idx) { lastSecClicked = idx; };
+
+        std::vector<std::pair<int, bool>> barClicks;
+        playhead.onBarClicked = [&](int bar, bool fromDrag) { barClicks.emplace_back(bar, fromDrag); };
+
+        auto paintPlayhead = [&]() {
+            juce::Image img(juce::Image::ARGB, 680, 120, true);
+            juce::Graphics g(img);
+            playhead.paintEntireComponent(g, false);
+        };
+        paintPlayhead();
+
+        auto makeEvt = [&](juce::Point<float> pos, juce::Point<float> downPos, bool leftDown) {
+            auto src = juce::Desktop::getInstance().getMainMouseSource();
+            juce::ModifierKeys mods = leftDown ? juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier)
+                                               : juce::ModifierKeys();
+            return juce::MouseEvent(src, pos, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                    &playhead, &playhead, juce::Time::getCurrentTime(),
+                                    downPos, juce::Time::getCurrentTime(), 1, false);
+        };
+
+        // In Section mode, clicking mid-waveform triggers onSectionClicked (not onBarClicked)
+        const juce::Point<float> midWave(400.0f, 75.0f);
+        playhead.mouseDown(makeEvt(midWave, midWave, true));
+        require(lastSecClicked >= 0, "Section mode click triggers onSectionClicked");
+        require(barClicks.empty(), "Section mode click must not trigger onBarClicked");
+
+        // Click the Bar segment of the header toggle pill
+        const auto barToggleCenter = playhead.getBarToggleBounds().getCentre();
+        require(!playhead.getBarToggleBounds().isEmpty(), "Bar toggle pill has non-empty bounds in expanded waveform mode");
+        playhead.mouseDown(makeEvt(barToggleCenter, barToggleCenter, true));
+        require(playhead.getScrubGranularity() == BeatPlayheadComponent::ScrubGranularity::Bar,
+                "Clicking Bar toggle switches granularity to Bar");
+        require(toggledCount == 1 && lastMode == BeatPlayheadComponent::ScrubGranularity::Bar,
+                "onScrubGranularityChanged fires when switching to Bar mode");
+
+        // Hover + click + drag in Bar mode
+        playhead.mouseMove(makeEvt(midWave, midWave, false));
+        paintPlayhead();
+
+        lastSecClicked = -1;
+        playhead.mouseDown(makeEvt(midWave, midWave, true));
+        require(lastSecClicked == -1, "Bar mode click must not trigger onSectionClicked");
+        require(barClicks.size() == 1 && !barClicks[0].second, "Bar mode mouseDown fires onBarClicked with fromDrag=false");
+
+        const juce::Point<float> rightWave(560.0f, 75.0f);
+        playhead.mouseDrag(makeEvt(rightWave, midWave, true));
+        playhead.mouseUp(makeEvt(rightWave, midWave, false));
+        require(barClicks.size() == 2 && barClicks[1].second && barClicks[1].first > barClicks[0].first,
+                "Bar mode mouseDrag scrubs to a later bar with fromDrag=true");
+
+        // Render with selectedStartAudioBar parked and verify clean paint
+        playhead.updatePlayhead(0.0, 0, 0, 4, false, false, false, true, 20.0, 20, false, false, -1, -1, false, true, false, false, barClicks[1].first);
+        paintPlayhead();
+
+        // Click Section toggle segment to switch back
+        const auto secToggleCenter = playhead.getSectionToggleBounds().getCentre();
+        playhead.mouseDown(makeEvt(secToggleCenter, secToggleCenter, true));
+        require(playhead.getScrubGranularity() == BeatPlayheadComponent::ScrubGranularity::Section,
+                "Clicking Section toggle switches granularity back to Section");
+        paintPlayhead();
+    }
+}
+
 } // namespace
 
 int main() {
@@ -4719,6 +4891,7 @@ int main() {
         testPreSongLoopAudioGateAndCutoff();
         testHelpDialogAndGuidedOnboardingTour();
         testVisualChordEditorAndSourceModeToggle();
+        testSectionBarToggleAndBarLevelScrubbing();
         std::cout << "[Test] All AppIntegrationTests passed!" << std::endl;
         return 0;
     } catch (const std::exception& e) {

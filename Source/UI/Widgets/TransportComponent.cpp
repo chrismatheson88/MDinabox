@@ -1132,11 +1132,15 @@ TransportComponent::TransportComponent(AudioEngine& audioEngine)
     };
     addChildComponent(prevSongButton_.get());
 
-    // Skip back section button (queues previous section for when current section finishes)
+    // Skip back section/bar button (queues previous section in Section mode, or jumps back 1 bar in Bar mode)
     skipBackButton_ = std::make_unique<TransportIconButton>("Skip Back Section", TransportIconButton::IconType::SkipBack, AppTheme::bgPanel);
     skipBackButton_->setEnabled(false);
     skipBackButton_->onClick = [this]() {
-        audioEngine_.skipSection(-1);
+        if (isBarScrubMode()) {
+            audioEngine_.stepBar(-1);
+        } else {
+            audioEngine_.skipSection(-1);
+        }
     };
     addAndMakeVisible(skipBackButton_.get());
 
@@ -1191,11 +1195,15 @@ TransportComponent::TransportComponent(AudioEngine& audioEngine)
     };
     addAndMakeVisible(goToClickButton_.get());
 
-    // Skip forward section button (queues next section for when current section finishes)
+    // Skip forward section/bar button (queues next section in Section mode, or jumps forward 1 bar in Bar mode)
     skipForwardButton_ = std::make_unique<TransportIconButton>("Skip Forward Section", TransportIconButton::IconType::SkipForward, AppTheme::bgPanel);
     skipForwardButton_->setEnabled(false);
     skipForwardButton_->onClick = [this]() {
-        audioEngine_.skipSection(1);
+        if (isBarScrubMode()) {
+            audioEngine_.stepBar(1);
+        } else {
+            audioEngine_.skipSection(1);
+        }
     };
     addAndMakeVisible(skipForwardButton_.get());
 
@@ -1622,6 +1630,12 @@ TransportComponent::TransportComponent(AudioEngine& audioEngine)
 
     beatPlayhead_.onSectionClicked = [this](int sectionIdx) {
         audioEngine_.selectOrQueueSection(sectionIdx);
+    };
+    beatPlayhead_.onBarClicked = [this](int audioBarZeroIdx, bool fromDrag) {
+        audioEngine_.selectOrJumpToBar(audioBarZeroIdx, !fromDrag);
+    };
+    beatPlayhead_.onScrubGranularityChanged = [this](BeatPlayheadComponent::ScrubGranularity) {
+        timerCallback();
     };
     addAndMakeVisible(beatPlayhead_);
     addAndMakeVisible(outputMeter_);
@@ -2506,10 +2520,17 @@ void TransportComponent::updateLiveChordPanelSection() {
     liveChordPanel_.setPlaybackMeterContext(currentTempo_,
                                             audioEngine_.getBeatsPerBar(),
                                             audioEngine_.isCompoundMeter());
+    int previewStartSec = audioEngine_.getSelectedStartSectionIndex();
+    if (!audioEngine_.isPlaying() && previewStartSec < 0) {
+        const int selBar = audioEngine_.getSelectedStartAudioBar();
+        if (selBar >= 0) {
+            previewStartSec = findSectionForAudioBar(currentSectionSpans_, selBar);
+        }
+    }
     liveChordPanel_.setTimelineSpans(currentSectionSpans_, hasTimedSections);
     liveChordPanel_.updatePlaybackPosition(audioEngine_.getTotalBarsElapsed(),
                                            audioEngine_.isPlaying(),
-                                           audioEngine_.getSelectedStartSectionIndex(),
+                                           previewStartSec,
                                            audioEngine_.isInSectionStartCountIn(),
                                            audioEngine_.getQueuedSectionIndex());
     if (layoutMode_ == LayoutMode::ExpandedPanel) {
@@ -2526,6 +2547,7 @@ void TransportComponent::refreshNowNextBanner() {
     const int trackBarCount = audioEngine_.getTrackBarCount();
     const int queuedSec = audioEngine_.getQueuedSectionIndex();
     const int selectedStartSec = audioEngine_.getSelectedStartSectionIndex();
+    const int selectedStartBar = audioEngine_.getSelectedStartAudioBar();
     const bool inSectionStartCountIn = audioEngine_.isInSectionStartCountIn();
     const bool fadingOut = audioEngine_.isFadingOut();
     const bool clickLoopOn = audioEngine_.isClickLoopEnabled();
@@ -2584,7 +2606,8 @@ void TransportComponent::refreshNowNextBanner() {
                                              clickLoopOn,
                                              clickRestartQueued,
                                              audioEngine_.getTransitionMode(),
-                                             audioEngine_.hasNextSong());
+                                             audioEngine_.hasNextSong(),
+                                             selectedStartBar);
         if (playing && !fadingOut && audioEngine_.isGoToClickPending()) {
             const int targetBar = audioEngine_.getGoToClickTargetBar();
             const int barsLeft = std::max(1, targetBar - curBar);
@@ -3012,7 +3035,11 @@ void TransportComponent::timerCallback() {
     bool leadingCount = audioEngine_.hasLeadingCountSection();
     int queuedSec = audioEngine_.getQueuedSectionIndex();
     int selectedStartSec = audioEngine_.getSelectedStartSectionIndex();
+    int selectedStartBar = audioEngine_.getSelectedStartAudioBar();
     bool inSectionStartCountIn = audioEngine_.isInSectionStartCountIn();
+    const int curBar = audioEngine_.getCurrentBar();
+    const int trackBarCount = audioEngine_.getTrackBarCount();
+    const bool barScrubMode = isBarScrubMode();
 
     if (leadingCount != lastSectionLeadingCount_ || clickLoopMode != lastSectionClickLoopMode_) {
         lastSectionLeadingCount_ = leadingCount;
@@ -3026,18 +3053,39 @@ void TransportComponent::timerCallback() {
     bool canSkipFwd = false;
     bool canRepeat = false;
     bool repeatActive = false;
-    if (showWaveform && !currentSectionSpans_.empty()) {
-        if (playing) {
+    if (showWaveform) {
+        if (playing && !currentSectionSpans_.empty()) {
             int currentBar = static_cast<int>(std::floor(std::max(0.0, totalBarsElapsed)));
             SectionContext ctx = computeSectionContext(currentSectionSpans_, currentBar);
             const int secCount = static_cast<int>(currentSectionSpans_.size());
-            canSkipBack = canSkipSectionInDirection(secCount, ctx, queuedSec, -1);
-            canSkipFwd = canSkipSectionInDirection(secCount, ctx, queuedSec, 1);
             canRepeat = canRepeatCurrentSection(secCount, ctx);
             repeatActive = canRepeat && (queuedSec == ctx.currentSectionIndex);
-        } else {
+            if (!barScrubMode) {
+                canSkipBack = canSkipSectionInDirection(secCount, ctx, queuedSec, -1);
+                canSkipFwd = canSkipSectionInDirection(secCount, ctx, queuedSec, 1);
+            }
+        } else if (!playing && !barScrubMode && !currentSectionSpans_.empty()) {
             canSkipBack = canStepStartSection(currentSectionSpans_, selectedStartSec, -1);
             canSkipFwd = canStepStartSection(currentSectionSpans_, selectedStartSec, 1);
+        }
+
+        if (barScrubMode && trackBarCount > 0) {
+            const int prepended = audioEngine_.getPrependedCountBars();
+            if (playing) {
+                const int curAudioBar = std::clamp(curBar - prepended, 0, trackBarCount - 1);
+                canSkipBack = (curAudioBar > 0);
+                canSkipFwd = (curAudioBar < trackBarCount - 1);
+            } else {
+                int effStartBar = 0;
+                if (selectedStartBar >= 0) {
+                    effStartBar = selectedStartBar;
+                } else if (selectedStartSec >= 0 &&
+                           selectedStartSec < static_cast<int>(currentSectionSpans_.size())) {
+                    effStartBar = std::max(0, currentSectionSpans_[static_cast<size_t>(selectedStartSec)].startBar - prepended);
+                }
+                canSkipBack = (effStartBar > 0);
+                canSkipFwd = (effStartBar < trackBarCount - 1);
+            }
         }
     }
 
@@ -3047,12 +3095,16 @@ void TransportComponent::timerCallback() {
         if (btn->getTooltip() != tip) btn->setTooltip(tip);
     };
 
+    const juce::String skipBackTip = barScrubMode
+                                         ? (playing ? "Jump Back 1 Bar" : "Select Previous Start Bar")
+                                         : (playing ? "Skip Back to Previous Section" : "Select Earlier Start Section");
+    const juce::String skipFwdTip = barScrubMode
+                                        ? (playing ? "Jump Forward 1 Bar" : "Select Next Start Bar")
+                                        : (playing ? "Skip Forward to Next Section" : "Select Later Start Section");
     setBtnStateIfChanged(skipBackButton_.get(), canSkipBack,
-                         withShortcutHint(playing ? "Skip Back to Previous Section" : "Select Earlier Start Section",
-                                          ControlAction::SkipBackSection));
+                         withShortcutHint(skipBackTip, ControlAction::SkipBackSection));
     setBtnStateIfChanged(skipForwardButton_.get(), canSkipFwd,
-                         withShortcutHint(playing ? "Skip Forward to Next Section" : "Select Later Start Section",
-                                          ControlAction::SkipForwardSection));
+                         withShortcutHint(skipFwdTip, ControlAction::SkipForwardSection));
 
     const bool clickLoopOn = audioEngine_.isClickLoopEnabled();
     const bool clickRestartQueued = audioEngine_.isClickRestartQueued();
@@ -3118,8 +3170,6 @@ void TransportComponent::timerCallback() {
     }
 
     const bool loadingTracks = audioEngine_.isLoadingTracks();
-    const int curBar = audioEngine_.getCurrentBar();
-    const int trackBarCount = audioEngine_.getTrackBarCount();
 
     if (tapFlashTicks_ > 0) {
         --tapFlashTicks_;
@@ -3152,7 +3202,8 @@ void TransportComponent::timerCallback() {
                                 inSectionStartCountIn,
                                 clickLoopOn,
                                 fadingOut,
-                                clickRestartQueued);
+                                clickRestartQueued,
+                                selectedStartBar);
 
     auto peaks = audioEngine_.getOutputPeaks();
     bool anyPeakActive = false;

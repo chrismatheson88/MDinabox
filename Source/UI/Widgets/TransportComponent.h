@@ -118,6 +118,9 @@ public:
     void toggleJustClickMode();
     void applyLiveRevertToClickLoop(int lockedBpm, const std::string& lockedTimeSig);
     bool isClickLoopMode() const { return isEffectiveClickOnlyMode(); }
+    void setScrubGranularity(BeatPlayheadComponent::ScrubGranularity mode) { beatPlayhead_.setScrubGranularity(mode, true); }
+    BeatPlayheadComponent::ScrubGranularity getScrubGranularity() const { return beatPlayhead_.getScrubGranularity(); }
+    bool isBarScrubMode() const { return beatPlayhead_.getScrubGranularity() == BeatPlayheadComponent::ScrubGranularity::Bar; }
     PlaybackMode getPlaybackMode() const { return selectedPlaybackMode_; }
     bool isPlaybackModeItemEnabled(PlaybackMode mode) const;
     void toggleEighthsClick();

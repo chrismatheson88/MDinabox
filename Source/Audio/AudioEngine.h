@@ -192,11 +192,14 @@ public:
     // Also supports selecting a starting section before playback begins.
     void skipSection(int delta);
     void selectOrQueueSection(int sectionIndex);
+    void selectOrJumpToBar(int audioBarZeroIdx, bool allowToggleOff = true);
+    void stepBar(int delta);
     void toggleRepeatCurrentSection();
     void clearQueuedSection();
     int getQueuedSectionIndex() const { return queuedSectionIndexAtomic_.load(std::memory_order_relaxed); }
     bool isPreSongLoopActive() const { return preSongLoopActiveAtomic_.load(std::memory_order_relaxed); }
     int getSelectedStartSectionIndex() const { return selectedStartSectionIndexAtomic_.load(std::memory_order_relaxed); }
+    int getSelectedStartAudioBar() const { return selectedStartAudioBarAtomic_.load(std::memory_order_relaxed); }
     bool isInSectionStartCountIn() const { return isSectionStartCountInAtomic_.load(std::memory_order_relaxed); }
     int getSectionCount() const { return sectionCountAtomic_.load(std::memory_order_relaxed); }
 
@@ -261,6 +264,7 @@ public:
     TimelineLayoutSnapshot getTimelineLayout();
     double getTrackDurationInBars() const;
     int getTrackBarCount() const;
+    int getPrependedCountBars() const { return metronome_.getPrependedCountBars(); }
     bool hasLeadingCountSection() const { return hasLeadingCountSection_.load(std::memory_order_relaxed); }
     bool hasTempoAutomation() const { return hasTempoAutomation_.load(std::memory_order_relaxed); }
     bool hasMeterChanges() const { return hasMeterChanges_.load(std::memory_order_relaxed); }
@@ -361,6 +365,7 @@ private:
     std::atomic<int> sectionCountAtomic_{0};
     std::atomic<int> queuedSectionIndexAtomic_{-1};
     std::atomic<int> selectedStartSectionIndexAtomic_{-1};
+    std::atomic<int> selectedStartAudioBarAtomic_{-1};
     std::atomic<bool> isSectionStartCountInAtomic_{false};
     std::atomic<bool> clickLoopEnabled_{true};
     std::atomic<bool> clickRestartQueued_{false};
@@ -395,6 +400,7 @@ private:
     bool preSongLoopActive_ = false;
     std::atomic<bool> preSongLoopActiveAtomic_{false};
     int selectedStartSectionIndex_ = -1;
+    int selectedStartAudioBar_ = -1;
     ClickLoopController clickLoop_;
     bool awaitingTransitionSwap_ = false;
     int64_t sectionStartFadeStartFrame_ = 0;
@@ -592,6 +598,8 @@ private:
     void notifyStreamer(bool closeReaders = false);
     void waitForStreamerFlush();
     void updateSectionPrefetchLocked(int targetSectionIndex);
+    void updateBarPrefetchLocked(int timelineBar);
+    void jumpToAudioBarLocked(int audioBarZeroIdx);
     void enqueueSongLoadLocked(const Song& song, bool highPriority);
     void applyCachedAudio(const std::shared_ptr<CachedSongAudio>& cached, const Song* overrideSettings);
     void rebuildWaveformPeaksLocked();

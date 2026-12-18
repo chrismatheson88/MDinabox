@@ -33,9 +33,116 @@ void BeatPlayheadComponent::setSections(std::vector<SongSection> sections) {
     sections_ = std::move(sections);
     sectionHitRects_.clear();
     hoveredSectionIndex_ = -1;
+    hoveredAudioBar_ = -1;
     setMouseCursor(juce::MouseCursor::NormalCursor);
     setTooltip("");
     repaint();
+}
+
+void BeatPlayheadComponent::setScrubGranularity(ScrubGranularity mode, bool notify) {
+    if (scrubGranularity_ == mode) return;
+    scrubGranularity_ = mode;
+    hoveredSectionIndex_ = -1;
+    hoveredAudioBar_ = -1;
+    isDraggingBar_ = false;
+    lastDraggedBar_ = -1;
+    updateHoverTooltip();
+    repaint();
+    if (notify && onScrubGranularityChanged) {
+        onScrubGranularityChanged(scrubGranularity_);
+    }
+}
+
+BeatPlayheadComponent::WaveformGeometry BeatPlayheadComponent::computeWaveformGeometry() const {
+    WaveformGeometry g;
+    const auto bounds = getLocalBounds().toFloat();
+    g.isExpanded = (bounds.getWidth() >= 300.0f && bounds.getHeight() >= 68.0f);
+    const float padX = g.isExpanded ? 12.0f : 8.0f;
+    const float padY = 6.0f;
+    g.contentX = bounds.getX() + padX;
+    g.contentY = bounds.getY() + padY;
+    g.contentW = std::max(1.0f, bounds.getWidth() - padX * 2.0f);
+    g.contentH = std::max(1.0f, bounds.getHeight() - padY * 2.0f);
+
+    g.waveformMode = showTracksWaveform_ && trackBarCount_ > 0 && (!waveformPeaks_.empty() || !sections_.empty());
+    const float statusH = g.isExpanded ? 0.0f : 12.0f;
+    const float headerRowH = g.isExpanded ? (g.waveformMode ? 24.0f : 15.0f) : (statusH + 5.0f);
+    g.trackY = g.contentY + headerRowH;
+    g.trackH = std::max(14.0f, g.contentY + g.contentH - g.trackY);
+
+    if (g.waveformMode) {
+        const int leadingPreSongBars = !sections_.empty() ? computeLeadingPreSongBars(sections_) : 0;
+        const int leadingCountBars = (leadingPreSongBars == 0 && hasLeadingCountSection_ && !sections_.empty())
+                                         ? computeLeadingCountBars(sections_)
+                                         : 0;
+        g.prependedCountBars = (leadingPreSongBars > 0) ? 0 : computePrependedCountBars(leadingCountBars);
+
+        if (g.prependedCountBars > 0) {
+            const float minCountInFrac = g.isExpanded ? (g.prependedCountBars == 1 ? 0.09f : 0.14f)
+                                                      : (g.prependedCountBars == 1 ? 0.14f : 0.22f);
+            const float naturalCountInFrac = static_cast<float>(g.prependedCountBars) /
+                                             static_cast<float>(g.prependedCountBars + trackBarCount_);
+            const float countInFrac = std::clamp(naturalCountInFrac, minCountInFrac, 0.40f);
+            g.countInW = g.contentW * countInFrac;
+        }
+        g.tracksX = g.contentX + g.countInW;
+        g.tracksW = std::max(1.0f, g.contentW - g.countInW);
+
+        if (g.isExpanded && g.contentW >= 220.0f) {
+            constexpr float kToggleW = 156.0f;
+            constexpr float kSectionSegW = 87.0f;
+            constexpr float kToggleH = 22.0f;
+            g.toggleRect = juce::Rectangle<float>(g.contentX + g.contentW - kToggleW,
+                                                  g.contentY - 2.0f,
+                                                  kToggleW,
+                                                  kToggleH);
+            g.sectionToggleRect = juce::Rectangle<float>(g.toggleRect.getX(),
+                                                         g.toggleRect.getY(),
+                                                         kSectionSegW,
+                                                         kToggleH);
+            g.barToggleRect = juce::Rectangle<float>(g.toggleRect.getX() + kSectionSegW,
+                                                     g.toggleRect.getY(),
+                                                     kToggleW - kSectionSegW,
+                                                     kToggleH);
+        }
+    }
+    return g;
+}
+
+juce::Rectangle<float> BeatPlayheadComponent::getSectionToggleBounds() const {
+    return computeWaveformGeometry().sectionToggleRect;
+}
+
+juce::Rectangle<float> BeatPlayheadComponent::getBarToggleBounds() const {
+    return computeWaveformGeometry().barToggleRect;
+}
+
+float BeatPlayheadComponent::mapAudioBarToX(const WaveformGeometry& geom, double audioBarZeroIdx) const {
+    if (trackBarCount_ <= 0) return geom.tracksX;
+    const double clamped = std::clamp(audioBarZeroIdx, 0.0, static_cast<double>(trackBarCount_));
+    if (static_cast<int>(barPositions_.size()) >= trackBarCount_ + 1) {
+        const int lo = static_cast<int>(std::floor(clamped));
+        const int hi = std::min(trackBarCount_, lo + 1);
+        const double frac = clamped - static_cast<double>(lo);
+        const double p0 = barPositions_[static_cast<size_t>(lo)];
+        const double p1 = barPositions_[static_cast<size_t>(hi)];
+        const double pos = p0 + (p1 - p0) * frac;
+        return geom.tracksX + static_cast<float>(pos) * geom.tracksW;
+    }
+    return geom.tracksX + static_cast<float>(clamped / static_cast<double>(trackBarCount_)) * geom.tracksW;
+}
+
+int BeatPlayheadComponent::findAudioBarAtX(const WaveformGeometry& geom, float x) const {
+    if (!geom.waveformMode || trackBarCount_ <= 0 || geom.tracksW <= 0.0f) return -1;
+    const double norm = std::clamp(static_cast<double>(x - geom.tracksX) / static_cast<double>(geom.tracksW), 0.0, 0.999999);
+    if (static_cast<int>(barPositions_.size()) >= trackBarCount_ + 1) {
+        auto it = std::upper_bound(barPositions_.begin(),
+                                   barPositions_.begin() + static_cast<std::ptrdiff_t>(trackBarCount_ + 1),
+                                   norm);
+        const int idx = static_cast<int>(std::distance(barPositions_.begin(), it)) - 1;
+        return std::clamp(idx, 0, trackBarCount_ - 1);
+    }
+    return std::clamp(static_cast<int>(std::floor(norm * static_cast<double>(trackBarCount_))), 0, trackBarCount_ - 1);
 }
 
 int BeatPlayheadComponent::findSectionAtPosition(juce::Point<float> pos) const {
@@ -48,6 +155,44 @@ int BeatPlayheadComponent::findSectionAtPosition(juce::Point<float> pos) const {
 }
 
 void BeatPlayheadComponent::updateHoverTooltip() {
+    if (hoveredToggleSegment_ == 0) {
+        setTooltip("Section mode: click sections to select start or queue seamless section jumps");
+        return;
+    }
+    if (hoveredToggleSegment_ == 1) {
+        setTooltip("Bar mode: click or drag any bar on the waveform to audition mid-section");
+        return;
+    }
+
+    if (scrubGranularity_ == ScrubGranularity::Bar) {
+        if (hoveredAudioBar_ < 0 || hoveredAudioBar_ >= trackBarCount_) {
+            setTooltip("");
+            return;
+        }
+        juce::String barDesc = "Bar " + juce::String(hoveredAudioBar_ + 1);
+        if (!sections_.empty()) {
+            int cursor = 0;
+            for (const auto& sec : sections_) {
+                const int len = std::max(1, sec.lengthBars);
+                if (hoveredAudioBar_ >= cursor && hoveredAudioBar_ < cursor + len) {
+                    const int localBar = (hoveredAudioBar_ - cursor) + 1;
+                    barDesc += " (" + juce::String(sec.name) + ", Bar " +
+                               juce::String(localBar) + "/" + juce::String(len) + ")";
+                    break;
+                }
+                cursor += len;
+            }
+        }
+        if (isPlaying_) {
+            setTooltip("Click or drag to jump to " + barDesc);
+        } else if (hoveredAudioBar_ == selectedStartAudioBar_) {
+            setTooltip("Click to clear start bar (" + barDesc + ")");
+        } else {
+            setTooltip("Click or drag to start at " + barDesc);
+        }
+        return;
+    }
+
     if (hoveredSectionIndex_ < 0 || hoveredSectionIndex_ >= static_cast<int>(sections_.size())) {
         setTooltip("");
         return;
@@ -69,18 +214,46 @@ void BeatPlayheadComponent::updateHoverTooltip() {
 }
 
 void BeatPlayheadComponent::mouseMove(const juce::MouseEvent& e) {
-    const int hit = findSectionAtPosition(e.position);
-    if (hit != hoveredSectionIndex_) {
-        hoveredSectionIndex_ = hit;
-        setMouseCursor(hit >= 0 ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+    const auto geom = computeWaveformGeometry();
+
+    int newToggleHover = -1;
+    if (!geom.sectionToggleRect.isEmpty() && geom.sectionToggleRect.contains(e.position)) {
+        newToggleHover = 0;
+    } else if (!geom.barToggleRect.isEmpty() && geom.barToggleRect.contains(e.position)) {
+        newToggleHover = 1;
+    }
+
+    int newSectionHover = -1;
+    int newBarHover = -1;
+    if (newToggleHover < 0) {
+        if (scrubGranularity_ == ScrubGranularity::Bar) {
+            const juce::Rectangle<float> tracksArea(geom.tracksX, geom.trackY, geom.tracksW, geom.trackH);
+            if (geom.waveformMode && tracksArea.contains(e.position)) {
+                newBarHover = findAudioBarAtX(geom, e.position.x);
+            }
+        } else {
+            newSectionHover = findSectionAtPosition(e.position);
+        }
+    }
+
+    if (newToggleHover != hoveredToggleSegment_ ||
+        newSectionHover != hoveredSectionIndex_ ||
+        newBarHover != hoveredAudioBar_) {
+        hoveredToggleSegment_ = newToggleHover;
+        hoveredSectionIndex_ = newSectionHover;
+        hoveredAudioBar_ = newBarHover;
+        const bool clickable = (newToggleHover >= 0 || newSectionHover >= 0 || newBarHover >= 0);
+        setMouseCursor(clickable ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
         updateHoverTooltip();
         repaint();
     }
 }
 
 void BeatPlayheadComponent::mouseExit(const juce::MouseEvent&) {
-    if (hoveredSectionIndex_ != -1) {
+    if (hoveredSectionIndex_ != -1 || hoveredAudioBar_ != -1 || hoveredToggleSegment_ != -1) {
         hoveredSectionIndex_ = -1;
+        hoveredAudioBar_ = -1;
+        hoveredToggleSegment_ = -1;
         setMouseCursor(juce::MouseCursor::NormalCursor);
         setTooltip("");
         repaint();
@@ -89,10 +262,60 @@ void BeatPlayheadComponent::mouseExit(const juce::MouseEvent&) {
 
 void BeatPlayheadComponent::mouseDown(const juce::MouseEvent& e) {
     if (e.mods.isPopupMenu()) return;
+
+    const auto geom = computeWaveformGeometry();
+    if (!geom.sectionToggleRect.isEmpty() && geom.sectionToggleRect.contains(e.position)) {
+        setScrubGranularity(ScrubGranularity::Section, true);
+        return;
+    }
+    if (!geom.barToggleRect.isEmpty() && geom.barToggleRect.contains(e.position)) {
+        setScrubGranularity(ScrubGranularity::Bar, true);
+        return;
+    }
+
+    if (scrubGranularity_ == ScrubGranularity::Bar) {
+        const juce::Rectangle<float> tracksArea(geom.tracksX, geom.trackY, geom.tracksW, geom.trackH);
+        if (geom.waveformMode && tracksArea.contains(e.position)) {
+            const int bar = findAudioBarAtX(geom, e.position.x);
+            if (bar >= 0) {
+                isDraggingBar_ = true;
+                lastDraggedBar_ = bar;
+                hoveredAudioBar_ = bar;
+                if (onBarClicked) {
+                    onBarClicked(bar, false);
+                }
+                repaint();
+            }
+        }
+        return;
+    }
+
     const int hit = findSectionAtPosition(e.position);
     if (hit >= 0 && onSectionClicked) {
         onSectionClicked(hit);
     }
+}
+
+void BeatPlayheadComponent::mouseDrag(const juce::MouseEvent& e) {
+    if (!isDraggingBar_ || scrubGranularity_ != ScrubGranularity::Bar) return;
+    const auto geom = computeWaveformGeometry();
+    if (!geom.waveformMode || trackBarCount_ <= 0) return;
+
+    const int bar = findAudioBarAtX(geom, e.position.x);
+    if (bar >= 0 && bar != lastDraggedBar_) {
+        lastDraggedBar_ = bar;
+        hoveredAudioBar_ = bar;
+        if (onBarClicked) {
+            onBarClicked(bar, true);
+        }
+        updateHoverTooltip();
+        repaint();
+    }
+}
+
+void BeatPlayheadComponent::mouseUp(const juce::MouseEvent&) {
+    isDraggingBar_ = false;
+    lastDraggedBar_ = -1;
 }
 
 void BeatPlayheadComponent::rebuildWaveformCache(int logicalW,
@@ -169,7 +392,8 @@ void BeatPlayheadComponent::updatePlayhead(double totalBarsElapsed,
                                            bool isSectionStartCountIn,
                                            bool clickLoopEnabled,
                                            bool isFadingOut,
-                                           bool clickRestartQueued) {
+                                           bool clickRestartQueued,
+                                           int selectedStartAudioBar) {
     const double clampedBars = std::max(0.0, totalBarsElapsed);
     const int clampedBeatsPerBar = std::max(1, beatsPerBar);
     const double clampedDurBars = std::max(0.0, trackDurationBars);
@@ -191,6 +415,7 @@ void BeatPlayheadComponent::updatePlayhead(double totalBarsElapsed,
         hasLeadingCountSection != hasLeadingCountSection_ ||
         queuedSectionIndex != queuedSectionIndex_ ||
         selectedStartSectionIndex != selectedStartSectionIndex_ ||
+        selectedStartAudioBar != selectedStartAudioBar_ ||
         isSectionStartCountIn != isSectionStartCountIn_ ||
         clickLoopEnabled != clickLoopEnabled_ ||
         isFadingOut != isFadingOut_ ||
@@ -212,13 +437,14 @@ void BeatPlayheadComponent::updatePlayhead(double totalBarsElapsed,
     hasLeadingCountSection_ = hasLeadingCountSection;
     queuedSectionIndex_ = queuedSectionIndex;
     selectedStartSectionIndex_ = selectedStartSectionIndex;
+    selectedStartAudioBar_ = selectedStartAudioBar;
     isSectionStartCountIn_ = isSectionStartCountIn;
     clickLoopEnabled_ = clickLoopEnabled;
     isFadingOut_ = isFadingOut;
     clickRestartQueued_ = clickRestartQueued;
     trackDurationBars_ = clampedDurBars;
     trackBarCount_ = clampedBarCount;
-    if (hoveredSectionIndex_ >= 0) {
+    if (hoveredSectionIndex_ >= 0 || hoveredAudioBar_ >= 0 || hoveredToggleSegment_ >= 0) {
         updateHoverTooltip();
     }
     repaint();
@@ -306,6 +532,9 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
     const bool hasValidStartSec = waveformMode &&
                                   selectedStartSectionIndex_ >= 0 &&
                                   selectedStartSectionIndex_ < static_cast<int>(sections_.size());
+    const bool hasValidStartBar = waveformMode && !hasValidStartSec &&
+                                  selectedStartAudioBar_ >= 0 &&
+                                  selectedStartAudioBar_ < trackBarCount_;
     const bool inSectionStartCount = hasActivePosition && isSectionStartCountIn_ && hasValidStartSec;
     const bool activeIsCount = inPrependedCountIn || inCountSection || inSectionStartCount;
     const bool hasValidQueuedSec = waveformMode && hasActivePosition &&
@@ -317,6 +546,7 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
                                                    ? selectedStartSectionIndex_
                                                    : -1);
     const juce::Colour queuedAccent(0xff38bdf8); // Bright cyan-blue for queued / pre-selected section
+    const auto geom = computeWaveformGeometry();
 
     // Status header
     juce::String statusText;
@@ -385,42 +615,88 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
     }
 
     const float statusH = isExpanded ? 0.0f : 12.0f;
-    const bool showBadge = hasValidQueuedSec || (!hasActivePosition && hasValidStartSec);
+    const bool showBadge = hasValidQueuedSec || (!hasActivePosition && (hasValidStartSec || hasValidStartBar));
+    float headerRightLimit = contentX + contentW;
+    if (isExpanded && waveformMode && !geom.toggleRect.isEmpty()) {
+        // Segmented [ Section | Bar ] scrub-mode toggle in top-right of expanded waveform header
+        const bool isBarMode = (scrubGranularity_ == ScrubGranularity::Bar);
+        g.setColour(AppTheme::bgInput);
+        g.fillRoundedRectangle(geom.toggleRect, 5.0f);
+        g.setColour(AppTheme::borderCol.brighter(0.20f));
+        g.drawRoundedRectangle(geom.toggleRect, 5.0f, 1.0f);
+
+        auto drawSeg = [&](const juce::Rectangle<float>& r, const juce::String& label, bool active, bool hovered, juce::Colour activeCol, juce::Colour activeTextCol) {
+            if (active) {
+                g.setColour(activeCol);
+                g.fillRoundedRectangle(r.reduced(1.5f), 3.5f);
+            } else if (hovered) {
+                g.setColour(juce::Colours::white.withAlpha(0.08f));
+                g.fillRoundedRectangle(r.reduced(1.5f), 3.5f);
+            }
+            g.setFont(juce::Font(juce::FontOptions(12.0f, juce::Font::bold)));
+            g.setColour(active ? activeTextCol : (hovered ? AppTheme::textLight : AppTheme::textMuted));
+            g.drawText(label, r, juce::Justification::centred, false);
+        };
+
+        drawSeg(geom.sectionToggleRect, "Section", !isBarMode, hoveredToggleSegment_ == 0,
+                AppTheme::primaryBlue, juce::Colours::white);
+        drawSeg(geom.barToggleRect, "Bar", isBarMode, hoveredToggleSegment_ == 1,
+                AppTheme::warningAmber, AppTheme::bgDark);
+
+        headerRightLimit = geom.toggleRect.getX() - 8.0f;
+    }
+
     if (!isExpanded) {
         g.setFont(juce::Font(9.5f, juce::Font::bold));
         if (showBadge) {
-            const auto& targetSec = sections_[static_cast<size_t>(hasValidQueuedSec ? queuedSectionIndex_ : selectedStartSectionIndex_)];
             g.setColour(queuedAccent);
-            juce::String prefix = hasValidQueuedSec ? "NEXT: " : "START: ";
-            g.drawText(prefix + juce::String(targetSec.name).toUpperCase(),
-                       contentX, contentY, contentW, statusH, juce::Justification::centred, true);
+            juce::String badgeText;
+            if (hasValidQueuedSec) {
+                const auto& targetSec = sections_[static_cast<size_t>(queuedSectionIndex_)];
+                badgeText = "NEXT: " + juce::String(targetSec.name).toUpperCase();
+            } else if (hasValidStartSec) {
+                const auto& targetSec = sections_[static_cast<size_t>(selectedStartSectionIndex_)];
+                badgeText = "START: " + juce::String(targetSec.name).toUpperCase();
+            } else {
+                badgeText = "START: BAR " + juce::String(selectedStartAudioBar_ + 1);
+            }
+            g.drawText(badgeText, contentX, contentY, contentW, statusH, juce::Justification::centred, true);
         } else {
             g.setColour(statusCol);
             g.drawText(statusText, contentX, contentY, contentW, statusH,
                        juce::Justification::centred, true);
         }
     } else if (showBadge) {
-        const auto& targetSec = sections_[static_cast<size_t>(hasValidQueuedSec ? queuedSectionIndex_ : selectedStartSectionIndex_)];
-        const bool isRepeat = hasValidQueuedSec && (queuedSectionIndex_ == activeSectionIdx);
-        juce::String prefix = hasValidQueuedSec
-                                  ? (isRepeat ? (targetSec.isPreSongSection() ? "LOOP: " : "REPEAT: ") : "NEXT: ")
-                                  : "START AT: ";
-        juce::String badgeText = prefix + juce::String(targetSec.name).toUpperCase();
-        juce::Font badgeFont(9.5f, juce::Font::bold);
+        juce::String badgeText;
+        if (hasValidQueuedSec) {
+            const auto& targetSec = sections_[static_cast<size_t>(queuedSectionIndex_)];
+            const bool isRepeat = (queuedSectionIndex_ == activeSectionIdx);
+            juce::String prefix = isRepeat ? (targetSec.isPreSongSection() ? "LOOP: " : "REPEAT: ") : "NEXT: ";
+            badgeText = prefix + juce::String(targetSec.name).toUpperCase();
+        } else if (hasValidStartSec) {
+            const auto& targetSec = sections_[static_cast<size_t>(selectedStartSectionIndex_)];
+            badgeText = "START AT: " + juce::String(targetSec.name).toUpperCase();
+        } else {
+            badgeText = "START AT: BAR " + juce::String(selectedStartAudioBar_ + 1);
+        }
+        juce::Font badgeFont(10.0f, juce::Font::bold);
         g.setFont(badgeFont);
         const float textW = badgeFont.getStringWidthFloat(badgeText);
-        const float badgeW = std::min(contentW * 0.45f, textW + 12.0f);
-        juce::Rectangle<float> badgeRect(contentX + contentW - badgeW, contentY - 1.0f, badgeW, 14.0f);
+        const float badgeW = std::min(contentW * 0.36f, textW + 14.0f);
+        const float badgeH = waveformMode ? 18.0f : 14.0f;
+        const float badgeY = waveformMode ? (contentY + 0.0f) : (contentY - 1.0f);
+        juce::Rectangle<float> badgeRect(headerRightLimit - badgeW, badgeY, badgeW, badgeH);
         g.setColour(queuedAccent.withAlpha(0.18f));
-        g.fillRoundedRectangle(badgeRect, 3.5f);
+        g.fillRoundedRectangle(badgeRect, 4.0f);
         g.setColour(queuedAccent.withAlpha(0.85f));
-        g.drawRoundedRectangle(badgeRect, 3.5f, 1.0f);
+        g.drawRoundedRectangle(badgeRect, 4.0f, 1.0f);
         g.setColour(queuedAccent.brighter(0.25f));
         g.drawText(badgeText, badgeRect.reduced(5.0f, 0.0f), juce::Justification::centred, true);
+        headerRightLimit = badgeRect.getX() - 8.0f;
     }
 
-    const float trackY = contentY + (isExpanded ? 15.0f : (statusH + 5.0f));
-    const float trackH = std::max(14.0f, contentY + contentH - trackY);
+    const float trackY = geom.trackY;
+    const float trackH = geom.trackH;
     const juce::Rectangle<float> trackRect(contentX, trackY, contentW, trackH);
 
     // =========================================================================
@@ -459,7 +735,7 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
             return tracksX + static_cast<float>(clamped / static_cast<double>(trackBarCount_)) * tracksW;
         };
 
-        // Compute playhead X (when stopped with a pre-selected start section, park the cursor at that section's start)
+        // Compute playhead X (when stopped with a pre-selected start section or bar, park the cursor there)
         float playheadX = contentX;
         if (hasActivePosition) {
             if (hasPrependedCountIn && inPrependedCountIn) {
@@ -476,12 +752,14 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
                 startAudioBar += std::max(1, sections_[static_cast<size_t>(i)].lengthBars);
             }
             playheadX = audioBarToX(static_cast<double>(startAudioBar));
+        } else if (hasValidStartBar) {
+            playheadX = audioBarToX(static_cast<double>(selectedStartAudioBar_));
         }
 
         // Section headers above track in expanded mode
         if (isExpanded) {
-            const float secLabelY = contentY;
-            const float secLabelH = 12.0f;
+            const float secLabelY = contentY - 1.0f;
+            const float secLabelH = 20.0f;
             g.setFont(juce::Font(9.5f, juce::Font::bold));
 
             if (hasPrependedCountIn) {
@@ -500,7 +778,10 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
                                             : "TRACKS (") +
                                        juce::String(trackBarCount_) +
                                        (trackBarCount_ == 1 ? " BAR)" : " BARS)");
-            g.drawText(tracksTitle, tracksX + 4.0f, secLabelY, tracksW - 8.0f, secLabelH, juce::Justification::centredLeft, true);
+            const float titleAvailW = std::max(0.0f, std::min(tracksW - 8.0f, headerRightLimit - (tracksX + 4.0f)));
+            if (titleAvailW >= 24.0f) {
+                g.drawText(tracksTitle, tracksX + 4.0f, secLabelY, titleAvailW, secLabelH, juce::Justification::centredLeft, true);
+            }
         }
 
         // Track background
@@ -734,7 +1015,8 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
                 if (isQueuedSec) {
                     g.setColour(queuedAccent.withAlpha(0.95f));
                     g.drawRect(secX + 0.5f, trackY + 0.5f, std::max(1.0f, secW - 1.0f), trackH - 1.0f, 2.0f);
-                } else if (static_cast<int>(i) == hoveredSectionIndex_) {
+                } else if (scrubGranularity_ == ScrubGranularity::Section &&
+                           static_cast<int>(i) == hoveredSectionIndex_) {
                     g.setColour(queuedAccent.withAlpha(0.55f));
                     g.drawRect(secX + 0.5f, trackY + 0.5f, std::max(1.0f, secW - 1.0f), trackH - 1.0f, 1.25f);
                 }
@@ -867,13 +1149,51 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
             }
         }
 
+        // Bar-level selection & hover overlays (when stopped with a selected bar, or hovering in Bar mode)
+        if (!hasActivePosition && hasValidStartBar) {
+            const float bx0 = audioBarToX(static_cast<double>(selectedStartAudioBar_));
+            const float bx1 = audioBarToX(static_cast<double>(selectedStartAudioBar_ + 1));
+            const float bw = std::max(2.0f, bx1 - bx0);
+            g.setColour(queuedAccent.withAlpha(0.16f));
+            g.fillRect(bx0, waveTopY, bw, waveH);
+        }
+        if (scrubGranularity_ == ScrubGranularity::Bar &&
+            hoveredAudioBar_ >= 0 && hoveredAudioBar_ < trackBarCount_) {
+            const float bx0 = audioBarToX(static_cast<double>(hoveredAudioBar_));
+            const float bx1 = audioBarToX(static_cast<double>(hoveredAudioBar_ + 1));
+            const float bw = std::max(2.0f, bx1 - bx0);
+            g.setColour(AppTheme::warningAmber.withAlpha(0.22f));
+            g.fillRect(bx0, waveTopY, bw, waveH);
+            g.setColour(AppTheme::warningAmber.withAlpha(0.95f));
+            g.fillRect(bx0 - 0.75f, trackY + 1.0f, 1.5f, trackH - 2.0f);
+
+            if (isExpanded && waveH >= 16.0f) {
+                const juce::String tagText = "Bar " + juce::String(hoveredAudioBar_ + 1);
+                juce::Font tagFont(juce::FontOptions(8.8f, juce::Font::bold));
+                g.setFont(tagFont);
+                const float tagW = std::max(34.0f, juce::GlyphArrangement::getStringWidth(tagFont, tagText) + 10.0f);
+                const float tagH = 13.0f;
+                const float tagX = std::clamp(bx0 + 3.0f,
+                                              tracksX + 2.0f,
+                                              std::max(tracksX + 2.0f, tracksX + tracksW - tagW - 2.0f));
+                const float tagY = waveTopY + 3.0f;
+                juce::Rectangle<float> tagRect(tagX, tagY, tagW, tagH);
+                g.setColour(AppTheme::bgDark.withAlpha(0.92f));
+                g.fillRoundedRectangle(tagRect, 3.0f);
+                g.setColour(AppTheme::warningAmber.withAlpha(0.95f));
+                g.drawRoundedRectangle(tagRect, 3.0f, 1.0f);
+                g.setColour(AppTheme::warningAmber.brighter(0.25f));
+                g.drawText(tagText, tagRect, juce::Justification::centred, false);
+            }
+        }
+
         // Track outer border
         g.setColour(AppTheme::borderCol);
         g.drawRoundedRectangle(trackRect, 4.0f, 1.0f);
 
-        // Moving playbar cursor (or cyan start-section cue cursor while stopped)
+        // Moving playbar cursor (or cyan start-section/bar cue cursor while stopped)
         const float clampedPlayheadX = std::clamp(playheadX, contentX + 1.5f, contentX + contentW - 1.5f);
-        const bool showStartCueCursor = !hasActivePosition && hasValidStartSec;
+        const bool showStartCueCursor = !hasActivePosition && (hasValidStartSec || hasValidStartBar);
         const juce::Colour cursorGlow = hasActivePosition
                                             ? (activeIsCount ? AppTheme::warningAmber : AppTheme::accentGreen)
                                             : (showStartCueCursor ? queuedAccent : AppTheme::textMuted);

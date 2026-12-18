@@ -1164,10 +1164,18 @@ void MainComponent::executeControlAction(ControlAction action) {
             }
             break;
         case ControlAction::SkipBackSection:
-            audioEngine_->skipSection(-1);
+            if (transport_ && transport_->isBarScrubMode()) {
+                audioEngine_->stepBar(-1);
+            } else {
+                audioEngine_->skipSection(-1);
+            }
             break;
         case ControlAction::SkipForwardSection:
-            audioEngine_->skipSection(1);
+            if (transport_ && transport_->isBarScrubMode()) {
+                audioEngine_->stepBar(1);
+            } else {
+                audioEngine_->skipSection(1);
+            }
             break;
         case ControlAction::PreviousSong:
             if (activeView_ == ActiveView::OpenSet && openSetView_) {

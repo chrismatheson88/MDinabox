@@ -446,6 +446,26 @@ inline std::string formatBarsCountdown(int barsRemaining) {
     return (b == 1) ? "in 1 bar" : ("in " + std::to_string(b) + " bars");
 }
 
+// Find the section index containing a 0-indexed audio bar (relative to the start of the audio
+// timeline, i.e. after any prepended count-in bars). Returns -1 if spans is empty or out of range.
+inline int findSectionForAudioBar(const std::vector<SectionSpan>& spans,
+                                  int audioBarZeroIdx,
+                                  int* outLocalBar1Based = nullptr,
+                                  int* outSectionLenBars = nullptr) {
+    if (spans.empty() || audioBarZeroIdx < 0) return -1;
+    const int timelineBar = spans.front().startBar + audioBarZeroIdx;
+    for (int i = 0; i < static_cast<int>(spans.size()); ++i) {
+        const auto& sp = spans[static_cast<size_t>(i)];
+        if (timelineBar >= sp.startBar && timelineBar < sp.endBar) {
+            const int len = std::max(1, sp.endBar - sp.startBar);
+            if (outLocalBar1Based) *outLocalBar1Based = std::clamp(timelineBar - sp.startBar + 1, 1, len);
+            if (outSectionLenBars) *outSectionLenBars = len;
+            return i;
+        }
+    }
+    return -1;
+}
+
 inline NowNextBannerInfo computeNowNextBanner(const std::vector<SectionSpan>& spans,
                                               bool structuredTimeline,
                                               bool isPlaying,
@@ -459,13 +479,43 @@ inline NowNextBannerInfo computeNowNextBanner(const std::vector<SectionSpan>& sp
                                               bool clickLoopEnabled,
                                               bool clickRestartQueued,
                                               SongTransitionMode transitionMode,
-                                              bool hasNextSong) {
+                                              bool hasNextSong,
+                                              int selectedStartAudioBar = -1) {
     using NextKind = NowNextBannerInfo::NextKind;
     NowNextBannerInfo info;
     const int secCount = static_cast<int>(spans.size());
 
     if (structuredTimeline && secCount > 0) {
         if (!isPlaying) {
+            if (selectedStartSectionIndex < 0 && selectedStartAudioBar >= 0) {
+                int localBar = 1;
+                int secLen = 1;
+                const int barSecIdx = findSectionForAudioBar(spans, selectedStartAudioBar, &localBar, &secLen);
+                if (barSecIdx >= 0 && barSecIdx < secCount) {
+                    const auto& startSpan = spans[static_cast<size_t>(barSecIdx)];
+                    info.nowLabel = startSpan.name;
+                    info.nowSubtext = "Start Bar " + std::to_string(selectedStartAudioBar + 1) +
+                                      " (Sec " + std::to_string(localBar) + "/" + std::to_string(secLen) + ")";
+                    info.isCountIn = startSpan.isCount;
+                    if (barSecIdx + 1 < secCount) {
+                        const auto& nextSpan = spans[static_cast<size_t>(barSecIdx + 1)];
+                        info.nextLabel = "NEXT: " + nextSpan.name;
+                        info.nextSectionBars = std::max(1, nextSpan.endBar - nextSpan.startBar);
+                        info.nextKind = NextKind::Idle;
+                    } else {
+                        info.nextLabel = "Final section";
+                        info.nextKind = NextKind::Idle;
+                    }
+                } else {
+                    info.nowLabel = "Bar " + std::to_string(selectedStartAudioBar + 1);
+                    info.nowSubtext = "Start here - Bar " + std::to_string(selectedStartAudioBar + 1) +
+                                      (totalTrackBars > 0 ? (" / " + std::to_string(totalTrackBars)) : "");
+                    info.nextLabel = "Bar audition ready";
+                    info.nextKind = NextKind::Idle;
+                }
+                return info;
+            }
+
             const int startIdx = (selectedStartSectionIndex >= 0 && selectedStartSectionIndex < secCount)
                                      ? selectedStartSectionIndex
                                      : 0;
@@ -567,6 +617,14 @@ inline NowNextBannerInfo computeNowNextBanner(const std::vector<SectionSpan>& sp
     }
 
     if (structuredTimeline) {
+        if (!isPlaying && selectedStartAudioBar >= 0) {
+            info.nowLabel = "Bar " + std::to_string(selectedStartAudioBar + 1);
+            info.nowSubtext = "Start here - Bar " + std::to_string(selectedStartAudioBar + 1) +
+                              (totalTrackBars > 0 ? (" / " + std::to_string(totalTrackBars)) : "");
+            info.nextLabel = "Bar audition ready";
+            info.nextKind = NextKind::Idle;
+            return info;
+        }
         info.nowLabel = !isPlaying ? "Tracks Ready" : (isPaused ? "Paused" : (currentBar < 2 ? "Count In" : "Playing Tracks"));
         info.isCountIn = isPlaying && currentBar < 2;
         if (isPlaying && totalTrackBars > 0) {
