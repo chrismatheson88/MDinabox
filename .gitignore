@@ -55,3 +55,6 @@ ThirdParty/JUCE/
 *.dylib
 *.a
 
+# Local planning notes
+docs/ROADMAP.md
+

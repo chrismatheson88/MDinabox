@@ -61,6 +61,10 @@
   }
   .pill.key-pill { background: rgba(59, 130, 246, 0.22); border-color: rgba(59, 130, 246, 0.7); color: #93c5fd; }
   .pill.capo-pill { background: rgba(245, 158, 11, 0.22); border-color: rgba(245, 158, 11, 0.7); color: #fcd34d; }
+  .pill.transpose-pill { background: rgba(157, 78, 255, 0.24); border-color: rgba(157, 78, 255, 0.75); color: #e9d5ff; }
+  .pill.clickable { cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; transition: filter 0.12s ease, transform 0.1s ease; }
+  .pill.clickable:hover { filter: brightness(1.18); }
+  .pill.clickable:active { transform: scale(0.97); }
   .pill.conn-pill { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; }
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); }
   .dot.offline { background: var(--amber); }
@@ -324,7 +328,8 @@
   }
   .gear-btn:hover { border-color: var(--blue); }
   .settings-drawer {
-    position: fixed; right: 14px; bottom: 64px; z-index: 35; width: 290px;
+    position: fixed; right: 14px; bottom: 64px; z-index: 35; width: 316px;
+    max-width: calc(100vw - 28px); max-height: calc(100dvh - 84px); overflow-y: auto;
     background: #191d29; border: 1px solid var(--border); border-radius: 10px;
     padding: 14px; box-shadow: 0 16px 40px rgba(0, 0, 0, 0.6);
     display: flex; flex-direction: column; gap: 10px;
@@ -333,11 +338,49 @@
   .drawer-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
   .drawer-row select, .drawer-row button {
     background: #0f121a; color: var(--text); border: 1px solid var(--border);
-    border-radius: 6px; padding: 7px 10px; font-size: 14px; cursor: pointer;
+    border-radius: 6px; padding: 7px 10px; font-size: 13.5px; cursor: pointer;
     touch-action: manipulation; -webkit-tap-highlight-color: transparent;
   }
+  .drawer-row select { max-width: 196px; }
   .drawer-btn-group { display: flex; gap: 6px; }
   .drawer-btn-group button { flex: 1; }
+  .drawer-divider { height: 1px; background: var(--border); opacity: 0.7; margin: 2px 0; }
+  .drawer-key-section {
+    display: flex; flex-direction: column; gap: 8px;
+    padding: 10px; border-radius: 8px;
+    background: rgba(15, 18, 26, 0.65); border: 1px solid rgba(71, 85, 105, 0.45);
+  }
+  .drawer-key-hdr {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .drawer-key-hdr .song-scope {
+    font-size: 11.5px; font-weight: 700; color: var(--sky);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .drawer-key-hdr .reset-key-btn {
+    background: rgba(245, 158, 11, 0.16); color: #fcd34d;
+    border: 1px solid rgba(245, 158, 11, 0.55); border-radius: 5px;
+    padding: 3px 8px; font-size: 11px; font-weight: 700; cursor: pointer; flex-shrink: 0;
+  }
+  .drawer-transpose-val {
+    min-width: 44px; text-align: center; font-weight: 800; font-size: 13.5px;
+  }
+  .drawer-transpose-val.active {
+    background: rgba(157, 78, 255, 0.24) !important;
+    border-color: rgba(157, 78, 255, 0.75) !important;
+    color: #e9d5ff !important;
+  }
+  .drawer-scope-group { display: flex; gap: 4px; }
+  .drawer-scope-group button {
+    padding: 5px 9px; font-size: 12px; font-weight: 700; color: var(--muted);
+  }
+  .drawer-scope-group button.active {
+    background: rgba(59, 130, 246, 0.25); border-color: rgba(59, 130, 246, 0.75); color: #bfdbfe;
+  }
+  .drawer-played-summary {
+    font-size: 11.5px; color: var(--muted); line-height: 1.3;
+  }
+  .drawer-played-summary strong { color: var(--text); }
 
   /* Preset Launcher / /views Landing Page */
   .launcher {
@@ -539,6 +582,7 @@
     <div class="song-pills">
       <span id="bpmPill" class="pill hidden">120 BPM</span>
       <span id="keyPill" class="pill key-pill hidden">Key: C</span>
+      <span id="transposePill" class="pill transpose-pill hidden">Trans +0</span>
       <span id="capoPill" class="pill capo-pill hidden">Capo 2</span>
       <span id="sigPill" class="pill hidden">4/4</span>
       <span class="pill conn-pill"><span id="connDot" class="dot offline"></span><span id="connText">Connecting</span></span>
@@ -621,23 +665,35 @@
       <option value="2">2 Columns</option>
     </select>
   </div>
-  <div id="capoRow" class="drawer-row">
-    <label for="capoSelect">Personal Capo</label>
-    <select id="capoSelect">
-      <option value="0">None (Concert)</option>
-      <option value="1">Capo 1</option>
-      <option value="2">Capo 2</option>
-      <option value="3">Capo 3</option>
-      <option value="4">Capo 4</option>
-      <option value="5">Capo 5</option>
-      <option value="6">Capo 6</option>
-      <option value="7">Capo 7</option>
-      <option value="8">Capo 8</option>
-      <option value="9">Capo 9</option>
-      <option value="10">Capo 10</option>
-      <option value="11">Capo 11</option>
-    </select>
+  <div id="keyAdjustSection" class="drawer-key-section">
+    <div class="drawer-key-hdr">
+      <span id="keyAdjustSongLabel" class="song-scope">Personal Key (This Device)</span>
+      <button id="resetKeyAdjustBtn" class="reset-key-btn hidden" title="Reset Capo &amp; Transpose to Concert Pitch">Reset</button>
+    </div>
+    <div id="capoRow" class="drawer-row">
+      <label for="capoSelect">Capo</label>
+      <select id="capoSelect">
+        <option value="0">None (Concert)</option>
+      </select>
+    </div>
+    <div id="transposeRow" class="drawer-row">
+      <label>Transpose</label>
+      <div class="drawer-btn-group">
+        <button id="transposeDownBtn" title="Transpose down 1 semitone">&minus;</button>
+        <button id="transposeResetBtn" class="drawer-transpose-val" title="Reset transpose to 0">0</button>
+        <button id="transposeUpBtn" title="Transpose up 1 semitone">+</button>
+      </div>
+    </div>
+    <div id="transposeScopeRow" class="drawer-row">
+      <label>Apply To</label>
+      <div class="drawer-scope-group">
+        <button id="transposeScopeSongBtn" class="active" title="Save transpose separately for each song">This Song</button>
+        <button id="transposeScopeAllBtn" title="Apply transpose to every song on this device (e.g. Bb/Eb instruments)">All Songs</button>
+      </div>
+    </div>
+    <div id="playedKeySummary" class="drawer-played-summary">Concert pitch — only affects this device.</div>
   </div>
+  <div class="drawer-divider"></div>
   <div class="drawer-row">
     <label>Text Size</label>
     <div class="drawer-btn-group">
@@ -674,6 +730,9 @@
   const SHARPS = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
   const FLATS  = ['C','Db','D','Eb','E','F','Gb','G','Ab','A','Bb','B'];
   const FLAT_KEYS = new Set(['F','Bb','Eb','Ab','Db','Gb','Cb','Dm','Gm','Cm','Fm','Bbm','Ebm']);
+  const GUITAR_OPEN_KEYS = new Set(['C','G','D','A','E','Am','Em','Dm']);
+  const MAJOR_FLAT_PCS = new Set([1, 3, 5, 8, 10]);     // Db, Eb, F, Ab, Bb
+  const MINOR_FLAT_PCS = new Set([0, 2, 3, 5, 7, 10]);  // Cm, Dm, Ebm, Fm, Gm, Bbm
 
   function noteToPc(tok) {
     if (!tok) return { pc: -1, len: 0 };
@@ -684,6 +743,34 @@
     if (tok.length >= 2 && tok[1] === '#') { pc = (pc + 1) % 12; len = 2; }
     else if (tok.length >= 2 && tok[1] === 'b') { pc = (pc + 11) % 12; len = 2; }
     return { pc, len };
+  }
+  function isMinorKeyName(key) {
+    const k = (key || '').trim();
+    return k.endsWith('m') && !k.toLowerCase().endsWith('dim') && !k.toLowerCase().endsWith('maj');
+  }
+  function computePlayedKey(concertKey, semitoneDelta) {
+    const raw = (concertKey || '').trim();
+    const info = noteToPc(raw);
+    if (info.pc < 0) return { keyName: raw, preferFlats: keyPrefersFlats(raw) };
+    const minor = isMinorKeyName(raw);
+    const shift = ((semitoneDelta % 12) + 12) % 12;
+    if (shift === 0) {
+      return { keyName: raw, preferFlats: keyPrefersFlats(raw) };
+    }
+    const targetPc = (info.pc + shift) % 12;
+    const preferFlats = minor ? MINOR_FLAT_PCS.has(targetPc) : MAJOR_FLAT_PCS.has(targetPc);
+    const root = transposeNoteName(targetPc, preferFlats);
+    return { keyName: root + (minor ? 'm' : ''), preferFlats };
+  }
+  function formatSignedSemitones(n) {
+    const v = parseInt(n || 0, 10) || 0;
+    return v > 0 ? ('+' + v) : String(v);
+  }
+  function normalizeSongPrefKey(title, artist) {
+    const t = String(title || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    const a = String(artist || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    if (!t) return '';
+    return a ? (t + '|' + a) : t;
   }
   function semitonesBetween(fromKey, toKey) {
     const a = noteToPc((fromKey || '').trim());
@@ -919,6 +1006,77 @@
     return ['both', 'lyrics', 'chords'];
   }
 
+  function getDrawerTargetSong(cfg) {
+    if (cfg && cfg.sheetMode) {
+      const items = getSheetSongsList();
+      if (items.length > 0) {
+        const idx = Math.max(0, Math.min(items.length - 1, currentSheetIndex));
+        const it = items[idx];
+        return {
+          title: it.title || '',
+          artist: it.artist || '',
+          concertKey: it.key || it.chordBaseKey || ''
+        };
+      }
+    }
+    const liveKey = (tickData && tickData.key) ? tickData.key : ((songData && songData.key) ? songData.key : '');
+    return {
+      title: (songData && songData.title) ? songData.title : '',
+      artist: (songData && songData.artist) ? songData.artist : '',
+      concertKey: liveKey
+    };
+  }
+
+  function getPersonalKeyAdjustment(cfg, title, artist) {
+    const locked = !cfg || !!cfg.lockViewerControls;
+    const allowKeyAdjust = !locked && (!!cfg.showLyricsChords || !!cfg.sheetMode) && cfg.chordMode !== 'lyrics';
+    if (!allowKeyAdjust) {
+      return { capo: 0, transpose: 0, transposeScope: 'song', personalShift: 0, allowKeyAdjust: false };
+    }
+    const songOffsets = (localPrefs.songOffsets && typeof localPrefs.songOffsets === 'object') ? localPrefs.songOffsets : {};
+    const sk = normalizeSongPrefKey(title, artist);
+    const entry = (sk && songOffsets[sk]) ? songOffsets[sk] : null;
+    const legacyCapo = parseInt(localPrefs.capo || '0', 10) || 0;
+    const rawCapo = (entry && typeof entry.capo === 'number') ? entry.capo : legacyCapo;
+    const capo = Math.max(0, Math.min(11, parseInt(rawCapo || '0', 10) || 0));
+
+    const transposeScope = (localPrefs.transposeScope === 'all') ? 'all' : 'song';
+    const rawTrans = (transposeScope === 'all')
+      ? (parseInt(localPrefs.globalTranspose || '0', 10) || 0)
+      : ((entry && typeof entry.transpose === 'number') ? entry.transpose : 0);
+    const transpose = Math.max(-5, Math.min(6, parseInt(rawTrans || '0', 10) || 0));
+
+    return {
+      capo,
+      transpose,
+      transposeScope,
+      personalShift: transpose - capo,
+      allowKeyAdjust: true
+    };
+  }
+
+  function ensureSongOffsetEntry(title, artist) {
+    const sk = normalizeSongPrefKey(title, artist);
+    if (!sk) return null;
+    if (!localPrefs.songOffsets || typeof localPrefs.songOffsets !== 'object') {
+      localPrefs.songOffsets = {};
+    }
+    if (!localPrefs.songOffsets[sk] || typeof localPrefs.songOffsets[sk] !== 'object') {
+      localPrefs.songOffsets[sk] = {};
+    }
+    return localPrefs.songOffsets[sk];
+  }
+
+  function openKeyAdjustDrawerForCurrentSong() {
+    const preset = getActivePreset();
+    if (!preset || preset.lockViewerControls) return;
+    const cfg = effectiveConfig(preset);
+    if ((!preset.showLyricsChords && !preset.sheetMode) || cfg.chordMode === 'lyrics') return;
+    syncDrawerOptions(preset, cfg);
+    const drawer = document.getElementById('settingsDrawer');
+    if (drawer) drawer.classList.remove('hidden');
+  }
+
   function effectiveConfig(preset) {
     if (!preset) return null;
     const locked = !!preset.lockViewerControls;
@@ -927,19 +1085,48 @@
     const chordMode = (!locked && localPrefs.chordMode && allowed.includes(localPrefs.chordMode))
       ? localPrefs.chordMode
       : baseMode;
-    const allowCapo = !locked && (!!preset.showLyricsChords || !!preset.sheetMode) && chordMode !== 'lyrics';
     const rawCols = (!locked && (localPrefs.sheetCols === '1' || localPrefs.sheetCols === '2' || localPrefs.sheetCols === 'auto'))
       ? localPrefs.sheetCols
       : 'auto';
-    return {
+    const cfg = {
       ...preset,
       sheetMode: !!preset.sheetMode,
       chordMode,
       sheetCols: rawCols,
-      capo: allowCapo ? (parseInt(localPrefs.capo || '0', 10) || 0) : 0,
       fontScale: locked ? 1.0 : (parseFloat(localPrefs.fontScale || '1.0') || 1.0),
       lineSpacing: locked ? 1.0 : (parseFloat(localPrefs.lineSpacing || '1.0') || 1.0)
     };
+    const target = getDrawerTargetSong(cfg);
+    const adj = getPersonalKeyAdjustment(cfg, target.title, target.artist);
+    cfg.capo = adj.capo;
+    cfg.transpose = adj.transpose;
+    cfg.transposeScope = adj.transposeScope;
+    cfg.personalShift = adj.personalShift;
+    cfg.allowKeyAdjust = adj.allowKeyAdjust;
+    return cfg;
+  }
+
+  function populateCapoSelectOptions(capoSel, concertKey, transpose) {
+    const baseTransposed = computePlayedKey(concertKey || '', transpose || 0);
+    const baseKey = baseTransposed.keyName || (concertKey || '');
+    const cacheKey = `${baseKey}|${transpose || 0}`;
+    if (capoSel.dataset.capoKey === cacheKey && capoSel.options.length === 12) return;
+    capoSel.dataset.capoKey = cacheKey;
+    capoSel.innerHTML = '';
+    for (let fret = 0; fret <= 11; fret++) {
+      const opt = document.createElement('option');
+      opt.value = String(fret);
+      if (fret === 0) {
+        opt.textContent = baseKey ? `None (${baseKey})` : 'None (Concert)';
+      } else if (baseKey) {
+        const played = computePlayedKey(baseKey, -fret).keyName;
+        const star = GUITAR_OPEN_KEYS.has(played) ? ' \u2605' : '';
+        opt.textContent = `Capo ${fret} (${played})${star}`;
+      } else {
+        opt.textContent = `Capo ${fret}`;
+      }
+      capoSel.appendChild(opt);
+    }
   }
 
   function syncDrawerOptions(preset, cfg) {
@@ -947,8 +1134,14 @@
     const modeSel = document.getElementById('chordModeSelect');
     const colsRow = document.getElementById('sheetColsRow');
     const colsSel = document.getElementById('sheetColsSelect');
-    const capoRow = document.getElementById('capoRow');
+    const keySection = document.getElementById('keyAdjustSection');
+    const songLbl = document.getElementById('keyAdjustSongLabel');
+    const resetKeyBtn = document.getElementById('resetKeyAdjustBtn');
     const capoSel = document.getElementById('capoSelect');
+    const transResetBtn = document.getElementById('transposeResetBtn');
+    const scopeSongBtn = document.getElementById('transposeScopeSongBtn');
+    const scopeAllBtn = document.getElementById('transposeScopeAllBtn');
+    const playedSummary = document.getElementById('playedKeySummary');
     const spacingRow = document.getElementById('lineSpacingRow');
 
     const allowed = allowedChordModes(preset);
@@ -978,10 +1171,49 @@
       }
     }
 
-    const showCapo = (!!preset.showLyricsChords || !!preset.sheetMode) && cfg.chordMode !== 'lyrics';
-    capoRow.classList.toggle('hidden', !showCapo);
-    if (showCapo) {
-      capoSel.value = String(cfg.capo || 0);
+    const showKeyAdjust = (!!preset.showLyricsChords || !!preset.sheetMode) && cfg.chordMode !== 'lyrics';
+    if (keySection) keySection.classList.toggle('hidden', !showKeyAdjust);
+    if (showKeyAdjust) {
+      const target = getDrawerTargetSong(cfg);
+      const adj = getPersonalKeyAdjustment(cfg, target.title, target.artist);
+      if (songLbl) {
+        songLbl.textContent = target.title
+          ? (`Key for: ${target.title}`)
+          : 'Personal Key (This Device)';
+      }
+      if (capoSel) {
+        populateCapoSelectOptions(capoSel, target.concertKey, adj.transpose);
+        capoSel.value = String(adj.capo);
+      }
+      if (transResetBtn) {
+        transResetBtn.textContent = formatSignedSemitones(adj.transpose);
+        transResetBtn.classList.toggle('active', adj.transpose !== 0);
+      }
+      if (scopeSongBtn && scopeAllBtn) {
+        scopeSongBtn.classList.toggle('active', adj.transposeScope !== 'all');
+        scopeAllBtn.classList.toggle('active', adj.transposeScope === 'all');
+      }
+      const hasOffset = (adj.capo !== 0 || adj.transpose !== 0);
+      if (resetKeyBtn) {
+        resetKeyBtn.classList.toggle('hidden', !hasOffset);
+      }
+      if (playedSummary) {
+        if (!target.concertKey) {
+          playedSummary.textContent = hasOffset
+            ? `Personal offset active (only affects this device).`
+            : `Concert pitch — only affects this device.`;
+        } else if (!hasOffset) {
+          playedSummary.innerHTML = `Concert key: <strong>${esc(target.concertKey)}</strong> (only affects this device)`;
+        } else {
+          const played = computePlayedKey(target.concertKey, adj.personalShift).keyName;
+          const parts = [];
+          if (adj.transpose !== 0) {
+            parts.push(`Transpose ${formatSignedSemitones(adj.transpose)}${adj.transposeScope === 'all' ? ' [All]' : ''}`);
+          }
+          if (adj.capo > 0) parts.push(`Capo ${adj.capo}`);
+          playedSummary.innerHTML = `Playing shapes in <strong>${esc(played)}</strong> (Concert ${esc(target.concertKey)} · ${esc(parts.join(', '))})`;
+        }
+      }
     }
     if (spacingRow) {
       spacingRow.classList.toggle('hidden', !preset.showLyricsChords && !preset.sheetMode);
@@ -1124,16 +1356,34 @@
     bpmEl.classList.toggle('hidden', !liveBpm);
 
     const keyEl = document.getElementById('keyPill');
+    const transEl = document.getElementById('transposePill');
+    const capoEl = document.getElementById('capoPill');
+    const adj = getPersonalKeyAdjustment(cfg, songData.title || '', songData.artist || '');
+
     keyEl.textContent = 'Key: ' + liveKey;
     keyEl.classList.toggle('hidden', !liveKey);
+    keyEl.classList.toggle('clickable', adj.allowKeyAdjust);
+    keyEl.title = adj.allowKeyAdjust ? 'Tap to set personal Capo / Transpose on this device' : '';
 
-    const capoEl = document.getElementById('capoPill');
-    if (cfg.capo > 0 && liveKey && cfg.chordMode !== 'lyrics') {
-      const kInfo = noteToPc(liveKey);
-      const minor = liveKey.endsWith('m') ? 'm' : '';
-      const playKey = kInfo.pc >= 0 ? (transposeNoteName(kInfo.pc - cfg.capo, false) + minor) : '';
-      capoEl.textContent = playKey ? `Capo ${cfg.capo} (${playKey})` : `Capo ${cfg.capo}`;
+    if (transEl) {
+      if (adj.allowKeyAdjust && adj.transpose !== 0 && liveKey) {
+        const transKey = computePlayedKey(liveKey, adj.transpose).keyName;
+        const scopeTag = (adj.transposeScope === 'all') ? ' All' : '';
+        transEl.textContent = `Trans ${formatSignedSemitones(adj.transpose)} (${transKey})${scopeTag}`;
+        transEl.classList.remove('hidden');
+        transEl.classList.add('clickable');
+        transEl.title = 'Personal Transpose (this device only) — tap to adjust';
+      } else {
+        transEl.classList.add('hidden');
+      }
+    }
+
+    if (adj.allowKeyAdjust && adj.capo > 0 && liveKey) {
+      const playKey = computePlayedKey(liveKey, adj.personalShift).keyName;
+      capoEl.textContent = playKey ? `Capo ${adj.capo} (${playKey})` : `Capo ${adj.capo}`;
       capoEl.classList.remove('hidden');
+      capoEl.classList.add('clickable');
+      capoEl.title = 'Personal Capo (this device only) — tap to adjust';
     } else {
       capoEl.classList.add('hidden');
     }
@@ -1282,11 +1532,12 @@
     const items = getSheetSongsList();
     const parts = [
       cfg.chordMode || 'both',
-      String(cfg.capo || 0),
       cfg.sheetCols || 'auto',
+      cfg.lockViewerControls ? 'L' : 'U',
       songData ? (songData.setlistName || '') : ''
     ];
     for (const it of items) {
+      const adj = getPersonalKeyAdjustment(cfg, it.title || '', it.artist || '');
       parts.push([
         it.title || '',
         it.artist || '',
@@ -1295,6 +1546,9 @@
         it.timeSignature || '',
         it.chordBaseKey || '',
         it.printColumns || -1,
+        adj.capo,
+        adj.transpose,
+        adj.transposeScope,
         (it.flowSteps || []).join(','),
         (it.sheetSections || []).map(s => (s.header || '') + ':' + (s.lines || []).length).join(';')
       ].join('|'));
@@ -1323,6 +1577,8 @@
     deck.dataset.setlistName = nextSetlistName;
 
     const prevIndex = currentSheetIndex;
+    const savedScrollTop = deck.scrollTop;
+    const setlistChanged = !sheetsInitializedForSetlist || prevSetlistName !== nextSetlistName || prevCount === 0;
     deck.innerHTML = '';
     sheetPages = [];
 
@@ -1335,7 +1591,6 @@
     }
 
     const mode = cfg.chordMode || 'both';
-    const personalCapo = cfg.capo || 0;
 
     items.forEach((item, idx) => {
       const pageEl = document.createElement('section');
@@ -1344,18 +1599,26 @@
 
       const chartKey = item.chordBaseKey || item.key || 'C';
       const songKey = item.key || chartKey;
-      const totalShift = semitonesBetween(chartKey, songKey) - personalCapo;
-      const preferFlats = personalCapo > 0 ? false : keyPrefersFlats(songKey);
+      const adj = getPersonalKeyAdjustment(cfg, item.title || '', item.artist || '');
+      const totalShift = semitonesBetween(chartKey, songKey) + adj.personalShift;
+      const playedInfo = computePlayedKey(songKey, adj.personalShift);
+      const preferFlats = playedInfo.preferFlats;
 
       // Compact Dark Song Header (mirrors Printable Set header in dark stage palette)
       const hdr = document.createElement('div');
       hdr.className = 'sheet-header';
+      const clickCls = adj.allowKeyAdjust ? ' clickable' : '';
+      const clickTip = adj.allowKeyAdjust ? ' title="Tap to set personal Capo / Transpose for this song"' : '';
+      let transHtml = '';
+      if (adj.allowKeyAdjust && adj.transpose !== 0 && songKey) {
+        const transKey = computePlayedKey(songKey, adj.transpose).keyName;
+        const scopeTag = (adj.transposeScope === 'all') ? ' All' : '';
+        transHtml = `<span class="pill transpose-pill${clickCls}" data-key-trigger="${idx}"${clickTip}>${esc(`Trans ${formatSignedSemitones(adj.transpose)} (${transKey})${scopeTag}`)}</span>`;
+      }
       let capoHtml = '';
-      if (personalCapo > 0 && songKey && mode !== 'lyrics') {
-        const kInfo = noteToPc(songKey);
-        const minor = songKey.endsWith('m') ? 'm' : '';
-        const playKey = kInfo.pc >= 0 ? (transposeNoteName(kInfo.pc - personalCapo, false) + minor) : '';
-        capoHtml = `<span class="pill capo-pill">${esc(playKey ? `Capo ${personalCapo} (${playKey})` : `Capo ${personalCapo}`)}</span>`;
+      if (adj.allowKeyAdjust && adj.capo > 0 && songKey) {
+        const playKey = playedInfo.keyName;
+        capoHtml = `<span class="pill capo-pill${clickCls}" data-key-trigger="${idx}"${clickTip}>${esc(playKey ? `Capo ${adj.capo} (${playKey})` : `Capo ${adj.capo}`)}</span>`;
       }
       const isLive = songData && idx === songData.activeSetlistIndex;
       hdr.innerHTML =
@@ -1369,10 +1632,21 @@
         `<div class="sheet-pills">` +
           `<span class="pill live-now-pill${isLive ? '' : ' hidden'}">LIVE</span>` +
           (item.tempo ? `<span class="pill">${esc(item.tempo)} BPM</span>` : '') +
-          (songKey ? `<span class="pill key-pill">Key: ${esc(songKey)}</span>` : '') +
+          (songKey ? `<span class="pill key-pill${clickCls}" data-key-trigger="${idx}"${clickTip}>Key: ${esc(songKey)}</span>` : '') +
+          transHtml +
           capoHtml +
           (item.timeSignature ? `<span class="pill">${esc(item.timeSignature)}</span>` : '') +
         `</div>`;
+      if (adj.allowKeyAdjust) {
+        hdr.querySelectorAll('[data-key-trigger]').forEach((el) => {
+          el.onclick = (ev) => {
+            ev.stopPropagation();
+            currentSheetIndex = idx;
+            updateSheetsLiveBadges();
+            openKeyAdjustDrawerForCurrentSong();
+          };
+        });
+      }
       pageEl.appendChild(hdr);
 
       // Flow Roadmap strip (mirrors Printable View's Flow: strip)
@@ -1435,13 +1709,16 @@
     });
 
     // On very first entry or switching to a different setlist, start at the active song (or song 0).
-    // Thereafter, stay at the user's manual position (never hijack scroll!).
-    const setlistChanged = !sheetsInitializedForSetlist || prevSetlistName !== nextSetlistName || prevCount === 0;
+    // Thereafter, preserve exact manual scroll position (so tweaking Capo/Transpose never hijacks scroll!).
     sheetsInitializedForSetlist = true;
-    const targetIdx = setlistChanged
-      ? Math.max(0, Math.min(sheetPages.length - 1, (songData && songData.activeSetlistIndex >= 0) ? songData.activeSetlistIndex : 0))
-      : Math.max(0, Math.min(sheetPages.length - 1, prevIndex));
-    scrollToSheetSong(targetIdx, false);
+    if (setlistChanged) {
+      const targetIdx = Math.max(0, Math.min(sheetPages.length - 1, (songData && songData.activeSetlistIndex >= 0) ? songData.activeSetlistIndex : 0));
+      scrollToSheetSong(targetIdx, false);
+    } else {
+      currentSheetIndex = Math.max(0, Math.min(sheetPages.length - 1, prevIndex));
+      deck.scrollTop = savedScrollTop;
+      updateSheetsPagerUi();
+    }
     updateSheetsLiveBadges();
   }
 
@@ -1625,8 +1902,9 @@
 
     const chartKey = songData.chordBaseKey || songData.key || 'C';
     const liveKey = (tickData && tickData.key) ? tickData.key : (songData.key || chartKey);
-    const totalShift = semitonesBetween(chartKey, liveKey) - (cfg.capo || 0);
-    const preferFlats = cfg.capo > 0 ? false : keyPrefersFlats(liveKey);
+    const adj = getPersonalKeyAdjustment(cfg, songData.title || '', songData.artist || '');
+    const totalShift = semitonesBetween(chartKey, liveKey) + adj.personalShift;
+    const preferFlats = computePlayedKey(liveKey, adj.personalShift).preferFlats;
     const mode = cfg.chordMode || 'both';
 
     songData.chordBlocks.forEach((blk, idx) => {
@@ -1758,10 +2036,12 @@
     if (!tickData) return;
 
     // Update header key/bpm if changed live
-    const curRenderKey = `${tickData.key}|${tickData.tempo}|${cfg.chordMode}|${cfg.capo}|${cfg.fontSize}|${cfg.fontScale}`;
+    const curRenderKey = `${tickData.key}|${tickData.tempo}|${cfg.chordMode}|${cfg.capo}|${cfg.transpose}|${cfg.transposeScope}|${cfg.fontSize}|${cfg.fontScale}`;
     if (curRenderKey !== lastRenderKey) {
       lastRenderKey = curRenderKey;
       renderHeaderAndSetlist(cfg);
+      const activePreset = getActivePreset();
+      if (activePreset) syncDrawerOptions(activePreset, cfg);
       if (songData) buildTeleprompterDom(cfg);
     }
 
@@ -2186,6 +2466,10 @@
         if (nextIdx !== currentSheetIndex) {
           currentSheetIndex = nextIdx;
           updateSheetsLiveBadges();
+          const preset = getActivePreset();
+          if (preset && preset.sheetMode) {
+            syncDrawerOptions(preset, effectiveConfig(preset));
+          }
         }
       }, { passive: true });
     }
@@ -2201,10 +2485,35 @@
     };
   })();
 
-  // Wire viewer settings drawer
-  document.getElementById('gearBtn').onclick = () => {
-    document.getElementById('settingsDrawer').classList.toggle('hidden');
+  // Wire viewer settings drawer & clickable key/capo/transpose header pills
+  document.getElementById('gearBtn').onclick = (e) => {
+    e.stopPropagation();
+    const drawer = document.getElementById('settingsDrawer');
+    const willOpen = drawer.classList.contains('hidden');
+    if (willOpen) {
+      const preset = getActivePreset();
+      if (preset) syncDrawerOptions(preset, effectiveConfig(preset));
+    }
+    drawer.classList.toggle('hidden');
   };
+  document.addEventListener('click', (e) => {
+    const drawer = document.getElementById('settingsDrawer');
+    const gear = document.getElementById('gearBtn');
+    if (!drawer || drawer.classList.contains('hidden')) return;
+    if (drawer.contains(e.target) || (gear && gear.contains(e.target))) return;
+    if (e.target && e.target.closest && e.target.closest('.pill.clickable')) return;
+    drawer.classList.add('hidden');
+  });
+  ['keyPill', 'transposePill', 'capoPill'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.onclick = (e) => {
+        if (!el.classList.contains('clickable')) return;
+        e.stopPropagation();
+        openKeyAdjustDrawerForCurrentSong();
+      };
+    }
+  });
   document.getElementById('chordModeSelect').onchange = (e) => {
     localPrefs.chordMode = e.target.value;
     saveLocalPrefs();
@@ -2219,9 +2528,83 @@
       applyPresetAndRender(false);
     };
   }
-  document.getElementById('capoSelect').value = String(localPrefs.capo || 0);
+  function setPersonalCapoForCurrentSong(fret) {
+    const preset = getActivePreset();
+    const cfg = preset ? effectiveConfig(preset) : null;
+    const target = getDrawerTargetSong(cfg);
+    const clamped = Math.max(0, Math.min(11, parseInt(fret || '0', 10) || 0));
+    const entry = ensureSongOffsetEntry(target.title, target.artist);
+    if (entry) {
+      entry.capo = clamped;
+    } else {
+      localPrefs.capo = clamped;
+    }
+    saveLocalPrefs();
+    applyPresetAndRender(true);
+  }
+  function stepPersonalTranspose(delta) {
+    const preset = getActivePreset();
+    if (!preset) return;
+    const cfg = effectiveConfig(preset);
+    const target = getDrawerTargetSong(cfg);
+    const adj = getPersonalKeyAdjustment(cfg, target.title, target.artist);
+    const next = Math.max(-5, Math.min(6, adj.transpose + delta));
+    if (adj.transposeScope === 'all') {
+      localPrefs.globalTranspose = next;
+    } else {
+      const entry = ensureSongOffsetEntry(target.title, target.artist);
+      if (entry) entry.transpose = next;
+      else localPrefs.globalTranspose = next;
+    }
+    saveLocalPrefs();
+    applyPresetAndRender(true);
+  }
+  function resetPersonalTranspose() {
+    const preset = getActivePreset();
+    if (!preset) return;
+    const cfg = effectiveConfig(preset);
+    const target = getDrawerTargetSong(cfg);
+    const adj = getPersonalKeyAdjustment(cfg, target.title, target.artist);
+    if (adj.transposeScope === 'all') {
+      localPrefs.globalTranspose = 0;
+    } else {
+      const entry = ensureSongOffsetEntry(target.title, target.artist);
+      if (entry) entry.transpose = 0;
+    }
+    saveLocalPrefs();
+    applyPresetAndRender(true);
+  }
   document.getElementById('capoSelect').onchange = (e) => {
-    localPrefs.capo = parseInt(e.target.value, 10) || 0;
+    setPersonalCapoForCurrentSong(parseInt(e.target.value, 10) || 0);
+  };
+  document.getElementById('transposeDownBtn').onclick = () => stepPersonalTranspose(-1);
+  document.getElementById('transposeUpBtn').onclick = () => stepPersonalTranspose(1);
+  document.getElementById('transposeResetBtn').onclick = () => resetPersonalTranspose();
+  document.getElementById('transposeScopeSongBtn').onclick = () => {
+    localPrefs.transposeScope = 'song';
+    saveLocalPrefs();
+    applyPresetAndRender(true);
+  };
+  document.getElementById('transposeScopeAllBtn').onclick = () => {
+    localPrefs.transposeScope = 'all';
+    saveLocalPrefs();
+    applyPresetAndRender(true);
+  };
+  document.getElementById('resetKeyAdjustBtn').onclick = () => {
+    const preset = getActivePreset();
+    if (!preset) return;
+    const cfg = effectiveConfig(preset);
+    const target = getDrawerTargetSong(cfg);
+    const adj = getPersonalKeyAdjustment(cfg, target.title, target.artist);
+    const entry = ensureSongOffsetEntry(target.title, target.artist);
+    if (entry) {
+      entry.capo = 0;
+      entry.transpose = 0;
+    }
+    delete localPrefs.capo;
+    if (adj.transposeScope === 'all') {
+      localPrefs.globalTranspose = 0;
+    }
     saveLocalPrefs();
     applyPresetAndRender(true);
   };
@@ -2239,12 +2622,8 @@
   };
   document.getElementById('fontResetBtn').onclick = () => {
     delete localPrefs.fontScale;
-    delete localPrefs.lineSpacing;
-    delete localPrefs.chordMode;
-    delete localPrefs.sheetCols;
-    delete localPrefs.capo;
     saveLocalPrefs();
-    applyPresetAndRender(true);
+    applyPresetAndRender(false);
     requestAnimationFrame(measureTeleprompterBoundaries);
   };
   document.getElementById('spacingDownBtn').onclick = () => {
