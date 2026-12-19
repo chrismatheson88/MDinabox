@@ -75,8 +75,9 @@ enum class ControlAction : int {
     VolumeTrack5 = 52,
     VolumeTrack6 = 53,
     GoToClick = 54,
+    ToggleAmbientPad = 55,
 
-    Count = 55
+    Count = 56
 };
 
 struct ControlActionMeta {
@@ -154,7 +155,8 @@ inline const std::array<ControlActionMeta, static_cast<size_t>(ControlAction::Co
         { ControlAction::VolumeTrack4,        "vol_track_4",     "Fader: Track 4 Volume",    "", "MIDI CC Volume Faders", false, true },
         { ControlAction::VolumeTrack5,        "vol_track_5",     "Fader: Track 5 Volume",    "", "MIDI CC Volume Faders", false, true },
         { ControlAction::VolumeTrack6,        "vol_track_6",     "Fader: Track 6 Volume",    "", "MIDI CC Volume Faders", false, true },
-        { ControlAction::GoToClick,           "go_to_click",     "Go to Click (Revert)",     "", "Transport & Arrangement", false, false }
+        { ControlAction::GoToClick,           "go_to_click",     "Go to Click (Revert)",     "", "Transport & Arrangement", false, false },
+        { ControlAction::ToggleAmbientPad,    "toggle_pad",      "Toggle Ambient Pad",       "", "Transport & Arrangement", false, false }
     }};
     return kMeta;
 }

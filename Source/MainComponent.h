@@ -37,6 +37,7 @@ public:
     OpenSetView* getOpenSetView() { return openSetView_.get(); }
     LibraryView* getLibraryView() { return libraryView_.get(); }
     SettingsView* getSettingsView() { return settingsView_.get(); }
+    TransportComponent* getTransport() { return transport_.get(); }
     StageDisplayServer* getStageDisplayServer() { return stageDisplayServer_.get(); }
     OnboardingTourOverlay* getTourOverlay() { return tourOverlay_.get(); }
     int getAnnouncementCount() const { return songAnnouncementCount_; }

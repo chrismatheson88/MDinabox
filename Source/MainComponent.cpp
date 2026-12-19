@@ -817,11 +817,65 @@ MainComponent::MainComponent(const std::string& dbPathOverride, bool headless) {
         db_->setAppSetting("ui.live_chord_display_mode", val);
     };
     {
-        const bool expanded = db_->getAppSetting("ui.live_lyrics_panel_expanded", "1") != "0";
-        transport_->setLyricsPanelExpanded(expanded, false);
+        const std::string savedTab = db_->getAppSetting("ui.live_right_drawer_tab", "");
+        if (savedTab == "pads") {
+            transport_->setActiveRightDrawer(TransportComponent::RightDrawerTab::Pads, false);
+        } else if (savedTab == "none") {
+            transport_->setActiveRightDrawer(TransportComponent::RightDrawerTab::None, false);
+        } else if (savedTab == "lyrics") {
+            transport_->setActiveRightDrawer(TransportComponent::RightDrawerTab::Lyrics, false);
+        } else {
+            const bool expanded = db_->getAppSetting("ui.live_lyrics_panel_expanded", "1") != "0";
+            transport_->setLyricsPanelExpanded(expanded, false);
+        }
     }
-    transport_->onLyricsPanelExpandedChanged = [this](bool expanded) {
-        db_->setAppSetting("ui.live_lyrics_panel_expanded", expanded ? "1" : "0");
+    transport_->onRightDrawerChanged = [this](TransportComponent::RightDrawerTab tab) {
+        const char* val = "none";
+        if (tab == TransportComponent::RightDrawerTab::Lyrics) val = "lyrics";
+        else if (tab == TransportComponent::RightDrawerTab::Pads) val = "pads";
+        db_->setAppSetting("ui.live_right_drawer_tab", val);
+        db_->setAppSetting("ui.live_lyrics_panel_expanded",
+                           tab == TransportComponent::RightDrawerTab::Lyrics ? "1" : "0");
+    };
+    {
+        auto& pad = transport_->getAmbientPadPanel();
+        auto parseFloatSetting = [&](const char* key, float defVal) {
+            try {
+                const std::string s = db_->getAppSetting(key, "");
+                return s.empty() ? defVal : std::stof(s);
+            } catch (...) {
+                return defVal;
+            }
+        };
+        auto parseIntSetting = [&](const char* key, int defVal) {
+            try {
+                const std::string s = db_->getAppSetting(key, "");
+                return s.empty() ? defVal : std::stoi(s);
+            } catch (...) {
+                return defVal;
+            }
+        };
+        pad.setPadGain(parseFloatSetting("audio.pad_gain", 0.65f), false);
+        pad.setPadTone(parseFloatSetting("audio.pad_tone", 0.45f), false);
+        pad.setPadPreset(clampAmbientPadPreset(parseIntSetting("audio.pad_preset", 0)), false);
+        pad.setPadFadeSeconds(parseFloatSetting("audio.pad_fade_seconds", 3.0f), false);
+        pad.setFollowSongKey(db_->getAppSetting("audio.pad_follow_song_key", "1") != "0", false);
+        pad.setPadOutputRouting(parseIntSetting("audio.pad_channel", 1),
+                                db_->getAppSetting("audio.pad_stereo", "0") == "1",
+                                false);
+        transport_->setPadAutoStart(db_->getAppSetting("audio.pad_auto_start", "0") == "1", false);
+    }
+    transport_->onAmbientPadSettingsChanged = [this]() {
+        if (!db_ || !transport_) return;
+        const auto& pad = transport_->getAmbientPadPanel();
+        db_->setAppSetting("audio.pad_gain", std::to_string(pad.getPadGain()));
+        db_->setAppSetting("audio.pad_tone", std::to_string(pad.getPadTone()));
+        db_->setAppSetting("audio.pad_preset", std::to_string(static_cast<int>(pad.getPadPreset())));
+        db_->setAppSetting("audio.pad_fade_seconds", std::to_string(pad.getPadFadeSeconds()));
+        db_->setAppSetting("audio.pad_follow_song_key", pad.isFollowingSongKey() ? "1" : "0");
+        db_->setAppSetting("audio.pad_channel", std::to_string(pad.getPadOutputChannel()));
+        db_->setAppSetting("audio.pad_stereo", pad.isPadStereoOutput() ? "1" : "0");
+        db_->setAppSetting("audio.pad_auto_start", transport_->isPadAutoStart() ? "1" : "0");
     };
     syncShortcutHints();
     updateHardwareStatusPills();
@@ -1300,6 +1354,9 @@ void MainComponent::executeControlAction(ControlAction action) {
         case ControlAction::GoToClick:
             audioEngine_->toggleGoToClick();
             break;
+        case ControlAction::ToggleAmbientPad:
+            if (transport_) transport_->toggleAmbientPad();
+            break;
         case ControlAction::TempoUp:
             if (transport_) transport_->nudgeTempo(1);
             break;
@@ -1671,8 +1728,8 @@ void MainComponent::startGuidedTour() {
         "MDinabox is organized around three main tabs at the top:\n"
         "- Song Library: manage your songs, arrangements, stems, and ChordPro charts.\n"
         "- Play Live: build setlists and run backing tracks, click, guide, and live lyrics on stage.\n"
-        "- Settings: configure audio outputs, storage, MIDI/shortcuts, and LAN Stage Display.",
-        "Use Next / Back (or Left / Right arrow keys) to step through the tour, or press Esc anytime.",
+        "- Settings: configure audio outputs, storage, MIDI Clock/shortcuts, and LAN Stage Display.",
+        "Click the Audio, MIDI, or Stage Display status pills on the right of the header anytime to jump straight to that Settings tab. Use Next / Back (or Left / Right) to step through this tour.",
         AppTheme::primaryBlue,
         [this]() { switchView(ActiveView::Library); },
         [this]() {
@@ -1701,7 +1758,7 @@ void MainComponent::startGuidedTour() {
         "Song Details",
         "Edit the song's Title, Artist, default Tempo (with Tap tempo), Key, Time Signature, and Notes here. "
         "Every edit auto-saves automatically - there is no manual Save button to forget - and Delete Song sits at the bottom right.",
-        "These values act as defaults when creating a new arrangement or running a song in Click Loop mode.",
+        "These values act as defaults for new arrangements and Click Loop mode, and your song Note is automatically copied as the starting set note whenever you add the song to a setlist.",
         AppTheme::tabLibraryAccent,
         [this]() { switchView(ActiveView::Library); },
         [this, toLocal]() {
@@ -1712,10 +1769,9 @@ void MainComponent::startGuidedTour() {
     // 4. Arrangements (Library)
     steps.push_back({
         "Arrangements",
-        "One song can hold multiple arrangements (e.g. Full Band, Acoustic, or click/guide-only). "
-        "Click Add Arrangement or Edit Arrangement to import a folder of WAV/FLAC/MP3/M4A stems, extract 4 or 6 stems from YouTube, "
-        "build Track Sections (including auto-looping Pre Song + Count), add a Tempo Map, and align Beat 1 in Beat Grid.",
-        "Inside Edit Arrangement, section changes apply live with inline Duplicate/Delete buttons, and you can copy sections from another arrangement or ChordPro.",
+        "One song can hold multiple arrangements (e.g. Full Band, Acoustic, or click/guide-only), with Add, Duplicate, Edit, and Delete buttons. "
+        "Import WAV/FLAC/MP3/M4A stems or extract 4/6 stems from YouTube, build Track Sections (with spoken Direction cues, sticky 8ths/16ths clicks, MIDI cues, and Pre Song + Count), program Tempo & Meter changes, and align Beat 1 in Beat Grid.",
+        "Inside Edit Arrangement, section edits apply live immediately, and you can also open the Arrangement Editor straight from Play Live via the Edit button next to Arrangement.",
         AppTheme::tabLibraryAccent,
         [this]() { switchView(ActiveView::Library); },
         [this, toLocal]() {
@@ -1741,8 +1797,8 @@ void MainComponent::startGuidedTour() {
     steps.push_back({
         "Set & Songs",
         "The Play Live sidebar is split into SET (switch sets, pick a combined date & time via the calendar icon, New Set, Copy Set, Delete Set, or Print Chord Sheets) "
-        "and SONGS (drag rows to reorder, click the x button on the right of a row to remove, or add songs from the searchable bar at the bottom without interrupting playback).",
-        "Songs with set-local Tempo, Key, or Time edits display an amber * here without changing your Library defaults.",
+        "and SONGS (drag rows to reorder, click x on the right of a row to remove, or add songs from the searchable bar at the bottom without interrupting playback).",
+        "Click the amber NOTE pill beside the song title to edit set-specific MD notes (pushed live to Stage Display) without changing your Library note. Set-local Tempo/Key/Time edits show an amber *.",
         AppTheme::tabLiveAccent,
         [this]() { switchView(ActiveView::OpenSet); },
         [this, toLocal]() {
@@ -1754,8 +1810,8 @@ void MainComponent::startGuidedTour() {
     steps.push_back({
         "Play Live Song Settings",
         "Control everything for the active song in one glance: Tempo (with Tap), Key (live pitch-shifting melodic stems while keeping drums/FX unpitched), "
-        "Time Signature, Arrangement, Using (Click Loop, Guide, or Tracks), Click Sounds (Accent, 8ths, 16ths), Chord Sheet, and Live Edits (Reset or Save to Library).",
-        "Choose Guide under Using to run an arrangement's full sections, tempo map, and spoken cues without loading any audio stems.",
+        "Time Signature (auto-locked read-only when meter changes are programmed), Arrangement (with an inline Edit button), Using (Click Loop, Guide, or Tracks), Click Sounds (Accent, 8ths, 16ths), Chord Sheet, Ambient Pad (Manual / Auto), and Live Edits (Reset or Save to Library).",
+        "Choose Guide under Using to run an arrangement's full sections, tempo/meter map, and spoken cues without loading any audio stems.",
         AppTheme::tabLiveAccent,
         [this]() { switchView(ActiveView::OpenSet); },
         [this, toLocal]() {
@@ -1766,8 +1822,8 @@ void MainComponent::startGuidedTour() {
     // 8. Playback Buttons
     steps.push_back({
         "Playback Buttons",
-        "Run the show from the two-tier transport deck: Previous/Next Song, Previous/Next Section, Play/Pause, Stop (and Back to Start in Click Loop mode) along the top, "
-        "plus Fade Out (4-second smooth fade), Loop (repeat section or exit Pre Song), and AT END transitions (Stay, Cue next, Autoplay, or 1-4 bar Crossfade) below.",
+        "Run the show from the two-tier transport deck: Previous/Next Song (always cue without auto-playing), Previous/Next Section, Play/Pause, Stop (and Back to Start in Click Loop mode) along the top, "
+        "plus Fade Out (4s smooth fade), Loop, Go to Click (fades tracks out cleanly into Click Loop at bar end with no count-in), and AT END / BARS transitions (Cue next song default, Stay, Autoplay, or 1-4 bar Crossfade) below.",
         "Click Fade Out a second time while fading to stop immediately. Every button can also be mapped to keyboard shortcuts or MIDI.",
         AppTheme::tabLiveAccent,
         [this]() { switchView(ActiveView::OpenSet); },
@@ -1779,9 +1835,9 @@ void MainComponent::startGuidedTour() {
     // 9. Current / Next & Waveform
     steps.push_back({
         "Current / Next & Waveform",
-        "The Current / Next banner shows where you are and what section is queued next, right above the interactive summed waveform timeline. "
-        "Click any section while stopped to start there with a 1-bar count-in, or click during playback to queue a seamless jump or repeat.",
-        "Songs starting with Pre Song automatically keep backing tracks gated until Count and loop until you toggle Loop off.",
+        "The Current / Next banner shows where you are and what section is queued next above the summed waveform (with stacked bottom-left pills wherever meter or 8th/16th clicks change). "
+        "In Section mode (default for live safety), click any section to start with a 1-bar count-in or queue a seamless jump/repeat.",
+        "Flip the Section / Bar toggle on the waveform header to Bar during rehearsal to click, drag, or step bar-by-bar to audition any bar in the song.",
         AppTheme::tabLiveAccent,
         [this]() { switchView(ActiveView::OpenSet); },
         [this, toLocal]() {
@@ -1793,8 +1849,8 @@ void MainComponent::startGuidedTour() {
     steps.push_back({
         "Faders & Meters",
         "Mix Master, Click (plus 8th/16th subdivision faders when active), Guide, and every backing stem alongside live output peak meters. "
-        "Use M / S buttons to mute or solo, and click the channel dropdown under any fader to route to hardware mono outputs or stereo pairs.",
-        "Faders only move when you click and drag directly on the fader cap (scroll-wheel is disabled) so you never bump a level on stage.",
+        "Use M / S to mute or solo, and click the channel dropdown under any fader to route outputs (Click & Guide default to Ch 1 Left and newly attached Tracks to Ch 2 Right until changed).",
+        "Faders only move when dragged directly on the cap (scroll-wheel disabled), and a transparent per-channel soft limiter prevents clipping without ducking your click.",
         AppTheme::tabLiveAccent,
         [this]() { switchView(ActiveView::OpenSet); },
         [this, toLocal]() {
@@ -1802,12 +1858,12 @@ void MainComponent::startGuidedTour() {
         }
     });
 
-    // 11. Lyrics Pull-Out
+    // 11. Lyrics & Pads Pull-Out
     steps.push_back({
-        "Lyrics Pull-Out",
-        "Click the vertical LYRICS tab on the right edge to slide out or tuck away your live scrolling teleprompter (up to 40% of Play Live width, while faders resize smoothly to fit). "
-        "Switch between Both, Lyrics Only, and Chords Only - chords transpose live to match the song's key.",
-        "Tuck the panel closed anytime you have lots of stems and want extra room for your mixer faders.",
+        "Lyrics & Pads Pull-Out",
+        "Two vertical tabs on the right edge give instant access to LYRICS (scrolling teleprompter in Both, Lyrics Only, or Chords Only modes) "
+        "and PADS (built-in key-following Ambient Pads with Warm, Shimmer, and Deep sounds, 12-key crossfading, Level, Tone, and output routing).",
+        "Ambient Pads stay smoothly on even when click and tracks are stopped or faded out - great for transitions, prayer, or speaking moments.",
         AppTheme::tabLiveAccent,
         [this]() {
             switchView(ActiveView::OpenSet);
@@ -1824,10 +1880,10 @@ void MainComponent::startGuidedTour() {
     steps.push_back({
         "The Four Settings Sections",
         "Settings is divided into four focused sub-tabs:\n"
-        "- Audio: output device, Click packs, Guide voices (Preload & Test), spoken song & key announcements, and default volumes.\n"
+        "- Audio: output device (with hot-plug auto-failover), macOS Exclusive Output (Hog Mode), Click packs, Guide voices, song announcements, and default volumes.\n"
         "- Storage & Backup: separate folders for Audio Stems (with FLAC compression) & Chord Sheets, plus .zip library backups.\n"
-        "- MIDI & Shortcuts: customize keyboard shortcuts and MIDI Learn for footswitches or controllers.\n"
-        "- Stage Display: wireless LAN screens for your band.",
+        "- MIDI & Shortcuts: keyboard shortcuts, MIDI Learn across all 56 actions, and MIDI Clock Out (24 PPQN) to sync pedals.\n"
+        "- Stage Display: wireless LAN screens & opt-in MD Remote.",
         "Switching tabs or checking Settings never interrupts active playback.",
         AppTheme::tabSettingsAccent,
         [this]() {
@@ -1842,9 +1898,9 @@ void MainComponent::startGuidedTour() {
     // 13. Stage Display
     steps.push_back({
         "Stage Display",
-        "Enable the built-in Stage Server to share live lyrics, transposed chords, section cues, and beat pulse to any phone, tablet, or TV on the same Wi-Fi - no app install or internet required. "
-        "Musicians scan the QR Code to open /views and pick Full Band, Lyrics, Band Chords, MD / Drums, or Chord Sheets, with per-device Theme, Font Size, and Capo.",
-        "Click the ? button at the top-right (or press F1 / Cmd+/) anytime to open the User Guide, view live shortcuts, or replay this tour.",
+        "Enable Stage Server to share live lyrics, transposed chords, set-specific MD Notes, cues, and beat pulse to any phone, tablet, or TV on your Wi-Fi - no app install required. "
+        "Band members scan the QR Code for read-only views with personal per-song Capo and Transpose, and you can opt in to MD Remote (/view/remote) with an optional 4-digit PIN to control playback from stage.",
+        "Click the ? button at the top-right (or press F1 / Cmd+/) anytime to open the searchable User Guide, view live shortcuts, or replay this tour.",
         juce::Colour(0xFF0EA5E9),
         [this]() {
             switchView(ActiveView::Settings);

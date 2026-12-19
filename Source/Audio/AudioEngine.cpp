@@ -3311,6 +3311,9 @@ void AudioEngine::play() {
     }
     isPaused_.store(false);
     isPlaying_.store(true);
+    if (ambientPadAutoStart_.load(std::memory_order_relaxed)) {
+        ambientPad_.setEnabled(true);
+    }
     if (midiOut_) {
         midiOut_->enqueueMidiStartFromAudioThread(juce::Time::getMillisecondCounterHiRes());
     }
@@ -3326,6 +3329,9 @@ void AudioEngine::pause() {
 
 void AudioEngine::resume() {
     isPaused_.store(false);
+    if (ambientPadAutoStart_.load(std::memory_order_relaxed)) {
+        ambientPad_.setEnabled(true);
+    }
     if (midiOut_) {
         midiOut_->enqueueMidiStartFromAudioThread(juce::Time::getMillisecondCounterHiRes());
     }
@@ -3335,6 +3341,9 @@ void AudioEngine::resume() {
 void AudioEngine::stop() {
     const bool wasPlaying = isPlaying_.exchange(false);
     isPaused_.store(false);
+    if (ambientPadAutoStart_.load(std::memory_order_relaxed)) {
+        ambientPad_.setEnabled(false);
+    }
     if (wasPlaying && midiOut_) {
         midiOut_->sendMidiStopNow();
     }
@@ -3597,6 +3606,9 @@ void AudioEngine::fadeOutAndStop(double durationSeconds) {
         clickLoop_.restartBoundaryBar = -1;
         clickRestartQueued_.store(false, std::memory_order_relaxed);
         fadeOutActive_.store(true, std::memory_order_release);
+    }
+    if (ambientPadAutoStart_.load(std::memory_order_relaxed)) {
+        ambientPad_.setEnabled(false);
     }
 }
 
@@ -4537,6 +4549,7 @@ void AudioEngine::audioDeviceAboutToStart(juce::AudioIODevice* device) {
         currentOutputChannels_.store(chCount, std::memory_order_relaxed);
     }
     outputLimiter_.prepare(newSampleRate > 1.0 ? newSampleRate : 44100.0);
+    ambientPad_.setSampleRate(newSampleRate > 1.0 ? newSampleRate : 44100.0);
     const bool sampleRateChanged = std::abs(newSampleRate - prevSampleRate) > 1.0;
 
     renderScratchBuffer_.setSize(chCount, 2048);
@@ -5164,6 +5177,26 @@ void AudioEngine::renderCrossfadeOutLocked(int scratchOffset, int numSamples, in
     }
 }
 
+bool AudioEngine::renderAmbientPadIntoChannels(float* const* channelPtrs,
+                                               int numChannels,
+                                               int numSamples,
+                                               float externalGainScale) {
+    if (channelPtrs == nullptr || numChannels <= 0 || numSamples <= 0) {
+        return false;
+    }
+    if (!ambientPad_.isAudible()) {
+        return false;
+    }
+    const int chA = std::clamp(ambientPad_.getOutputChannel(), 0, numChannels - 1);
+    const bool useStereo = ambientPad_.isStereoOutput() && (chA + 1 < numChannels) && (channelPtrs[chA + 1] != nullptr);
+    float* outL = channelPtrs[chA];
+    float* outR = useStereo ? channelPtrs[chA + 1] : nullptr;
+    if (outL == nullptr) {
+        return false;
+    }
+    return ambientPad_.renderAdd(outL, outR, numSamples, externalGainScale);
+}
+
 void AudioEngine::audioDeviceIOCallbackWithContext(const float* const*,
                                                    int,
                                                    float* const* outputChannelData,
@@ -5290,7 +5323,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const*,
                     const float gGain = guideGainAtomic_.load(std::memory_order_relaxed) * masterGain_.load();
                     const float* src = guideAnnouncementBuffer_->getReadPointer(0) + guideAnnouncementPos_;
                     float* dst = outputChannelData[guideCh];
-                    juce::FloatVectorOperations::copyWithMultiply(dst, src, gGain, toCopy);
+                    juce::FloatVectorOperations::addWithMultiply(dst, src, gGain, toCopy);
                     outputLimiter_.processChannel(guideCh, dst, toCopy);
                     auto range = juce::FloatVectorOperations::findMinAndMax(dst, toCopy);
                     guidePeak = std::max(std::abs(range.getStart()), std::abs(range.getEnd()));
@@ -5302,10 +5335,33 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const*,
             }
         }
 
+        const bool padRendered = renderAmbientPadIntoChannels(outputChannelData,
+                                                              numOutputChannels,
+                                                              numSamples,
+                                                              masterGain_.load(std::memory_order_relaxed));
+        if (padRendered) {
+            const int padChA = std::clamp(ambientPad_.getOutputChannel(), 0, std::max(0, numOutputChannels - 1));
+            if (outputChannelData[padChA]) {
+                outputLimiter_.processChannel(padChA, outputChannelData[padChA], numSamples);
+            }
+            if (ambientPad_.isStereoOutput() && padChA + 1 < numOutputChannels && outputChannelData[padChA + 1]) {
+                outputLimiter_.processChannel(padChA + 1, outputChannelData[padChA + 1], numSamples);
+            }
+        }
+
+        const int meterCh = std::min(numOutputChannels, kMaxMeterChannels);
+        if (meterCh > 0) {
+            activePeakChannels_.store(std::max(1, meterCh), std::memory_order_relaxed);
+        }
         const int n = std::clamp(activePeakChannels_.load(std::memory_order_relaxed), 1, kMaxMeterChannels);
         for (int ch = 0; ch < n; ++ch) {
             const float prev = outputPeaksAtomic_[static_cast<size_t>(ch)].load(std::memory_order_relaxed);
             float next = (prev > 1e-4f) ? (prev * 0.82f) : 0.0f;
+            if (padRendered && ch < numOutputChannels && outputChannelData[ch]) {
+                auto range = juce::FloatVectorOperations::findMinAndMax(outputChannelData[ch], numSamples);
+                const float chPeak = std::max(std::abs(range.getStart()), std::abs(range.getEnd()));
+                if (chPeak > next) next = chPeak;
+            }
             if (ch == guideCh && guidePeak > next) {
                 next = guidePeak;
             }
@@ -5701,6 +5757,19 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const*,
                 triggerAsyncUpdate();
             }
         }
+    }
+
+    // 3.5. Mix key-following Ambient Pad after song Fade-Out so the pad stays smoothly on
+    // across song endings, fade-outs, and transitions in Manual mode (or fades out cleanly
+    // when playback stops in Auto mode), while still respecting Master gain & limiter.
+    if (!isPlaying_.load(std::memory_order_relaxed) && ambientPadAutoStart_.load(std::memory_order_relaxed)) {
+        ambientPad_.setEnabled(false);
+    }
+    if (ambientPad_.isAudible()) {
+        renderAmbientPadIntoChannels(renderScratchBuffer_.getArrayOfWritePointers(),
+                                     renderScratchBuffer_.getNumChannels(),
+                                     numSamples,
+                                     1.0f);
     }
 
     // 4. Apply master gain and transparent per-channel soft limiting (ceiling -0.35 dBFS)

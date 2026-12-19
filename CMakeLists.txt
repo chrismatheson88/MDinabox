@@ -83,6 +83,7 @@ target_sources(MDinabox PRIVATE
     Source/Audio/PitchShiftUtils.h
     Source/Audio/SectionJumpUtils.h
     Source/Audio/SoftLimiter.h
+    Source/Audio/AmbientPadSynth.h
     Source/Audio/TapTempoUtils.h
     Source/Audio/BpmDetector.h
     Source/Audio/TempoMap.h
@@ -102,7 +103,10 @@ target_sources(MDinabox PRIVATE
     Source/Services/StageDisplayServer.cpp
     Source/Services/YouTubeStemService.h
     Source/Services/YouTubeStemService.cpp
+    Source/UI/Widgets/AmbientPadPanelComponent.h
+    Source/UI/Widgets/AmbientPadPanelComponent.cpp
     Source/UI/Widgets/AnchorWaveformComponent.h
+    Source/UI/Widgets/AmbientPadPanelComponent.cpp
     Source/UI/Widgets/AnchorWaveformComponent.cpp
     Source/UI/Widgets/BatchChordProImportDialog.h
     Source/UI/Widgets/BatchChordProImportDialog.cpp
@@ -239,6 +243,7 @@ add_executable(AppIntegrationTests
     Source/Services/MidiOutputService.cpp
     Source/Services/StageDisplayServer.cpp
     Source/Services/YouTubeStemService.cpp
+    Source/UI/Widgets/AmbientPadPanelComponent.cpp
     Source/UI/Widgets/AnchorWaveformComponent.cpp
     Source/UI/Widgets/BatchChordProImportDialog.cpp
     Source/UI/Widgets/BeatPlayheadComponent.cpp

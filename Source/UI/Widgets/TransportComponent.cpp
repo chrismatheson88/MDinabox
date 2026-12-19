@@ -993,9 +993,19 @@ private:
     }
 };
 
-class TransportComponent::LyricsSideTabButton : public juce::Button {
+class TransportComponent::SideDrawerTabButton : public juce::Button {
 public:
-    LyricsSideTabButton() : juce::Button("Lyrics") {
+    SideDrawerTabButton(juce::String verticalLabel,
+                        juce::Colour accentColour,
+                        juce::Colour statusDotColour,
+                        juce::String expandTooltip,
+                        juce::String collapseTooltip)
+        : juce::Button(verticalLabel),
+          verticalLabel_(std::move(verticalLabel)),
+          accentColour_(accentColour),
+          statusDotColour_(statusDotColour),
+          expandTooltip_(std::move(expandTooltip)),
+          collapseTooltip_(std::move(collapseTooltip)) {
         setWantsKeyboardFocus(false);
         setMouseCursor(juce::MouseCursor::PointingHandCursor);
         updateTooltip();
@@ -1009,9 +1019,16 @@ public:
         }
     }
 
-    void setHasChordSheet(bool hasSheet) {
-        if (hasChordSheet_ != hasSheet) {
-            hasChordSheet_ = hasSheet;
+    void setStatusDotActive(bool active) {
+        if (statusDotActive_ != active) {
+            statusDotActive_ = active;
+            repaint();
+        }
+    }
+
+    void setLiveActiveGlow(bool active) {
+        if (liveActiveGlow_ != active) {
+            liveActiveGlow_ = active;
             repaint();
         }
     }
@@ -1022,7 +1039,7 @@ public:
         if (w <= 2.0f || h <= 2.0f) return;
 
         // Left-rounded attached tab shape (flat on right edge to attach seamlessly to the
-        // right wall when collapsed, or to the left border of LiveChordPanel when expanded)
+        // right wall when collapsed, or to the left border of the open drawer when expanded)
         const juce::Rectangle<float> r(0.5f, 0.5f, w - 0.5f, h - 1.0f);
         const float rad = std::min(7.0f, std::min(r.getWidth() * 0.45f, r.getHeight() * 0.25f));
 
@@ -1040,7 +1057,7 @@ public:
 
         auto fillPath = makeLeftRoundedPath(true);
         auto strokePath = makeLeftRoundedPath(false);
-        const juce::Colour accent = AppTheme::tabLiveAccent;
+        const juce::Colour accent = accentColour_;
 
         if (expanded_) {
             juce::Colour baseBg(0xFF131620);
@@ -1050,7 +1067,7 @@ public:
             g.setColour(baseBg);
             g.fillPath(fillPath);
 
-            juce::ColourGradient wash(accent.withAlpha(highlighted ? 0.22f : 0.14f), r.getX(), 0.0f,
+            juce::ColourGradient wash(accent.withAlpha(highlighted ? 0.24f : 0.16f), r.getX(), 0.0f,
                                       accent.withAlpha(0.04f), r.getRight(), 0.0f, false);
             g.setGradientFill(wash);
             g.fillPath(fillPath);
@@ -1063,12 +1080,15 @@ public:
                 g.fillRect(r.getX(), r.getY(), 3.0f, r.getHeight());
             }
 
-            g.setColour(AppTheme::borderCol.interpolatedWith(accent, highlighted ? 0.65f : 0.45f));
+            g.setColour(AppTheme::borderCol.interpolatedWith(accent, highlighted ? 0.72f : 0.52f));
             g.strokePath(strokePath, juce::PathStrokeType(1.0f));
         } else {
             juce::Colour bg = AppTheme::headerBg.brighter(0.08f);
+            if (liveActiveGlow_) {
+                bg = bg.interpolatedWith(accent, 0.22f);
+            }
             if (down) bg = AppTheme::pageBgLive.darker(0.06f);
-            else if (highlighted) bg = bg.interpolatedWith(AppTheme::pageBgLive, 0.55f).interpolatedWith(accent, 0.14f);
+            else if (highlighted) bg = bg.interpolatedWith(AppTheme::pageBgLive, 0.55f).interpolatedWith(accent, 0.16f);
 
             g.setColour(bg);
             g.fillPath(fillPath);
@@ -1076,21 +1096,23 @@ public:
             {
                 juce::Graphics::ScopedSaveState state(g);
                 g.reduceClipRegion(fillPath);
-                g.setColour(accent.withAlpha(highlighted ? 0.90f : 0.55f));
-                g.fillRect(r.getX(), r.getY(), 2.5f, r.getHeight());
+                g.setColour(accent.withAlpha((liveActiveGlow_ || highlighted) ? 0.95f : 0.55f));
+                g.fillRect(r.getX(), r.getY(), liveActiveGlow_ ? 3.0f : 2.5f, r.getHeight());
             }
 
-            g.setColour(AppTheme::borderCol.interpolatedWith(accent, highlighted ? 0.55f : 0.25f));
+            g.setColour(AppTheme::borderCol.interpolatedWith(accent, (liveActiveGlow_ || highlighted) ? 0.65f : 0.28f));
             g.strokePath(strokePath, juce::PathStrokeType(1.0f));
         }
 
-        const juce::Colour fg = (expanded_ || highlighted) ? AppTheme::textLight : AppTheme::textLight.withAlpha(0.82f);
+        const juce::Colour fg = (expanded_ || highlighted || liveActiveGlow_)
+                                    ? AppTheme::textLight
+                                    : AppTheme::textLight.withAlpha(0.82f);
         const float cx = r.getCentreX() + 1.0f;
 
         // Crisp chevron indicator near top (pointing left '<' to expand, right '>' to collapse)
-        const float chevY = (h >= 96.0f) ? (r.getY() + 18.0f) : r.getCentreY();
+        const float chevY = (h >= 78.0f) ? (r.getY() + 15.0f) : r.getCentreY();
         const float chevW = 3.5f;
-        const float chevH = 5.0f;
+        const float chevH = 4.5f;
         juce::Path chev;
         if (expanded_) {
             chev.startNewSubPath(cx - chevW * 0.6f, chevY - chevH);
@@ -1104,32 +1126,43 @@ public:
         g.setColour(fg);
         g.strokePath(chev, juce::PathStrokeType(1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
-        // Vertical rotated "LYRICS" text when tall enough
-        if (h >= 96.0f) {
-            const float labelCy = r.getCentreY() + 6.0f;
+        // Vertical rotated label when tall enough
+        if (h >= 78.0f) {
+            const float labelCy = r.getCentreY() + 4.0f;
             juce::Graphics::ScopedSaveState state(g);
             g.addTransform(juce::AffineTransform::rotation(-juce::MathConstants<float>::halfPi, cx, labelCy));
-            g.setFont(juce::FontOptions(11.0f, juce::Font::bold));
+            g.setFont(juce::FontOptions(10.5f, juce::Font::bold));
             g.setColour(fg);
-            g.drawText("LYRICS",
-                       juce::Rectangle<float>(cx - 34.0f, labelCy - 8.0f, 68.0f, 16.0f).toNearestInt(),
+            g.drawText(verticalLabel_,
+                       juce::Rectangle<float>(cx - 32.0f, labelCy - 8.0f, 64.0f, 16.0f).toNearestInt(),
                        juce::Justification::centred,
                        false);
         }
 
-        // Subtle status dot at bottom when collapsed & current song has a chord sheet attached
-        if (!expanded_ && hasChordSheet_ && h >= 116.0f) {
-            g.setColour(AppTheme::accentGreen);
-            g.fillEllipse(cx - 2.5f, r.getBottom() - 14.0f, 5.0f, 5.0f);
+        // Status dot at bottom (e.g. chord sheet attached when Lyrics collapsed, or glowing dot whenever Pad is active)
+        if (statusDotActive_ && h >= 92.0f && (!expanded_ || liveActiveGlow_)) {
+            const float dotR = liveActiveGlow_ ? 3.2f : 2.5f;
+            if (liveActiveGlow_) {
+                g.setColour(statusDotColour_.withAlpha(0.32f));
+                g.fillEllipse(cx - dotR - 2.0f, r.getBottom() - 12.0f - dotR - 2.0f, (dotR + 2.0f) * 2.0f, (dotR + 2.0f) * 2.0f);
+            }
+            g.setColour(statusDotColour_);
+            g.fillEllipse(cx - dotR, r.getBottom() - 12.0f - dotR, dotR * 2.0f, dotR * 2.0f);
         }
     }
 
 private:
-    bool expanded_ = true;
-    bool hasChordSheet_ = false;
+    juce::String verticalLabel_;
+    juce::Colour accentColour_;
+    juce::Colour statusDotColour_;
+    juce::String expandTooltip_;
+    juce::String collapseTooltip_;
+    bool expanded_ = false;
+    bool statusDotActive_ = false;
+    bool liveActiveGlow_ = false;
 
     void updateTooltip() {
-        setTooltip(expanded_ ? "Collapse Lyrics & Chords panel" : "Expand Lyrics & Chords panel");
+        setTooltip(expanded_ ? collapseTooltip_ : expandTooltip_);
     }
 };
 
@@ -1369,6 +1402,7 @@ private:
 
 TransportComponent::TransportComponent(AudioEngine& audioEngine)
     : audioEngine_(audioEngine),
+      ambientPadPanel_(audioEngine),
       sleepAssertion_(audioEngine.isAudioDeviceOpen()) {
     setOpaque(true);
 
@@ -1594,6 +1628,7 @@ TransportComponent::TransportComponent(AudioEngine& audioEngine)
         if (!newKey.empty() && newKey != currentKey_) {
             currentKey_ = newKey;
             liveChordPanel_.setTargetKey(currentKey_);
+            ambientPadPanel_.setSongKey(currentKey_);
             if (isUsingTracks()) {
                 arrangementTargetKey_ = newKey;
                 applyCurrentKeyPitchShift();
@@ -1720,6 +1755,18 @@ TransportComponent::TransportComponent(AudioEngine& audioEngine)
         }
     };
     addChildComponent(chordSheetBox_);
+
+    padAutoStartButton_.setWantsKeyboardFocus(false);
+    padAutoStartButton_.setMouseCursor(juce::MouseCursor::PointingHandCursor);
+    padAutoStartButton_.onClick = [this]() {
+        const bool nextAuto = !audioEngine_.isAmbientPadAutoStart();
+        setPadAutoStart(nextAuto, true);
+        if (nextAuto && audioEngine_.isPlaying() && !audioEngine_.isPaused()) {
+            ambientPadPanel_.setPadEnabled(true, true);
+        }
+    };
+    updatePadAutoStartButtonUi();
+    addChildComponent(padAutoStartButton_);
 
     accentToggle_.setToggleState(true, juce::dontSendNotification);
     accentToggle_.setTooltip("Accent the downbeat at the start of each bar (uncheck for even clicks on every beat)");
@@ -1899,12 +1946,46 @@ TransportComponent::TransportComponent(AudioEngine& audioEngine)
     };
     addChildComponent(liveChordPanel_);
 
-    lyricsToggleTab_ = std::make_unique<LyricsSideTabButton>();
-    lyricsToggleTab_->setExpanded(lyricsPanelExpanded_);
+    ambientPadPanel_.onSettingsChanged = [this]() {
+        if (onAmbientPadSettingsChanged) {
+            onAmbientPadSettingsChanged();
+        }
+    };
+    ambientPadPanel_.onPadStateChanged = [this](bool enabled) {
+        if (padsToggleTab_) {
+            padsToggleTab_->setLiveActiveGlow(enabled);
+            padsToggleTab_->setStatusDotActive(audioEngine_.isAmbientPadAudible());
+        }
+        if (enabled && currentTimerHz_ != 30) {
+            currentTimerHz_ = 30;
+            startTimerHz(30);
+        }
+    };
+    addChildComponent(ambientPadPanel_);
+
+    lyricsToggleTab_ = std::make_unique<SideDrawerTabButton>(
+        "LYRICS",
+        AppTheme::tabLiveAccent,
+        AppTheme::accentGreen,
+        "Expand Lyrics & Chords panel",
+        "Collapse Lyrics & Chords panel");
+    lyricsToggleTab_->setExpanded(activeRightDrawer_ == RightDrawerTab::Lyrics);
     lyricsToggleTab_->onClick = [this]() {
-        setLyricsPanelExpanded(!lyricsPanelExpanded_, true);
+        setActiveRightDrawer(activeRightDrawer_ == RightDrawerTab::Lyrics ? RightDrawerTab::None : RightDrawerTab::Lyrics, true);
     };
     addChildComponent(lyricsToggleTab_.get());
+
+    padsToggleTab_ = std::make_unique<SideDrawerTabButton>(
+        "PADS",
+        AmbientPadPanelComponent::kPadAccent,
+        AmbientPadPanelComponent::kPadAccent,
+        "Expand Ambient Pads panel",
+        "Collapse Ambient Pads panel");
+    padsToggleTab_->setExpanded(activeRightDrawer_ == RightDrawerTab::Pads);
+    padsToggleTab_->onClick = [this]() {
+        setActiveRightDrawer(activeRightDrawer_ == RightDrawerTab::Pads ? RightDrawerTab::None : RightDrawerTab::Pads, true);
+    };
+    addChildComponent(padsToggleTab_.get());
 
     mdNotePill_ = std::make_unique<MdNotePillButton>();
     mdNotePill_->onClick = [this]() {
@@ -2000,6 +2081,7 @@ void TransportComponent::setSongInfo(const std::string& title,
     selectOrAddComboItem(keyBox_, currentKey_);
     selectOrAddComboItem(timeSigBox_, currentTimeSig_);
     liveChordPanel_.setTargetKey(currentKey_);
+    ambientPadPanel_.setSongKey(currentKey_);
 }
 
 int TransportComponent::getActiveOriginalTrackTempo() const {
@@ -2461,6 +2543,7 @@ void TransportComponent::applyActiveModeSettings() {
     selectOrAdd(keyBox_, currentKey_);
     selectOrAdd(timeSigBox_, currentTimeSig_);
     liveChordPanel_.setTargetKey(currentKey_);
+    ambientPadPanel_.setSongKey(currentKey_);
 
     audioEngine_.setTempo(currentTempo_);
     audioEngine_.setTimeSignature(currentTimeSig_);
@@ -2567,6 +2650,7 @@ void TransportComponent::refreshAvailableChannels(int numChannels) {
                                               currentTracks_[i].outputChannel,
                                               currentTracks_[i].stereoOutput);
     }
+    ambientPadPanel_.updateAvailableChannels(count);
 }
 
 void TransportComponent::syncClickSubdivisions(std::optional<int64_t> songId,
@@ -2732,20 +2816,20 @@ void TransportComponent::syncChordSheet(std::optional<int64_t> /*songId*/,
                                         const std::string& chordFlow) {
     if (chordSheetPath.empty()) {
         liveChordPanel_.clearChordSheet();
-        if (lyricsToggleTab_) lyricsToggleTab_->setHasChordSheet(false);
+        if (lyricsToggleTab_) lyricsToggleTab_->setStatusDotActive(false);
         return;
     }
 
     auto textOpt = ChordProService::readChordSheetText(chordSheetPath);
     if (!textOpt.has_value()) {
         liveChordPanel_.clearChordSheet();
-        if (lyricsToggleTab_) lyricsToggleTab_->setHasChordSheet(false);
+        if (lyricsToggleTab_) lyricsToggleTab_->setStatusDotActive(false);
         return;
     }
 
     liveChordPanel_.setChordProText(*textOpt, currentKey_, chordFlow);
     liveChordPanel_.setTargetKey(currentKey_);
-    if (lyricsToggleTab_) lyricsToggleTab_->setHasChordSheet(liveChordPanel_.hasChordSheet());
+    if (lyricsToggleTab_) lyricsToggleTab_->setStatusDotActive(liveChordPanel_.hasChordSheet());
     updateLiveChordPanelSection();
 }
 
@@ -2803,26 +2887,76 @@ juce::Rectangle<int> TransportComponent::getLiveSongSettingsBounds() const {
 }
 
 juce::Rectangle<int> TransportComponent::getLyricsPulloutBounds() const {
-    juce::Rectangle<int> tabBounds = lyricsToggleTab_ ? lyricsToggleTab_->getBounds() : juce::Rectangle<int>{};
-    if (lyricsPanelExpanded_) {
-        return tabBounds.isEmpty() ? liveChordPanel_.getBounds()
-                                   : tabBounds.getUnion(liveChordPanel_.getBounds());
+    juce::Rectangle<int> bounds;
+    if (lyricsToggleTab_ && !lyricsToggleTab_->getBounds().isEmpty()) {
+        bounds = lyricsToggleTab_->getBounds();
     }
-    return tabBounds;
+    if (padsToggleTab_ && !padsToggleTab_->getBounds().isEmpty()) {
+        bounds = bounds.isEmpty() ? padsToggleTab_->getBounds() : bounds.getUnion(padsToggleTab_->getBounds());
+    }
+    if (activeRightDrawer_ == RightDrawerTab::Lyrics && !liveChordPanel_.getBounds().isEmpty()) {
+        bounds = bounds.isEmpty() ? liveChordPanel_.getBounds() : bounds.getUnion(liveChordPanel_.getBounds());
+    } else if (activeRightDrawer_ == RightDrawerTab::Pads && !ambientPadPanel_.getBounds().isEmpty()) {
+        bounds = bounds.isEmpty() ? ambientPadPanel_.getBounds() : bounds.getUnion(ambientPadPanel_.getBounds());
+    }
+    return bounds;
+}
+
+void TransportComponent::setActiveRightDrawer(RightDrawerTab tab, bool notify) {
+    if (activeRightDrawer_ == tab) {
+        if (lyricsToggleTab_) lyricsToggleTab_->setExpanded(tab == RightDrawerTab::Lyrics);
+        if (padsToggleTab_) padsToggleTab_->setExpanded(tab == RightDrawerTab::Pads);
+        return;
+    }
+    activeRightDrawer_ = tab;
+    if (lyricsToggleTab_) lyricsToggleTab_->setExpanded(tab == RightDrawerTab::Lyrics);
+    if (padsToggleTab_) padsToggleTab_->setExpanded(tab == RightDrawerTab::Pads);
+    resized();
+    repaint();
+    if (notify) {
+        if (onRightDrawerChanged) {
+            onRightDrawerChanged(tab);
+        }
+        if (onLyricsPanelExpandedChanged) {
+            onLyricsPanelExpandedChanged(tab == RightDrawerTab::Lyrics);
+        }
+    }
 }
 
 void TransportComponent::setLyricsPanelExpanded(bool expanded, bool notify) {
-    if (lyricsPanelExpanded_ == expanded) {
-        if (lyricsToggleTab_) lyricsToggleTab_->setExpanded(expanded);
-        return;
+    if (expanded) {
+        setActiveRightDrawer(RightDrawerTab::Lyrics, notify);
+    } else if (activeRightDrawer_ == RightDrawerTab::Lyrics) {
+        setActiveRightDrawer(RightDrawerTab::None, notify);
     }
-    lyricsPanelExpanded_ = expanded;
-    if (lyricsToggleTab_) lyricsToggleTab_->setExpanded(expanded);
-    resized();
-    repaint();
-    if (notify && onLyricsPanelExpandedChanged) {
-        onLyricsPanelExpandedChanged(expanded);
+}
+
+void TransportComponent::toggleAmbientPad() {
+    ambientPadPanel_.togglePadEnabled(true);
+}
+
+void TransportComponent::setPadAutoStart(bool autoStart, bool notify) {
+    audioEngine_.setAmbientPadAutoStart(autoStart);
+    updatePadAutoStartButtonUi();
+    if (notify && onAmbientPadSettingsChanged) {
+        onAmbientPadSettingsChanged();
     }
+}
+
+void TransportComponent::updatePadAutoStartButtonUi() {
+    const bool isAuto = audioEngine_.isAmbientPadAutoStart();
+    if (isAuto) {
+        padAutoStartButton_.setButtonText("Auto");
+        padAutoStartButton_.setColour(juce::TextButton::buttonColourId, AmbientPadPanelComponent::kPadAccent.darker(0.18f));
+        padAutoStartButton_.setColour(juce::TextButton::textColourOffId, juce::Colours::white);
+        padAutoStartButton_.setTooltip("Ambient Pad: Auto - starts automatically on Play and fades out on Stop / Fade Out / Song End (click to switch to Manual)");
+    } else {
+        padAutoStartButton_.setButtonText("Manual");
+        padAutoStartButton_.setColour(juce::TextButton::buttonColourId, AppTheme::bgPanel);
+        padAutoStartButton_.setColour(juce::TextButton::textColourOffId, AppTheme::textLight.withAlpha(0.85f));
+        padAutoStartButton_.setTooltip("Ambient Pad: Manual - start/stop manually from the Pads tab or shortcut; stays on while tracks are stopped (click to switch to Auto)");
+    }
+    padAutoStartButton_.repaint();
 }
 
 void TransportComponent::updateLiveChordPanelSection() {
@@ -3231,7 +3365,9 @@ void TransportComponent::setPlayingState(bool isPlaying, bool isPaused) {
             startTimerHz(30);
         }
     } else {
-        sleepAssertion_.setActive(false);
+        if (!audioEngine_.isAmbientPadAudible()) {
+            sleepAssertion_.setActive(false);
+        }
         playPauseButton_->setIconType(TransportIconButton::IconType::Play);
         playPauseButton_->setBaseColour(AppTheme::primaryBlue);
         playPauseButton_->setTooltip(withShortcutHint("Play", ControlAction::PlayPause));
@@ -3526,8 +3662,22 @@ void TransportComponent::timerCallback() {
     }
     outputMeter_.updatePeaks(peaks);
 
-    // Adapt GUI timer frequency: 30 Hz during active playback/metering/loading, 5 Hz when idle
-    const int desiredHz = ((playing && !paused) || anyPeakActive || loadingTracks) ? 30 : 5;
+    const bool padAudible = audioEngine_.isAmbientPadAudible();
+    const bool padEnabled = audioEngine_.isAmbientPadEnabled();
+    ambientPadPanel_.refreshLiveStatus();
+    if (padsToggleTab_) {
+        padsToggleTab_->setLiveActiveGlow(padEnabled);
+        padsToggleTab_->setStatusDotActive(padAudible);
+    }
+    const bool wantSleepLock = (playing && !paused) || padAudible;
+    if (wantSleepLock) {
+        sleepAssertion_.setActive(true, "MDinabox Live Audio Playback");
+    } else {
+        sleepAssertion_.setActive(false);
+    }
+
+    // Adapt GUI timer frequency: 30 Hz during active playback/metering/loading/pad, 5 Hz when idle
+    const int desiredHz = ((playing && !paused) || anyPeakActive || loadingTracks || padAudible) ? 30 : 5;
     if (desiredHz != currentTimerHz_) {
         currentTimerHz_ = desiredHz;
         startTimerHz(desiredHz);
@@ -3576,7 +3726,8 @@ void TransportComponent::setLayoutMode(LayoutMode mode) {
     guideChannelBox_.setVisible(expanded);
     const bool showTrackStrips = expanded && !trackStrips_.empty() && isUsingTracks();
     trackStripsViewport_.setVisible(showTrackStrips);
-    liveChordPanel_.setVisible(expanded);
+    liveChordPanel_.setVisible(expanded && activeRightDrawer_ == RightDrawerTab::Lyrics);
+    ambientPadPanel_.setVisible(expanded && activeRightDrawer_ == RightDrawerTab::Pads);
     updateSubdivisionFaderVisibility();
 
     resized();
@@ -3906,6 +4057,7 @@ void TransportComponent::resized() {
         playbackModeBox_.setVisible(true);
         chordSheetBox_.setVisible(true);
         chordSheetBox_.setEnabled(currentChordSheets_.size() > 1);
+        padAutoStartButton_.setVisible(true);
         resetToDefaultsButton_.setVisible(true);
         saveToLibraryButton_.setVisible(true);
 
@@ -3970,20 +4122,20 @@ void TransportComponent::resized() {
         leftCol.removeFromTop(kRowGap);
 
         // Shared 2-column split for Row 2 and Row 3 so:
-        //   CHORD SHEET aligns directly below ARRANGEMENT & CLICK TYPE
+        //   CHORD SHEET aligns directly below ARRANGEMENT
+        //   AMBIENT PAD aligns directly below USING
         //   LIVE EDITS aligns directly below CLICK SOUNDS
         const int g23 = 6;
         const int avail23 = std::max(0, leftCol.getWidth() - g23);
         const int colRightW = std::clamp(static_cast<int>(std::round(avail23 * 0.42f)), 184, 240);
         const int colLeftW = std::max(140, avail23 - colRightW);
+        const int modeBoxW = std::clamp(colLeftW * 35 / 100, 94, 114);
+        const int arrBoxW = std::max(84, colLeftW - g23 - modeBoxW);
 
         // --- LEFT HALF ROW 2: [ARRANGEMENT] [USING] [CLICK SOUNDS] ---
         {
             auto row2 = leftCol.removeFromTop(kBoxH);
             auto leftPair = row2.removeFromLeft(colLeftW);
-
-            const int modeBoxW = std::clamp(leftPair.getWidth() * 35 / 100, 94, 114);
-            const int arrBoxW = std::max(84, leftPair.getWidth() - g23 - modeBoxW);
 
             // 4a. ARRANGEMENT
             {
@@ -4024,15 +4176,24 @@ void TransportComponent::resized() {
         }
         leftCol.removeFromTop(kRowGap);
 
-        // --- LEFT HALF ROW 3: [CHORD SHEET] [LIVE EDITS] ---
+        // --- LEFT HALF ROW 3: [CHORD SHEET] [AMBIENT PAD] [LIVE EDITS] ---
         {
             auto row3 = leftCol.removeFromTop(kBoxH);
+            auto leftPair = row3.removeFromLeft(colLeftW);
 
-            // 6. CHORD SHEET
+            // 6a. CHORD SHEET
             {
-                auto box = row3.removeFromLeft(colLeftW);
+                auto box = leftPair.removeFromLeft(arrBoxW);
                 settingGroupBoxes_.push_back({ "CHORD SHEET", box });
                 chordSheetBox_.setBounds(controlRowOf(box));
+            }
+            leftPair.removeFromLeft(g23);
+
+            // 6b. AMBIENT PAD (Manual / Auto)
+            {
+                auto box = leftPair;
+                settingGroupBoxes_.push_back({ "AMBIENT PAD", box });
+                padAutoStartButton_.setBounds(controlRowOf(box));
             }
             row3.removeFromLeft(g23);
 
@@ -4223,10 +4384,18 @@ void TransportComponent::resized() {
         guideMuteButton_.setVisible(true);
         guideSoloButton_.setVisible(true);
         trackStripsViewport_.setVisible(hasTrackStrips);
-        liveChordPanel_.setVisible(lyricsPanelExpanded_);
+        const bool drawerOpen = (activeRightDrawer_ != RightDrawerTab::None);
+        liveChordPanel_.setVisible(activeRightDrawer_ == RightDrawerTab::Lyrics);
+        ambientPadPanel_.setVisible(activeRightDrawer_ == RightDrawerTab::Pads);
         if (lyricsToggleTab_) {
             lyricsToggleTab_->setVisible(true);
-            lyricsToggleTab_->setExpanded(lyricsPanelExpanded_);
+            lyricsToggleTab_->setExpanded(activeRightDrawer_ == RightDrawerTab::Lyrics);
+        }
+        if (padsToggleTab_) {
+            padsToggleTab_->setVisible(true);
+            padsToggleTab_->setExpanded(activeRightDrawer_ == RightDrawerTab::Pads);
+            padsToggleTab_->setLiveActiveGlow(audioEngine_.isAmbientPadEnabled());
+            padsToggleTab_->setStatusDotActive(audioEngine_.isAmbientPadAudible());
         }
         updateSubdivisionFaderVisibility();
 
@@ -4285,40 +4454,58 @@ void TransportComponent::resized() {
         fixedStrips.push_back({ &guideLabel_, &guideChannelBox_, &guideMuteButton_, &guideSoloButton_, &guideSlider_ });
 
         const int fixedCount = static_cast<int>(fixedStrips.size());
-        const int stripGap = lyricsPanelExpanded_ ? 4 : 6;
-        const int meterGap = lyricsPanelExpanded_ ? 6 : 10;
+        const int stripGap = drawerOpen ? 4 : 6;
+        const int meterGap = drawerOpen ? 6 : 10;
         const int meterChannels = std::max(2, lastDeviceChannelCount_);
-        const int meterWidth = lyricsPanelExpanded_
+        const int meterWidth = drawerOpen
             ? std::clamp(14 + meterChannels * 12, 48, 96)
             : (hasTrackStrips ? std::clamp(20 + meterChannels * 16, 68, 136)
                               : std::clamp(22 + meterChannels * 18, 76, 150));
         const int totalW = area.getWidth();
-        const int tabH = std::min(156, std::max(56, area.getHeight()));
-        const int tabY = area.getY() + (area.getHeight() - tabH) / 2;
+        const int tabGap = 6;
+        const int maxCombinedH = std::max(96, area.getHeight() - 8);
+        const int singleTabH = std::clamp((maxCombinedH - tabGap) / 2, 46, 126);
+        const int totalTabsH = singleTabH * 2 + tabGap;
+        const int tabsTopY = area.getY() + std::max(0, (area.getHeight() - totalTabsH) / 2);
+        const int lyricsTabY = tabsTopY;
+        const int padsTabY = tabsTopY + singleTabH + tabGap;
 
         juce::Rectangle<int> leftBlock;
-        if (lyricsPanelExpanded_) {
+        if (drawerOpen) {
             const int panelGap = 8;
             const int tabW = 24;
-            const int maxChordW = static_cast<int>(std::round(getWidth() * 0.40f));
-            const int chordW = std::clamp(maxChordW, 0, std::max(0, totalW - panelGap - tabW - 180));
-            const int leftBlockW = std::max(0, totalW - panelGap - tabW - chordW);
+            const int targetDrawerW = (activeRightDrawer_ == RightDrawerTab::Pads)
+                                          ? std::clamp(static_cast<int>(std::round(getWidth() * 0.30f)), 260, 340)
+                                          : static_cast<int>(std::round(getWidth() * 0.40f));
+            const int drawerW = std::clamp(targetDrawerW, 0, std::max(0, totalW - panelGap - tabW - 180));
+            const int leftBlockW = std::max(0, totalW - panelGap - tabW - drawerW);
 
             leftBlock = area.removeFromLeft(std::min(leftBlockW, totalW));
             area.removeFromLeft(std::min(panelGap, area.getWidth()));
 
             auto tabCol = area.removeFromLeft(std::min(tabW, area.getWidth()));
             if (lyricsToggleTab_) {
-                // Overlap 1px right so the tab attaches seamlessly into LiveChordPanel's left edge
-                lyricsToggleTab_->setBounds(tabCol.getX(), tabY, tabCol.getWidth() + 1, tabH);
+                const int extra = (activeRightDrawer_ == RightDrawerTab::Lyrics) ? 1 : 0;
+                lyricsToggleTab_->setBounds(tabCol.getX(), lyricsTabY, tabCol.getWidth() + extra, singleTabH);
             }
-            liveChordPanel_.setBounds(area);
+            if (padsToggleTab_) {
+                const int extra = (activeRightDrawer_ == RightDrawerTab::Pads) ? 1 : 0;
+                padsToggleTab_->setBounds(tabCol.getX(), padsTabY, tabCol.getWidth() + extra, singleTabH);
+            }
+            if (activeRightDrawer_ == RightDrawerTab::Lyrics) {
+                liveChordPanel_.setBounds(area);
+            } else if (activeRightDrawer_ == RightDrawerTab::Pads) {
+                ambientPadPanel_.setBounds(area);
+            }
         } else {
-            // Collapsed: attach vertical pull-tab flush against the right edge of the Live panel
+            // Collapsed: attach both vertical pull-tabs flush against the right edge of the Live panel
             const int tabW = 28;
             const int tabX = getWidth() - tabW - 1;
             if (lyricsToggleTab_) {
-                lyricsToggleTab_->setBounds(tabX, tabY, tabW, tabH);
+                lyricsToggleTab_->setBounds(tabX, lyricsTabY, tabW, singleTabH);
+            }
+            if (padsToggleTab_) {
+                padsToggleTab_->setBounds(tabX, padsTabY, tabW, singleTabH);
             }
             const int rightTrim = std::max(0, (area.getRight() - tabX) + 8);
             leftBlock = area.withTrimmedRight(rightTrim);
@@ -4389,7 +4576,9 @@ void TransportComponent::resized() {
     clearSoloBannerButton_.setVisible(false);
     if (mdNotePill_) mdNotePill_->setVisible(false);
     liveChordPanel_.setVisible(false);
+    ambientPadPanel_.setVisible(false);
     if (lyricsToggleTab_) lyricsToggleTab_->setVisible(false);
+    if (padsToggleTab_) padsToggleTab_->setVisible(false);
     faderStripBounds_.clear();
     dockedHeaderLabel_.setVisible(true);
     resetToDefaultsButton_.setVisible(false);
@@ -4411,6 +4600,7 @@ void TransportComponent::resized() {
     editArrangementButton_.setVisible(false);
     playbackModeBox_.setVisible(false);
     chordSheetBox_.setVisible(false);
+    padAutoStartButton_.setVisible(false);
     clickChannelBox_.setVisible(false);
     clickMuteButton_.setVisible(false);
     clickSoloButton_.setVisible(false);

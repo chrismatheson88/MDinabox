@@ -1,6 +1,7 @@
 #pragma once
 
 #include <juce_gui_basics/juce_gui_basics.h>
+#include "AmbientPadPanelComponent.h"
 #include "BeatPlayheadComponent.h"
 #include "ConsoleFaderSlider.h"
 #include "LiveChordPanelComponent.h"
@@ -22,6 +23,12 @@ public:
     enum class LayoutMode {
         DockedBar,
         ExpandedPanel
+    };
+
+    enum class RightDrawerTab {
+        None = 0,
+        Lyrics = 1,
+        Pads = 2
     };
 
     explicit TransportComponent(AudioEngine& audioEngine);
@@ -59,8 +66,15 @@ public:
     void setLiveChordDisplayMode(LiveChordDisplayMode mode);
     LiveChordDisplayMode getLiveChordDisplayMode() const { return liveChordPanel_.getDisplayMode(); }
     void setClickScrollDurationSeconds(int seconds);
+    void setActiveRightDrawer(RightDrawerTab tab, bool notify = false);
+    RightDrawerTab getActiveRightDrawer() const { return activeRightDrawer_; }
     void setLyricsPanelExpanded(bool expanded, bool notify = false);
-    bool isLyricsPanelExpanded() const { return lyricsPanelExpanded_; }
+    bool isLyricsPanelExpanded() const { return activeRightDrawer_ == RightDrawerTab::Lyrics; }
+    bool isPadsPanelExpanded() const { return activeRightDrawer_ == RightDrawerTab::Pads; }
+    void toggleAmbientPad();
+    void setPadAutoStart(bool autoStart, bool notify = true);
+    bool isPadAutoStart() const { return audioEngine_.isAmbientPadAutoStart(); }
+    juce::Rectangle<int> getPadAutoStartButtonBounds() const { return padAutoStartButton_.getBounds(); }
 
     // Tour spotlight bounds (in TransportComponent local coordinates)
     juce::Rectangle<int> getLiveSongSettingsBounds() const;
@@ -72,6 +86,8 @@ public:
     juce::Rectangle<int> getLyricsPulloutBounds() const;
     const LiveChordPanelComponent& getLiveChordPanel() const { return liveChordPanel_; }
     LiveChordPanelComponent& getLiveChordPanel() { return liveChordPanel_; }
+    const AmbientPadPanelComponent& getAmbientPadPanel() const { return ambientPadPanel_; }
+    AmbientPadPanelComponent& getAmbientPadPanel() { return ambientPadPanel_; }
     const std::vector<SectionSpan>& getCurrentSectionSpans() const { return currentSectionSpans_; }
     int getCurrentTempo() const { return currentTempo_; }
     const std::string& getCurrentKey() const { return currentKey_; }
@@ -171,6 +187,8 @@ public:
     std::function<void(const std::string&)> onSetNoteChanged;
     std::function<void(LiveChordDisplayMode)> onLiveChordDisplayModeChanged;
     std::function<void(bool)> onLyricsPanelExpandedChanged;
+    std::function<void(RightDrawerTab)> onRightDrawerChanged;
+    std::function<void()> onAmbientPadSettingsChanged;
 
     void resized() override;
     void paint(juce::Graphics& g) override;
@@ -222,6 +240,7 @@ private:
     juce::TextButton editArrangementButton_{"Edit"};
     juce::ComboBox playbackModeBox_;
     juce::ComboBox chordSheetBox_;
+    juce::TextButton padAutoStartButton_{"Manual"};
     PlaybackMode selectedPlaybackMode_ = PlaybackMode::ClickLoop;
     juce::ToggleButton accentToggle_{"Accent"};
     juce::ToggleButton eighthsToggle_{"8ths"};
@@ -288,9 +307,11 @@ private:
     BeatPlayheadComponent beatPlayhead_;
     OutputMeterComponent outputMeter_;
     LiveChordPanelComponent liveChordPanel_;
-    class LyricsSideTabButton;
-    std::unique_ptr<LyricsSideTabButton> lyricsToggleTab_;
-    bool lyricsPanelExpanded_ = true;
+    AmbientPadPanelComponent ambientPadPanel_;
+    class SideDrawerTabButton;
+    std::unique_ptr<SideDrawerTabButton> lyricsToggleTab_;
+    std::unique_ptr<SideDrawerTabButton> padsToggleTab_;
+    RightDrawerTab activeRightDrawer_ = RightDrawerTab::Lyrics;
 
     LayoutMode layoutMode_ = LayoutMode::DockedBar;
     struct SettingGroupBox {
@@ -337,6 +358,7 @@ private:
     void paintNowNextBanner(juce::Graphics& g, juce::Rectangle<int> bounds) const;
     juce::String withShortcutHint(const juce::String& baseTip, ControlAction action) const;
     void refreshStaticTransportTooltips();
+    void updatePadAutoStartButtonUi();
     bool anySectionUsesEighths() const;
     bool anySectionUsesSixteenths() const;
     bool shouldShowEighthsFader() const;

@@ -6,6 +6,7 @@
 #include "../Audio/PitchShiftUtils.h"
 #include "../Audio/SectionJumpUtils.h"
 #include "../Audio/SoftLimiter.h"
+#include "../Audio/AmbientPadSynth.h"
 #include "../Audio/TapTempoUtils.h"
 #include "../Audio/BpmDetector.h"
 #include "../Common/QrCodeGenerator.h"
@@ -4034,6 +4035,97 @@ void testSoftLimiterTransparencyCeilingAndIsolation() {
     std::cout << "[Test] SoftLimiter verified!" << std::endl;
 }
 
+void testAmbientPadSynthKeyCrossfadeAndEnvelopes() {
+    using namespace tracks;
+    std::cout << "[Test] AmbientPadSynth: Key Register, Envelopes, Crossfade & Presets..." << std::endl;
+    auto require = [](bool cond, const std::string& msg) {
+        if (!cond) throw std::runtime_error("AmbientPadSynth test failed: " + msg);
+    };
+
+    AmbientPadSynth synth;
+    synth.reset(44100.0);
+    synth.setFadeSeconds(0.25f); // fast fade for crisp test runtime
+    synth.setGain(0.8f);
+    synth.setTone(0.5f);
+
+    // 1. Silent when disabled
+    {
+        std::vector<float> bufL(512, 0.0f), bufR(512, 0.0f);
+        require(!synth.renderAdd(bufL.data(), bufR.data(), 512), "Disabled pad renders nothing");
+        require(!synth.isAudible(), "Disabled pad is not audible");
+    }
+
+    // 2. Register folding keeps every key in F2 (41) .. E3 (52) and parses Major/Minor keys
+    for (int pc = 0; pc < 12; ++pc) {
+        const int midi = AmbientPadSynth::pitchClassToRootMidiNote(pc);
+        require(midi >= 41 && midi <= 52, "Every pitch class folds cleanly into F2..E3 register");
+    }
+    require(synth.setKey("G") && synth.getPitchClass() == 7 && synth.getKeyName() == "G", "Parse G major");
+    require(synth.setKey("F#m") && synth.getPitchClass() == 6 && synth.getKeyName() == "F#", "Parse F# minor");
+    require(synth.setKey("Eb") && synth.getPitchClass() == 3 && synth.getKeyName() == "Eb", "Parse Eb major");
+
+    // 3. Smooth swell-in with stereo width and zero clicks/NaNs
+    synth.setKey("C");
+    synth.setEnabled(true);
+    {
+        const int total = 44100 / 2; // 0.5s
+        std::vector<float> bufL(static_cast<size_t>(total), 0.0f);
+        std::vector<float> bufR(static_cast<size_t>(total), 0.0f);
+        require(synth.renderAdd(bufL.data(), bufR.data(), total), "Enabled pad renders audio");
+        require(synth.isAudible(), "Enabled pad reports audible");
+
+        float maxAbs = 0.0f;
+        float maxStep = 0.0f;
+        float stereoDiff = 0.0f;
+        for (int i = 0; i < total; ++i) {
+            require(std::isfinite(bufL[static_cast<size_t>(i)]) && std::isfinite(bufR[static_cast<size_t>(i)]),
+                    "Pad samples are finite");
+            maxAbs = std::max(maxAbs, std::max(std::abs(bufL[static_cast<size_t>(i)]), std::abs(bufR[static_cast<size_t>(i)])));
+            stereoDiff = std::max(stereoDiff, std::abs(bufL[static_cast<size_t>(i)] - bufR[static_cast<size_t>(i)]));
+            if (i > 0) {
+                maxStep = std::max(maxStep, std::abs(bufL[static_cast<size_t>(i)] - bufL[static_cast<size_t>(i - 1)]));
+            }
+        }
+        require(maxAbs > 0.05f && maxAbs < 0.75f, "Pad sits in warm headroom range");
+        require(stereoDiff > 0.01f, "Detuned stereo oscillators produce genuine stereo width");
+        require(maxStep < 0.06f, "Swell-in is smooth without click transients");
+    }
+
+    // 4. Smooth equal-power crossfade between keys (C -> G) across presets
+    const AmbientPadPreset presets[3] = { AmbientPadPreset::Warm, AmbientPadPreset::Shimmer, AmbientPadPreset::Deep };
+    for (int pIdx = 0; pIdx < 3; ++pIdx) {
+        synth.setPreset(presets[pIdx]);
+        synth.setKey(pIdx % 2 == 0 ? "G" : "D");
+        const int total = 44100 / 2;
+        std::vector<float> bufL(static_cast<size_t>(total), 0.0f);
+        std::vector<float> bufR(static_cast<size_t>(total), 0.0f);
+        require(synth.renderAdd(bufL.data(), bufR.data(), total), "Key crossfade renders smoothly");
+        float maxStep = 0.0f;
+        float rmsMid = 0.0f;
+        for (int i = 1; i < total; ++i) {
+            maxStep = std::max(maxStep, std::abs(bufL[static_cast<size_t>(i)] - bufL[static_cast<size_t>(i - 1)]));
+            if (i >= total / 4 && i < total / 2) {
+                rmsMid += bufL[static_cast<size_t>(i)] * bufL[static_cast<size_t>(i)];
+            }
+        }
+        require(maxStep < 0.08f, "Key/preset crossfade has no abrupt click discontinuity");
+        require(std::sqrt(rmsMid / static_cast<float>(total / 4)) > 0.02f, "Equal-power crossfade stays warm through midpoint");
+    }
+
+    // 5. Smooth fade-out back to silence
+    synth.setEnabled(false);
+    {
+        const int total = 44100 / 2; // > 0.25s fade
+        std::vector<float> bufL(static_cast<size_t>(total), 0.0f);
+        std::vector<float> bufR(static_cast<size_t>(total), 0.0f);
+        synth.renderAdd(bufL.data(), bufR.data(), total);
+        require(!synth.isAudible(), "Pad settles cleanly to silent after fade-out completes");
+        require(std::abs(bufL.back()) < 1e-5f && std::abs(bufR.back()) < 1e-5f, "Tail reaches exact silence");
+    }
+
+    std::cout << "[Test] AmbientPadSynth verified!" << std::endl;
+}
+
 int main() {
     try {
         testMetronomeCalculations();
@@ -4060,6 +4152,7 @@ int main() {
         testSectionDirectionAnnouncementAndCountFit();
         testMidiClockOutAndSectionMidiCues();
         testSoftLimiterTransparencyCeilingAndIsolation();
+        testAmbientPadSynthKeyCrossfadeAndEnvelopes();
         std::cout << "[Test] All AudioEngine tests passed!" << std::endl;
         return 0;
     } catch (const std::exception& e) {

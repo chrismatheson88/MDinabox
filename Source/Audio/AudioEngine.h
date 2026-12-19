@@ -10,6 +10,7 @@
 #include "PitchShiftUtils.h"
 #include "SectionJumpUtils.h"
 #include "SoftLimiter.h"
+#include "AmbientPadSynth.h"
 #include <signalsmith-stretch.h>
 #include <array>
 #include <cmath>
@@ -118,6 +119,28 @@ public:
     MidiOutputService* getMidiOutputService() const { return midiOut_; }
     int getClickChannel() const { return metronome_.getClickChannel(); }
     int getGuideChannel() const { return metronome_.getGuideChannel(); }
+
+    // Built-in Key-Following Ambient Pad (runs independently of song play/stop/fade-out)
+    void setAmbientPadEnabled(bool enabled) { ambientPad_.setEnabled(enabled); }
+    bool isAmbientPadEnabled() const { return ambientPad_.isEnabled(); }
+    bool isAmbientPadAudible() const { return ambientPad_.isAudible(); }
+    bool setAmbientPadKey(const std::string& keyName) { return ambientPad_.setKey(keyName); }
+    void setAmbientPadPitchClass(int pc) { ambientPad_.setPitchClass(pc); }
+    int getAmbientPadPitchClass() const { return ambientPad_.getPitchClass(); }
+    std::string getAmbientPadKeyName() const { return ambientPad_.getKeyName(); }
+    void setAmbientPadGain(float gain) { ambientPad_.setGain(gain); }
+    float getAmbientPadGain() const { return ambientPad_.getGain(); }
+    void setAmbientPadTone(float tone01) { ambientPad_.setTone(tone01); }
+    float getAmbientPadTone() const { return ambientPad_.getTone(); }
+    void setAmbientPadPreset(AmbientPadPreset preset) { ambientPad_.setPreset(preset); }
+    AmbientPadPreset getAmbientPadPreset() const { return ambientPad_.getPreset(); }
+    void setAmbientPadFadeSeconds(float seconds) { ambientPad_.setFadeSeconds(seconds); }
+    float getAmbientPadFadeSeconds() const { return ambientPad_.getFadeSeconds(); }
+    void setAmbientPadOutputRouting(int channelZeroIdx, bool stereo) { ambientPad_.setOutputRouting(channelZeroIdx, stereo); }
+    int getAmbientPadOutputChannel() const { return ambientPad_.getOutputChannel(); }
+    bool isAmbientPadStereoOutput() const { return ambientPad_.isStereoOutput(); }
+    void setAmbientPadAutoStart(bool autoStart) { ambientPadAutoStart_.store(autoStart, std::memory_order_relaxed); }
+    bool isAmbientPadAutoStart() const { return ambientPadAutoStart_.load(std::memory_order_relaxed); }
 
     // One-shot text-to-speech announcement routed directly to the Guide channel
     struct AnnouncementVoiceOption {
@@ -344,6 +367,12 @@ private:
     juce::AudioFormatManager formatManager_;
     Metronome metronome_;
     SoftLimiter outputLimiter_;
+    AmbientPadSynth ambientPad_;
+    std::atomic<bool> ambientPadAutoStart_{false};
+    bool renderAmbientPadIntoChannels(float* const* channelPtrs,
+                                      int numChannels,
+                                      int numSamples,
+                                      float externalGainScale);
     MidiOutputService* midiOut_ = nullptr;
 
     std::vector<LoadedTrack> loadedTracks_;

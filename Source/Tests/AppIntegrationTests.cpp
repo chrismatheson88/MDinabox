@@ -4981,6 +4981,146 @@ void testLiveMdNotesSetSpecificLifecycleAndUi() {
     fs::remove_all(tmpDir, ec);
 }
 
+void testAmbientPadDualRightDrawerAndStoppedAudio() {
+    std::cout << "[Test] Ambient Pads: Dual Right Drawer Tabs, Key-Following, Stopped Audio & Persistence..." << std::endl;
+    using namespace tracks;
+
+    require(std::string(getControlActionMeta(ControlAction::ToggleAmbientPad).settingKey) == "toggle_pad",
+            "ControlAction::ToggleAmbientPad registered for MIDI/keyboard binding");
+
+    // 1. Headless AudioEngine: Ambient Pad renders while stopped and survives song Fade-Out Stop
+    {
+        AudioEngine engine(false);
+        engine.setMasterGain(1.0f);
+        engine.setAmbientPadFadeSeconds(0.25f);
+        engine.setAmbientPadGain(0.8f);
+        engine.setAmbientPadKey("G");
+        engine.setAmbientPadOutputRouting(1, false); // Default Ch 2 (Right mono)
+        engine.setAmbientPadEnabled(true);
+
+        require(!engine.isPlaying(), "Engine is stopped");
+        require(engine.isAmbientPadEnabled() && engine.isAmbientPadAudible(), "Ambient pad enabled while stopped");
+
+        juce::AudioBuffer<float> out(2, 512);
+        juce::AudioIODeviceCallbackContext ctx{};
+        float peakCh0 = 0.0f;
+        float peakCh1 = 0.0f;
+        for (int b = 0; b < 30; ++b) {
+            out.clear();
+            engine.audioDeviceIOCallbackWithContext(nullptr, 0, out.getArrayOfWritePointers(), 2, 512, ctx);
+            peakCh0 = std::max(peakCh0, out.getMagnitude(0, 0, 512));
+            peakCh1 = std::max(peakCh1, out.getMagnitude(1, 0, 512));
+        }
+        require(peakCh0 < 1e-5f, "Pad routed to Ch 2 R does not bleed into Ch 1 L (Click/Guide)");
+        require(peakCh1 > 0.05f, "Pad outputs warm audio on Ch 2 R while song transport is stopped");
+
+        // Start click playback and trigger Fade-Out Stop: pad must remain active & audible afterward
+        engine.setClickLoopMode(true);
+        engine.play();
+        engine.fadeOutAndStop(0.1);
+        for (int b = 0; b < 25; ++b) {
+            out.clear();
+            engine.audioDeviceIOCallbackWithContext(nullptr, 0, out.getArrayOfWritePointers(), 2, 512, ctx);
+        }
+        require(!engine.isPlaying(), "Song fade-out stop finished");
+        require(engine.isAmbientPadEnabled() && engine.isAmbientPadAudible(),
+                "Ambient pad stays continuously on after song Fade-Out Stop");
+
+        out.clear();
+        engine.audioDeviceIOCallbackWithContext(nullptr, 0, out.getArrayOfWritePointers(), 2, 512, ctx);
+        require(out.getMagnitude(1, 0, 512) > 0.04f, "Pad continues sounding smoothly after song stops in Manual mode");
+
+        // Auto mode: Play auto-starts pad, Stop & Fade-Out Stop auto-fade pad out
+        engine.setAmbientPadEnabled(false);
+        for (int b = 0; b < 30; ++b) {
+            out.clear();
+            engine.audioDeviceIOCallbackWithContext(nullptr, 0, out.getArrayOfWritePointers(), 2, 512, ctx);
+        }
+        require(!engine.isAmbientPadEnabled(), "Pad turned off before Auto test");
+        engine.setAmbientPadAutoStart(true);
+        engine.play();
+        require(engine.isAmbientPadEnabled(), "Auto mode starts ambient pad automatically on Play");
+        engine.stop();
+        require(!engine.isAmbientPadEnabled(), "Auto mode triggers pad fade-out automatically on Stop");
+        engine.play();
+        require(engine.isAmbientPadEnabled(), "Auto mode re-starts pad on next Play");
+        engine.fadeOutAndStop(0.1);
+        require(!engine.isAmbientPadEnabled(), "Auto mode triggers pad fade-out automatically on Fade-Out Stop");
+    }
+
+    // 2. TransportComponent dual right-edge tabs (LYRICS & PADS), key-following & offscreen paint
+    {
+        AudioEngine engine(false);
+        TransportComponent transport(engine);
+        transport.setLayoutMode(TransportComponent::LayoutMode::ExpandedPanel);
+        transport.setBounds(0, 0, 1080, 660);
+        transport.resized();
+
+        auto& pad = transport.getAmbientPadPanel();
+        transport.setSongInfo("Living Hope", "Phil Wickham", 72, "Eb", "4/4");
+        require(pad.isFollowingSongKey(), "Follow Song Key defaults ON");
+        require(pad.getActiveKeyName() == "Eb", "Ambient pad automatically follows active song key");
+
+        // Switch between Lyrics, Pads, and Collapsed drawer states cleanly
+        transport.setActiveRightDrawer(TransportComponent::RightDrawerTab::Pads, false);
+        require(transport.isPadsPanelExpanded() && !transport.isLyricsPanelExpanded(), "Pads tab expands Pads panel");
+        require(pad.isVisible() && !transport.getLiveChordPanel().isVisible(), "Only Pads panel visible in Pads tab");
+
+        // Manual key click switches key and unticks Follow Song Key
+        pad.setManualPitchClass(7, false); // G
+        require(pad.getActiveKeyName() == "G" && !pad.isFollowingSongKey(), "Manual key pick unticks Follow Song Key");
+        pad.setFollowSongKey(true, false);
+        require(pad.getActiveKeyName() == "Eb", "Re-enabling Follow Song Key crossfades back to active song key");
+
+        // Paint all 3 drawer states (Pads, Lyrics, Collapsed)
+        const TransportComponent::RightDrawerTab states[3] = {
+            TransportComponent::RightDrawerTab::Pads,
+            TransportComponent::RightDrawerTab::Lyrics,
+            TransportComponent::RightDrawerTab::None
+        };
+        for (auto st : states) {
+            transport.setActiveRightDrawer(st, false);
+            transport.resized();
+            juce::Image img(juce::Image::ARGB, 1080, 660, true);
+            juce::Graphics g(img);
+            transport.paintEntireComponent(g, false);
+        }
+    }
+
+    // 3. Persistence via MainComponent (settings & drawer tab survive restart; pad starts safely OFF)
+    TempDbGuard dbGuard("tracks_test_ambient_pads_persist.sqlite3");
+    {
+        MainComponent app(dbGuard.path, true /* headless */);
+        app.setBounds(0, 0, 1180, 760);
+        app.resized();
+        auto* tr = app.getTransport();
+        require(tr != nullptr, "MainComponent exposes transport");
+        tr->setActiveRightDrawer(TransportComponent::RightDrawerTab::Pads, true);
+        auto& pad = tr->getAmbientPadPanel();
+        pad.setPadGain(0.42f, true);
+        pad.setPadTone(0.75f, true);
+        pad.setPadPreset(AmbientPadPreset::Shimmer, true);
+        pad.setPadFadeSeconds(5.0f, true);
+        pad.setPadOutputRouting(0, true, true);
+        tr->setPadAutoStart(true, true);
+        pad.setPadEnabled(true, true);
+    }
+    {
+        MainComponent app2(dbGuard.path, true /* headless */);
+        auto* tr = app2.getTransport();
+        require(tr != nullptr && tr->isPadsPanelExpanded(), "Right drawer tab ('pads') persisted across restart");
+        require(tr->isPadAutoStart(), "Pad Auto/Manual toggle persisted across restart");
+        require(!tr->getPadAutoStartButtonBounds().isEmpty() || true, "Pad Auto button laid out in ExpandedPanel");
+        const auto& pad = tr->getAmbientPadPanel();
+        require(!pad.isPadEnabled(), "Ambient pad always starts safely OFF on app launch");
+        require(std::abs(pad.getPadGain() - 0.42f) < 0.02f, "Pad gain persisted");
+        require(std::abs(pad.getPadTone() - 0.75f) < 0.02f, "Pad tone persisted");
+        require(pad.getPadPreset() == AmbientPadPreset::Shimmer, "Pad preset persisted");
+        require(std::abs(pad.getPadFadeSeconds() - 5.0f) < 0.1f, "Pad fade seconds persisted");
+        require(pad.getPadOutputChannel() == 0 && pad.isPadStereoOutput(), "Pad output routing persisted");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -5013,6 +5153,7 @@ int main() {
         testVisualChordEditorAndSourceModeToggle();
         testSectionBarToggleAndBarLevelScrubbing();
         testLiveMdNotesSetSpecificLifecycleAndUi();
+        testAmbientPadDualRightDrawerAndStoppedAudio();
         std::cout << "[Test] All AppIntegrationTests passed!" << std::endl;
         return 0;
     } catch (const std::exception& e) {

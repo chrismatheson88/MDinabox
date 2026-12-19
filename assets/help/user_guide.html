@@ -222,28 +222,28 @@
     <nav>
       <a href="#quick-start">1. Quick Start</a>
       <a href="#library">2. Song Library &amp; Arrangements</a>
-      <a href="#pre-song">3. Track Sections &amp; Pre Song</a>
-      <a href="#beat-grid">4. Tempo Map &amp; Beat Grid</a>
+      <a href="#pre-song">3. Sections, Cues &amp; Pre Song</a>
+      <a href="#beat-grid">4. Tempo, Meter &amp; Beat Grid</a>
       <a href="#live">5. Play Live &amp; Transitions</a>
-      <a href="#stage">6. LAN Stage Display</a>
+      <a href="#stage">6. Stage Display &amp; MD Remote</a>
       <a href="#chordpro">7. ChordPro Quick Reference</a>
-      <a href="#shortcuts">8. Shortcuts, MIDI &amp; Settings</a>
+      <a href="#shortcuts">8. MIDI, Shortcuts &amp; Settings</a>
       <a href="#troubleshooting">9. Troubleshooting</a>
     </nav>
   </aside>
 
   <main>
     <h1>MDinabox User Guide</h1>
-    <p class="lead">Everything you need to set up songs, build setlists, run multi-channel backing tracks and clicks live, and share lyrics &amp; cues to band screens.</p>
+    <p class="lead">Everything you need to set up songs, build setlists, run multi-channel backing tracks, clicks, and MIDI Clock live, and share lyrics, notes &amp; remote control to band screens.</p>
 
     <h2 id="quick-start">1. Quick Start (5-Minute Setup)</h2>
     <div class="card">
       <ol>
-        <li><strong>Configure Audio (<span class="pill pill-pink">Settings</span> &rarr; Audio):</strong> Pick your audio interface or speakers under <em>Audio Output Device</em>, choose your Click Sound pack, Guide Voice (with Preload &amp; Test), and optional song &amp; key announcements.</li>
+        <li><strong>Configure Audio (<span class="pill pill-pink">Settings</span> &rarr; Audio):</strong> Pick your audio interface or speakers under <em>Audio Output Device</em> (hot-plug &amp; auto-failover keep audio active if headphones/interfaces connect or disconnect, and macOS <strong>Exclusive Output (Hog Mode)</strong> blocks system notifications). Choose your Click Sound pack, Guide Voice (with Preload &amp; Test), and optional song &amp; key announcements.</li>
         <li><strong>Add a Song (<span class="pill pill-blue">Song Library</span>):</strong> Click <strong>Add new song</strong> at the top of <strong>SONGS</strong> to enter a song manually or import ChordPro files, then refine <strong>SONG DETAILS</strong> (edits auto-save continuously).</li>
-        <li><strong>Add an Arrangement:</strong> Under <strong>ARRANGEMENTS</strong>, click <strong>Add Arrangement</strong> to import a folder of WAV/FLAC/MP3/M4A stems, extract 4 or 6 stems from YouTube, or create a click/guide-only arrangement with sections.</li>
-        <li><strong>Build a Setlist (<span class="pill pill-purple">Play Live</span>):</strong> Click <strong>New Set</strong> in the <strong>SET</strong> box, or click the <strong>+</strong> button on any song row in Song Library, or use <strong>Add song to set...</strong> at the bottom of Play Live's <strong>SONGS</strong> list.</li>
-        <li><strong>Perform Live &amp; Share Band Screens:</strong> Hit <kbd>Space</kbd> to start playback, click sections on the waveform to jump/repeat, slide out the <strong>LYRICS</strong> tab on the right edge, and scan the QR code in <strong>Settings &rarr; Stage Display</strong> to open live views on phones or tablets.</li>
+        <li><strong>Add an Arrangement:</strong> Under <strong>ARRANGEMENTS</strong>, click <strong>Add Arrangement</strong> (or <strong>Duplicate Arrangement</strong>) to import a folder of WAV/FLAC/MP3/M4A stems, extract 4 or 6 stems from YouTube, or create a click/guide-only arrangement with sections.</li>
+        <li><strong>Build a Setlist (<span class="pill pill-purple">Play Live</span>):</strong> Click <strong>New Set</strong> in the <strong>SET</strong> box, click the <strong>+</strong> button on any song row in Song Library, or use <strong>Add song to set...</strong> at the bottom of Play Live's <strong>SONGS</strong> list.</li>
+        <li><strong>Perform Live &amp; Share Band Screens:</strong> Hit <kbd>Space</kbd> to start playback, click sections (or bars in <code>Bar</code> mode) on the waveform to jump/repeat, slide out the <strong>LYRICS</strong> tab on the right edge, and scan the QR code in <strong>Settings &rarr; Stage Display</strong> to open live views on phones or tablets.</li>
       </ol>
     </div>
 
@@ -251,60 +251,68 @@
     <p><strong>Song Library</strong> uses a three-column layout: <strong>SONGS</strong> on the left, <strong>SONG DETAILS</strong> and <strong>ARRANGEMENTS</strong> in the middle, and a live <strong>CHORDS</strong> viewer on the right. Every edit in Song Details auto-saves automatically — there is no manual Save button to forget.</p>
     <ul>
       <li><strong>Songs List:</strong> Click <strong>Add new song</strong> at the top (manual entry, 1 or multiple ChordPro files, or import a ChordPro folder), filter with multi-word search (title, artist, key, notes), and click the <strong>+</strong> button at the right end of any row to add that song directly to a setlist.</li>
-      <li><strong>Song Details:</strong> Edit Title, Artist, default Tempo (with <strong>Tap</strong>), Key, Time Signature, and Notes. <strong>Delete Song</strong> sits at the bottom right of the card.</li>
-      <li><strong>Multiple Arrangements:</strong> One song can hold several arrangements (e.g., <em>Full Band</em>, <em>Acoustic</em>, <em>Short Ending</em>), each with its own stems, tempo, key, sections, tempo map, Beat Grid anchor, and click settings. Use <strong>Add Arrangement</strong>, <strong>Edit Arrangement</strong>, or <strong>Delete Arrangement</strong>.</li>
+      <li><strong>Song Details:</strong> Edit Title, Artist, default Tempo (with <strong>Tap</strong>), Key, Time Signature, and Notes (automatically copied as the initial set note when added to a setlist). <strong>Delete Song</strong> sits at the bottom right of the card.</li>
+      <li><strong>Multiple &amp; Duplicated Arrangements:</strong> One song can hold several arrangements (e.g., <em>Full Band</em>, <em>Acoustic</em>, <em>Short Ending</em>), each with its own stems, tempo, key, sections, tempo/meter map, Beat Grid anchor, and click settings. Use <strong>Add Arrangement</strong>, <strong>Duplicate Arrangement</strong> (pre-populates a copy with all sections, tempo/meter map, and settings), <strong>Edit Arrangement</strong>, or <strong>Delete Arrangement</strong>.</li>
       <li><strong>Import Tracks &amp; AI Stem Separation:</strong> Inside <em>Add / Edit Arrangement</em>, browse a folder under <strong>Import Tracks</strong>, leave it blank for a click/guide-only arrangement, or paste a YouTube URL to extract <strong>4 stems</strong> (Drums, Bass, Other, Vocals) or <strong>6 stems</strong> (Drums, Bass, Guitar, Piano, Other, Vocals) as lossless FLAC files. When editing an existing arrangement, <strong>Import Tracks</strong> opens blank so current tracks stay untouched, <strong>Clear</strong> only clears the browsed path, current tracks appear inline below Tempo/Key with a <strong>Remove Current Tracks</strong> toggle, and replacing or removing tracks always asks for confirmation on save.</li>
       <li><strong>Live Chords Pane:</strong> Switch between multiple attached chord sheets or click <strong>+ Add</strong>, <strong>Edit</strong> (Visual chords-over-lyrics drag editor or Source mode), or <strong>Remove</strong> at the top. Adjust <strong>Transpose</strong> (<code>-5</code> to <code>+6</code> relative to the song's key, with <strong>Reset</strong>), <strong>Text</strong> (<code>A-</code>, <code>A+</code>, <strong>2 Columns</strong>), <strong>Capo</strong> (<code>0</code>–<code>11</code>), <strong>Use Arrangement flow</strong>, and <strong>Printable Version</strong> (with <strong>Fit to 1 Page</strong> and <strong>Print / PDF...</strong>).</li>
     </ul>
 
-    <h2 id="pre-song">3. Track Sections &amp; Pre Song</h2>
+    <h2 id="pre-song">3. Track Sections, Directions, Sticky Clicks, MIDI Cues &amp; Pre Song</h2>
     <p>In the <strong>Sections</strong> tab of an arrangement, map out your song structure (<code>Intro</code>, <code>Verse 1</code>, <code>Chorus 1</code>, <code>Bridge</code>, <code>Ending</code>) with each section's length in bars.</p>
     <ul>
-      <li><strong>Live Inline Editing &amp; Reordering:</strong> Click any section row to edit its name or bar length live immediately (no Save button needed), with inline <strong>Duplicate</strong> and <strong>Delete</strong> buttons. Drag rows by their handle to reorder; new rows at the bottom include <strong>Add</strong> and <strong>Cancel</strong>.</li>
+      <li><strong>Live Inline Editing &amp; Reordering:</strong> Click any section row to edit its name, Direction, bar length, click override, or MIDI cue live immediately (no Save button needed), with inline <strong>Duplicate</strong> and <strong>Delete</strong> buttons. Drag rows by their handle to reorder; new rows at the bottom include <strong>Add</strong> and <strong>Cancel</strong>.</li>
+      <li><strong>Spoken Direction Cues:</strong> Enter optional free text in the <strong>Direction</strong> field beside the section name (e.g., <code>Chorus</code> + <code>drop down</code>). MDinabox speaks <em>"Chorus, drop down"</em> and automatically fits whichever count-in numbers remain in the bar.</li>
+      <li><strong>Sticky Per-Section 8ths &amp; 16ths Clicks:</strong> Section 1 defaults to the arrangement's base click toggles. Every following section inherits the previous section's clicks until you change it — and any change stays active for all following sections until changed back.</li>
+      <li><strong>Per-Section MIDI Cues:</strong> Click the MIDI cue button on any section row to fire a <strong>Program Change</strong>, <strong>CC</strong>, or <strong>Note On/Off</strong> message on Beat 1 of that section (great for switching guitar presets, synth patches, or lighting scenes), complete with an inline <strong>Test</strong> button.</li>
       <li><strong>Copy from Other Arrangement / ChordPro:</strong> Use <strong>Copy from:</strong> <strong>Other Arrangement</strong> or <strong>ChordPro</strong> (each automatically greyed out if unavailable) to populate sections from another arrangement or from your chart's <code>{flow: ...}</code> / headings.</li>
-      <li><strong>Spoken Guide Cues:</strong> MDinabox announces each upcoming section in the bar before it begins using your selected Guide Voice.</li>
     </ul>
     <div class="tip">
       <strong>Using Pre Song:</strong> Add <code>Pre Song</code> when you want looping click/intro space before backing tracks begin. MDinabox places it at the start and inserts a manual-length <code>Count</code> section right after it. When you press Play, <strong>Pre Song loops automatically</strong> with zero track audio. Toggle <strong>Loop</strong> off (<kbd>R</kbd>, button, or MIDI) when you're ready to enter the song — it finishes the current pass and flows straight into <code>Count</code> and your tracks. If your Beat Grid has pre-roll audio longer than <code>Count</code>, any audio before the end of <code>Pre Song</code> is cleanly cut off. <code>Pre Song</code> never displays or scrolls lyrics.
     </div>
 
-    <h2 id="beat-grid">4. Tempo Map &amp; Beat Grid Anchor</h2>
+    <h2 id="beat-grid">4. Tempo &amp; Meter Map &amp; Beat Grid Anchor</h2>
     <ul>
-      <li><strong>Tempo Map:</strong> Program instant BPM steps or gradual linear ramps (accelerando / ritardando), or import an existing tempo map directly from a Standard MIDI File (<code>.mid</code>).</li>
+      <li><strong>Combined Tempo &amp; Meter:</strong> Program instant BPM steps, gradual linear ramps (accelerando / ritardando), and bar-based <strong>Time Signature</strong> changes (e.g., dropping into <code>6/8</code> or a <code>2/4</code> turnaround), or import an existing tempo &amp; meter map directly from a Standard MIDI File (<code>.mid</code>). When an arrangement has programmed meter changes, the Play Live <strong>TIME SIGNATURE</strong> dropdown locks read-only with a tooltip so the timeline stays protected.</li>
       <li><strong>Beat Grid Anchor:</strong> Align your stems to the metronome grid visually on the waveform. Apply the auto-detected BPM (prioritizing the Drums stem), position the anchor on Beat 1, and press <strong>Preview</strong> to hear the click alongside your audio.</li>
     </ul>
 
     <h2 id="live">5. Play Live &amp; Transitions</h2>
-    <h3>Set &amp; Songs Sidebar</h3>
+    <h3>Set &amp; Songs Sidebar &amp; Live MD Notes</h3>
     <ul>
       <li>The <strong>SET</strong> box lets you pick sets, schedule a combined date &amp; time with the calendar icon, click <strong>New Set</strong>, <strong>Copy Set</strong>, <strong>Delete Set</strong>, or open <strong>Print Chord Sheets</strong>.</li>
       <li>The <strong>SONGS</strong> box lets you drag songs to reorder, click the subtle <strong>x</strong> on the right end of any row to remove a song, or add songs from the searchable <strong>Add song to set...</strong> bar at the bottom without interrupting playback.</li>
-      <li>Live Tempo, Key, or Time overrides mark the song with an amber <code>*</code> in the setlist without changing your Library defaults.</li>
+      <li><strong>Setlist Badges &amp; Overrides:</strong> Live Tempo, Key, or Time overrides mark the song with an amber <code>*</code> in the setlist without changing Library defaults. End transitions default to <strong>Cue next song</strong> (no pill); songs set to <strong>Stay</strong>, <strong>Autoplay</strong>, or <strong>Crossfade</strong> show a sky-blue badge.</li>
+      <li><strong>Set-Specific Live MD Notes:</strong> Click the amber <strong>NOTE</strong> pill (or <strong>+ Note</strong>) beside the song title to view, edit, <strong>Clear</strong>, or <strong>Reset to Song Note</strong>. Notes auto-copy from Song Library when a song is added to a set, stay independent per set thereafter, and push live to Stage Display.</li>
     </ul>
     <h3>Play Live Song Settings</h3>
     <ul>
-      <li>Grouped cleanly across the left half of the header: <strong>TEMPO</strong> (with <strong>Tap</strong>; <code>&plusmn;10 BPM</code> on tracks, <code>20–300 BPM</code> click-only), <strong>KEY</strong> (live pitch-shift keeping drums/FX unpitched), <strong>TIME SIGNATURE</strong>, <strong>ARRANGEMENT</strong>, <strong>USING</strong>, <strong>CLICK SOUNDS</strong> (<strong>Accent</strong>, <strong>8ths</strong>, <strong>16ths</strong>), <strong>CHORD SHEET</strong>, and <strong>LIVE EDITS</strong> (<strong>Reset</strong> or <strong>Save to Library</strong>).</li>
-      <li><strong>USING Modes:</strong> Choose <strong>Click Loop</strong> (continuous click only), <strong>Guide</strong> (runs your arrangement's sections, tempo map, and spoken cues without loading any backing audio files), or <strong>Tracks</strong> (full multi-channel backing stems &amp; cues).</li>
+      <li>Grouped cleanly across the left half of the header: <strong>TEMPO</strong> (with <strong>Tap</strong>; <code>&plusmn;10 BPM</code> on tracks, <code>20–300 BPM</code> click-only), <strong>KEY</strong> (live pitch-shift keeping drums/FX unpitched), <strong>TIME SIGNATURE</strong> (read-only when meter changes are programmed), <strong>ARRANGEMENT</strong> (with inline <strong>Edit</strong> button to open the full Arrangement Editor right from Play Live), <strong>USING</strong>, <strong>CLICK SOUNDS</strong> (<strong>Accent</strong>, <strong>8ths</strong>, <strong>16ths</strong>), <strong>CHORD SHEET</strong>, <strong>AMBIENT PAD</strong> (<strong>Manual</strong> / <strong>Auto</strong> toggle to auto-fade in on Play and auto-fade out on Stop/Fade Out/Song End, or keep manual control across stops), and <strong>LIVE EDITS</strong> (<strong>Reset</strong> or <strong>Save to Library</strong>).</li>
+      <li><strong>USING Modes:</strong> Choose <strong>Click Loop</strong> (continuous click only), <strong>Guide</strong> (runs your arrangement's sections, tempo/meter map, and spoken cues without loading any backing audio files), or <strong>Tracks</strong> (full multi-channel backing stems &amp; cues).</li>
     </ul>
-    <h3>Playback Deck, Current/Next &amp; Waveform</h3>
+    <h3>Playback Deck, Go to Click, Current/Next &amp; Waveform Scrubbing</h3>
     <ul>
-      <li><strong>Playback Buttons:</strong> The two-tier transport deck on the right half of the header provides <strong>Prev Song</strong>, <strong>Prev Section</strong>, <strong>Play/Pause</strong>, <strong>Stop</strong>, <strong>Next Section</strong>, and <strong>Next Song</strong> (plus <strong>Back to Start</strong> in Click Loop mode), with <strong>Fade Out</strong> (4-second raised-cosine fade; click again to stop immediately), <strong>Loop</strong>, and <strong>AT END</strong> transitions (<em>Stay</em>, <em>Cue next</em>, <em>Autoplay</em>, or <em>Crossfade</em> 1–4 bars) below.</li>
-      <li><strong>Current / Next &amp; Waveform:</strong> Glance at the <strong>Current / Next</strong> section banner above the interactive summed waveform. Click any section while stopped to start there with a 1-bar count-in, or click during playback to queue a seamless jump or repeat.</li>
+      <li><strong>Playback Buttons:</strong> The two-tier transport deck on the right half of the header provides <strong>Prev Song</strong> / <strong>Next Song</strong> (always cue without auto-playing), <strong>Prev Section</strong>, <strong>Play/Pause</strong>, <strong>Stop</strong>, and <strong>Next Section</strong> (plus <strong>Back to Start</strong> in Click Loop mode), with <strong>Fade Out</strong> (4-second raised-cosine fade; click again to stop immediately), <strong>Loop</strong>, <strong>Go to Click</strong>, and sky-blue <strong>AT END</strong> / <strong>BARS</strong> transition controls (<em>Cue next song</em> default, <em>Stay</em>, <em>Autoplay</em>, or <em>Crossfade</em> 1–4 bars) below.</li>
+      <li><strong>Go to Click:</strong> Click <strong>Go to Click</strong> (or trigger its MIDI/shortcut binding) during playback to announce <em>"Reverting to click loop"</em>, fade backing tracks smoothly out, and drop straight into Click Loop at the end of the bar with no count-in — keeping your exact place in the groove.</li>
+      <li><strong>Current / Next &amp; Waveform (<code>Section</code> / <code>Bar</code> Toggle):</strong> Glance at the <strong>Current / Next</strong> section banner above the interactive summed waveform, which displays stacked bottom-left pills wherever a section changes time signature or 8th/16th clicks. Keep the header toggle on <strong>Section</strong> (default for live safety) to click any section to start with a 1-bar count-in or queue a seamless jump/repeat — or switch to <strong>Bar</strong> during rehearsal to click/drag any bar (or step with <kbd>Left</kbd> / <kbd>Right</kbd>) for mid-section bar-level auditioning.</li>
     </ul>
-    <h3>Console Faders, Routing &amp; Lyrics Pull-Out</h3>
+    <h3>Console Faders, Split L/R Defaults, Soft Limiter &amp; Lyrics Pull-Out</h3>
     <ul>
-      <li><strong>Desk-Style Faders:</strong> Mix <strong>Master</strong>, <strong>Click</strong> (plus <strong>8th Click</strong> / <strong>16th Click</strong> when enabled), <strong>Guide</strong>, and individual audio stems alongside live multi-channel peak meters. Faders subtly highlight on cap hover and only move when clicked and dragged directly on the cap (scroll-wheel is disabled). Click the channel dropdown under any fader to route to hardware mono outputs or stereo pairs.</li>
-      <li><strong>Lyrics Pull-Out:</strong> Click the vertical <strong>LYRICS</strong> tab on the right edge to expand or collapse the scrolling teleprompter (up to 40% of Play Live width while faders resize smoothly to fit), switching between <em>Both</em>, <em>Lyrics Only</em>, and <em>Chords Only</em>.</li>
+      <li><strong>Desk-Style Faders &amp; Split L/R Defaults:</strong> Mix <strong>Master</strong>, <strong>Click</strong> (plus <strong>8th Click</strong> / <strong>16th Click</strong> when enabled), <strong>Guide</strong>, and individual audio stems alongside live multi-channel peak meters. Faders subtly highlight on cap hover and only move when clicked and dragged directly on the cap (scroll-wheel is disabled). By default, <strong>Click &amp; Guide</strong> route to <strong>Ch 1 (Left)</strong> and newly attached <strong>Tracks</strong> route to <strong>Ch 2 (Right, mono sum)</strong> until changed via the channel dropdown below any fader.</li>
+      <li><strong>Per-Channel Soft Limiter:</strong> A transparent zero-latency brickwall soft limiter protects every output channel from digital clipping independently (so loud tracks never duck your Click/Guide channel).</li>
+      <li><strong>Lyrics &amp; Ambient Pads Pull-Out Tabs:</strong> Two vertical tabs on the bottom-right edge open <strong>LYRICS</strong> (scrolling teleprompter in <em>Both</em>, <em>Lyrics Only</em>, or <em>Chords Only</em>) or <strong>PADS</strong> (built-in key-following <strong>Ambient Pads</strong> with <em>Warm</em>, <em>Shimmer</em>, and <em>Deep</em> presets, smooth key crossfades, 12-key grid, Level, Tone, Fade speed, and output routing — stays on even when click and tracks are stopped or faded out).</li>
     </ul>
 
-    <h2 id="stage">6. LAN Stage Display</h2>
-    <p>Share real-time lyrics, transposed chords, cues, and beat pulse to any phone, tablet, or TV on the same Wi-Fi network:</p>
+    <h2 id="stage">6. LAN Stage Display &amp; MD Remote</h2>
+    <p>Share real-time lyrics, transposed chords, set-specific MD Notes, cues, and beat pulse to any phone, tablet, or TV on the same Wi-Fi network:</p>
     <ol>
-      <li>Open <strong>Settings &rarr; Stage Display</strong> and enable <strong>Stage Server</strong>.</li>
+      <li>Open <strong>Settings &rarr; Stage Display</strong> (or click the <strong>Stage Display</strong> pill in the top header) and enable <strong>Stage Server</strong>.</li>
       <li>Scan the <strong>QR Code</strong> in Settings (or open <code>http://&lt;your-ip&gt;:8090/views</code>).</li>
-      <li>Choose a view card: <strong>Full Band</strong>, <strong>Lyrics</strong>, <strong>Band Chords</strong>, <strong>MD / Drums</strong>, or <strong>Chord Sheets</strong> (customize layouts with <strong>Configure Views...</strong>).</li>
-      <li>Tap the gear icon (<code>&#9881;</code>) on any device to adjust its own <strong>Theme</strong>, <strong>Font Size</strong>, <strong>Line Spacing</strong>, and (on chord views) <strong>Personal Capo</strong>.</li>
+      <li>Choose a view card: <strong>Full Band</strong>, <strong>Lyrics</strong>, <strong>Band Chords</strong>, <strong>MD / Drums</strong>, <strong>Chord Sheets</strong>, or opt-in <strong>MD Remote</strong> (customize layouts &amp; per-preset <em>Show MD Notes</em> with <strong>Configure Views...</strong>).</li>
+      <li><strong>Per-Device Capo, Transpose &amp; Settings:</strong> Tap the gear icon (<code>&#9881;</code>) on any device to set its own <strong>Theme</strong>, <strong>Font Size</strong>, <strong>Line Spacing</strong>, <strong>Show/Hide MD Notes</strong>, per-song <strong>Capo (0–11)</strong> (with played keys &amp; guitar-friendly <code>&#9733;</code> markers), and local <strong>Transpose (-5 to +6, per-song or all-songs)</strong> without affecting anyone else.</li>
     </ol>
+    <div class="tip">
+      <strong>Opt-In MD Remote (<code>/view/remote</code>):</strong> All band views stay strictly read-only. To control playback from an iPad or phone on stage, turn on <strong>Enable MD Remote Control</strong> in <strong>Settings &rarr; Stage Display</strong> (optionally adding a <strong>4-digit PIN</strong> lock). MD Remote provides Play/Pause, Stop, Fade Out, Loop, Go to Click / Back to Start, Prev/Next Song &amp; Section, tappable waveform sections (with cyan highlight), a slide-down Setlist picker, and a Mix &amp; Tempo drawer.
+    </div>
 
     <h2 id="chordpro">7. ChordPro Quick Reference</h2>
     <pre>{title: Amazing Grace}
@@ -328,7 +336,7 @@ Chorus:</pre>
       <li>Use <strong>Edit</strong> in Song Library's <strong>CHORDS</strong> bar to edit visually (drag chords over lyrics with snapping and Undo/Redo) or directly in ChordPro source mode.</li>
     </ul>
 
-    <h2 id="shortcuts">8. Default Shortcuts, MIDI &amp; Settings</h2>
+    <h2 id="shortcuts">8. MIDI Clock, Default Shortcuts &amp; Settings</h2>
     <table>
       <thead>
         <tr><th>Action</th><th>Default Key</th><th>Notes</th></tr>
@@ -337,26 +345,26 @@ Chorus:</pre>
         <tr><td>Play / Pause</td><td><kbd>Space</kbd></td><td>Starts or pauses playback</td></tr>
         <tr><td>Stop</td><td><kbd>Esc</kbd></td><td>Stops playback and resets to start</td></tr>
         <tr><td>Fade Out &amp; Stop</td><td><kbd>F</kbd></td><td>4-second raised-cosine fade-out (press again to hard-stop)</td></tr>
-        <tr><td>Previous / Next Song</td><td><kbd>[</kbd> / <kbd>]</kbd></td><td>Steps through songs in the active setlist</td></tr>
-        <tr><td>Skip Back / Forward Section</td><td><kbd>Left</kbd> / <kbd>Right</kbd></td><td>Selects start section when stopped; queues jump while playing</td></tr>
+        <tr><td>Previous / Next Song</td><td><kbd>[</kbd> / <kbd>]</kbd></td><td>Cues the previous or next song in the setlist without auto-playing</td></tr>
+        <tr><td>Skip Back / Forward</td><td><kbd>Left</kbd> / <kbd>Right</kbd></td><td>Steps Section (or Bar in <code>Bar</code> scrub mode) when stopped or playing</td></tr>
         <tr><td>Repeat / Loop Section</td><td><kbd>R</kbd></td><td>Toggles section repeat, click loop, or exits <code>Pre Song</code> loop</td></tr>
         <tr><td>Tap Tempo</td><td><kbd>T</kbd></td><td>Tap along to set live tempo</td></tr>
-        <tr><td>Open User Guide</td><td><kbd>F1</kbd> or <kbd>Cmd+/</kbd></td><td>Opens in-app Help, live bindings &amp; Guided Tour</td></tr>
+        <tr><td>Open User Guide</td><td><kbd>F1</kbd> or <kbd>Cmd+/</kbd></td><td>Opens in-app Help, live bindings &amp; 13-step Guided Tour</td></tr>
       </tbody>
     </table>
-    <p><strong>Settings</strong> is organized into four sections (switching tabs never interrupts playback):</p>
+    <p><strong>Settings</strong> is organized into four sections (switching tabs never interrupts playback, and clicking any header status pill jumps straight to its matching section):</p>
     <ul>
-      <li><strong>Audio:</strong> Output device, Click Sound packs, Guide Voice packs &amp; Kokoro neural voices (with <strong>Preload</strong> &amp; <strong>Test</strong>), spoken song &amp; key announcements (<code>"{Song} in {Key}"</code> with natural "B-flat" / "F-sharp" pronunciation), and Default Volumes.</li>
+      <li><strong>Audio:</strong> Output device (with automatic hot-plug &amp; system-default failover), macOS <strong>Exclusive Output (Hog Mode)</strong> to block system notifications, Click Sound packs, Guide Voice packs &amp; Kokoro neural voices (with <strong>Preload</strong> &amp; <strong>Test</strong>), spoken song &amp; key announcements (<code>"{Song} in {Key}"</code> with natural "B-flat" / "F-sharp" pronunciation), and Default Volumes.</li>
       <li><strong>Storage &amp; Backup:</strong> Independent local or external folders for <strong>Audio Storage &amp; FLAC</strong> (with WAV-to-FLAC compression) and <strong>Chord Sheets Storage</strong>, plus portable <code>.zip</code> library backup &amp; restore.</li>
-      <li><strong>MIDI &amp; Shortcuts:</strong> Customize any keyboard shortcut or bind a MIDI controller (Note On, CC, or Program Change) with <strong>MIDI Learn</strong>.</li>
-      <li><strong>Stage Display:</strong> Enable the LAN web server, pick port &amp; presets, view the scannable QR code, and set Click Scroll duration for click-only songs.</li>
+      <li><strong>MIDI &amp; Shortcuts:</strong> Customize any keyboard shortcut or bind a MIDI controller (Note On, CC, or Program Change) with <strong>MIDI Learn</strong> across all 56 actions (including <strong>Go to Click</strong> and <strong>Toggle Ambient Pad</strong>), and enable <strong>MIDI Clock Out</strong> (24 PPQN + Start/Stop) to sync external pedals and synths to live tempo, compound meters, and tempo ramps.</li>
+      <li><strong>Stage Display:</strong> Enable the LAN web server, pick port &amp; presets (including <em>Show MD Notes</em>), enable opt-in <strong>MD Remote Control</strong> + optional 4-digit PIN lock, view the scannable QR code, and set Click Scroll duration for click-only songs.</li>
     </ul>
 
     <h2 id="troubleshooting">9. Troubleshooting</h2>
     <ul>
-      <li><strong>No audio output:</strong> Open <strong>Settings &rarr; Audio</strong> to confirm your Audio Output Device, then check the output channel dropdowns below each fader in <strong>Play Live</strong>.</li>
-      <li><strong>Tracks drift or don't line up with the click:</strong> Open the arrangement's <strong>Beat Grid</strong> tab, align the anchor to Beat 1 of a musical bar, and test with <strong>Preview</strong>.</li>
-      <li><strong>Tablet cannot connect to Stage Display:</strong> Ensure both devices are on the same Wi-Fi network, Stage Server is enabled in <strong>Settings &rarr; Stage Display</strong>, and macOS Firewall permits incoming connections for MDinabox.</li>
+      <li><strong>No audio output:</strong> Click the <strong>Audio</strong> pill in the top header to confirm your Audio Output Device (or toggle <strong>Exclusive Output (Hog Mode)</strong> if another app holds the device), then check the output channel dropdowns below each fader in <strong>Play Live</strong> (defaults are Click/Guide on Ch 1 L and Tracks on Ch 2 R).</li>
+      <li><strong>Tracks drift or don't line up with the click:</strong> Click <strong>Edit</strong> next to the Arrangement dropdown on Play Live, open the <strong>Beat Grid</strong> tab, align the anchor to Beat 1 of a musical bar, and test with <strong>Preview</strong>.</li>
+      <li><strong>Tablet cannot connect to Stage Display or MD Remote:</strong> Ensure both devices are on the same Wi-Fi network, <strong>Stage Server</strong> is enabled in <strong>Settings &rarr; Stage Display</strong> (plus <strong>Enable MD Remote Control</strong> for <code>/view/remote</code>), and macOS Firewall permits incoming connections for MDinabox.</li>
     </ul>
   </main>
 </div>
