@@ -863,36 +863,58 @@ public:
     int getValue() const { return value_; }
 
     void paint(juce::Graphics& g) override {
-        auto bounds = getLocalBounds().toFloat().reduced(0.5f);
-        g.setColour(AppTheme::bgInput);
-        g.fillRoundedRectangle(bounds, 4.0f);
+        auto bounds = getLocalBounds().toFloat().reduced(1.0f);
+        const float cornerR = 5.0f;
+        const juce::Colour sky(0xff38bdf8);
+        const bool hovered = isMouseOver(true);
+
+        g.setColour(sky.withAlpha(hovered ? 0.22f : 0.16f));
+        g.fillRoundedRectangle(bounds, cornerR);
 
         const float arrowColW = 16.0f;
         const float splitX = bounds.getRight() - arrowColW;
         const float midY = bounds.getCentreY();
 
-        // Arrow half hover / press fills
+        // Arrow half hover / press fills (clipped to rounded bounds)
         juce::Rectangle<float> upRect(splitX, bounds.getY(), arrowColW, midY - bounds.getY());
         juce::Rectangle<float> downRect(splitX, midY, arrowColW, bounds.getBottom() - midY);
 
-        if (hoverZone_ == 1 && value_ < 4) {
-            g.setColour((pressedZone_ == 1 ? AppTheme::primaryBlue : AppTheme::bgPanel.brighter(0.22f)).withAlpha(0.85f));
-            g.fillRect(upRect.reduced(0.5f));
-        } else if (hoverZone_ == -1 && value_ > 1) {
-            g.setColour((pressedZone_ == -1 ? AppTheme::primaryBlue : AppTheme::bgPanel.brighter(0.22f)).withAlpha(0.85f));
-            g.fillRect(downRect.reduced(0.5f));
+        {
+            juce::Graphics::ScopedSaveState state(g);
+            juce::Path clip;
+            clip.addRoundedRectangle(bounds, cornerR);
+            g.reduceClipRegion(clip);
+            if (hoverZone_ == 1 && value_ < 4) {
+                g.setColour(sky.withAlpha(pressedZone_ == 1 ? 0.38f : 0.24f));
+                g.fillRect(upRect);
+            } else if (hoverZone_ == -1 && value_ > 1) {
+                g.setColour(sky.withAlpha(pressedZone_ == -1 ? 0.38f : 0.24f));
+                g.fillRect(downRect);
+            }
         }
 
         // Dividers & outer border
-        g.setColour(AppTheme::borderCol);
-        g.drawVerticalLine(static_cast<int>(std::round(splitX)), bounds.getY(), bounds.getBottom());
-        g.drawHorizontalLine(static_cast<int>(std::round(midY)), splitX, bounds.getRight());
-        g.drawRoundedRectangle(bounds, 4.0f, 1.0f);
+        g.setColour(sky.withAlpha(0.45f));
+        g.drawVerticalLine(static_cast<int>(std::round(splitX)), bounds.getY() + 1.0f, bounds.getBottom() - 1.0f);
+        g.drawHorizontalLine(static_cast<int>(std::round(midY)), splitX, bounds.getRight() - 1.0f);
+        g.setColour(sky.withAlpha(hovered ? 0.95f : 0.75f));
+        g.drawRoundedRectangle(bounds, cornerR, 1.15f);
+
+        // Solid "BARS" tag block on the left (matching NOTE & AT END badge style)
+        const juce::Font tagFont(juce::FontOptions(9.5f, juce::Font::bold));
+        const float tagW = std::ceil(juce::GlyphArrangement::getStringWidth(tagFont, "BARS")) + 9.0f;
+        auto tagRect = bounds.reduced(4.0f, 4.0f).removeFromLeft(tagW);
+        g.setColour(sky);
+        g.fillRoundedRectangle(tagRect, 3.5f);
+        g.setFont(tagFont);
+        g.setColour(AppTheme::bgDark);
+        g.drawText("BARS", tagRect, juce::Justification::centred, false);
 
         // Numeric value
-        juce::Rectangle<float> valRect(bounds.getX(), bounds.getY(), splitX - bounds.getX(), bounds.getHeight());
-        g.setFont(juce::Font(12.0f, juce::Font::bold));
-        g.setColour(AppTheme::textLight);
+        const float valLeft = tagRect.getRight() + 2.0f;
+        juce::Rectangle<float> valRect(valLeft, bounds.getY(), std::max(1.0f, splitX - valLeft), bounds.getHeight());
+        g.setFont(juce::Font(juce::FontOptions(12.0f, juce::Font::bold)));
+        g.setColour(sky.brighter(0.28f));
         g.drawText(juce::String(value_), valRect, juce::Justification::centred, false);
 
         // Tiny crisp up/down triangles
@@ -903,7 +925,7 @@ public:
             const float cy = upRect.getCentreY() + 0.5f;
             juce::Path upTri;
             upTri.addTriangle(cx, cy - triH, cx - triW, cy + triH * 0.8f, cx + triW, cy + triH * 0.8f);
-            g.setColour(value_ < 4 ? AppTheme::textLight : AppTheme::textMuted.withAlpha(0.32f));
+            g.setColour(value_ < 4 ? sky.brighter(0.25f) : sky.withAlpha(0.28f));
             g.fillPath(upTri);
         }
         {
@@ -911,7 +933,7 @@ public:
             const float cy = downRect.getCentreY() - 0.5f;
             juce::Path downTri;
             downTri.addTriangle(cx, cy + triH, cx - triW, cy - triH * 0.8f, cx + triW, cy - triH * 0.8f);
-            g.setColour(value_ > 1 ? AppTheme::textLight : AppTheme::textMuted.withAlpha(0.32f));
+            g.setColour(value_ > 1 ? sky.brighter(0.25f) : sky.withAlpha(0.28f));
             g.fillPath(downTri);
         }
     }
@@ -1450,17 +1472,14 @@ TransportComponent::TransportComponent(AudioEngine& audioEngine)
     addChildComponent(nextSongButton_.get());
 
     // Song end transition dropdown (shown in Tier 2 of right Transport Deck in ExpandedPanel)
-    transitionHeadingLabel_.setFont(juce::Font(juce::FontOptions(9.5f, juce::Font::bold)));
-    transitionHeadingLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted.brighter(0.18f));
-    transitionHeadingLabel_.setJustificationType(juce::Justification::centredRight);
-    transitionHeadingLabel_.setBorderSize(juce::BorderSize<int>(0));
-    addChildComponent(transitionHeadingLabel_);
-
     transitionBox_.addItem("Stay in current song", 1);
     transitionBox_.addItem("Cue next song", 2);
     transitionBox_.addItem("Autoplay next song", 3);
     transitionBox_.addItem("Crossfade", 4);
     transitionBox_.setSelectedId(2, juce::dontSendNotification);
+    transitionBox_.getProperties().set("lightBluePill", true);
+    transitionBox_.getProperties().set("pillTag", "AT END");
+    transitionBox_.setColour(juce::ComboBox::textColourId, juce::Colour(0xff38bdf8).brighter(0.28f));
     transitionBox_.setTooltip("Song end transition");
     transitionBox_.onChange = [this]() {
         int id = transitionBox_.getSelectedId();
@@ -1480,17 +1499,11 @@ TransportComponent::TransportComponent(AudioEngine& audioEngine)
     crossfadeBarsStepper_->setTooltip("Bars to crossfade (1-4)");
     crossfadeBarsStepper_->onValueChanged = [this](int bars) {
         currentCrossfadeBars_ = clampCrossfadeBars(bars);
-        crossfadeBarsLabel_.setText(currentCrossfadeBars_ == 1 ? "bar" : "bars", juce::dontSendNotification);
         if (onTransitionChanged && transitionBox_.getSelectedId() == 4) {
             onTransitionChanged(SongTransitionMode::Crossfade, currentCrossfadeBars_);
         }
     };
     addChildComponent(crossfadeBarsStepper_.get());
-
-    crossfadeBarsLabel_.setFont(juce::Font(11.0f, juce::Font::bold));
-    crossfadeBarsLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
-    crossfadeBarsLabel_.setJustificationType(juce::Justification::centredLeft);
-    addChildComponent(crossfadeBarsLabel_);
 
     // Docked bar header label ("CURRENT LIVE SET")
     dockedHeaderLabel_.setFont(juce::Font(10.5f, juce::Font::bold));
@@ -3276,7 +3289,6 @@ void TransportComponent::setTransitionConfig(SongTransitionMode mode, int crossf
     if (crossfadeBarsStepper_) {
         crossfadeBarsStepper_->setValue(currentCrossfadeBars_);
     }
-    crossfadeBarsLabel_.setText(currentCrossfadeBars_ == 1 ? "bar" : "bars", juce::dontSendNotification);
     resized();
     repaint();
 }
@@ -4070,14 +4082,12 @@ void TransportComponent::resized() {
             goToClickButton_->setVisualStyle(TransportIconButton::VisualStyle::PrimaryPill);
         }
 
-        transitionHeadingLabel_.setVisible(true);
         transitionBox_.setVisible(true);
 
         const bool showCrossfadeInput = (transitionBox_.getSelectedId() == 4);
         if (crossfadeBarsStepper_) crossfadeBarsStepper_->setVisible(showCrossfadeInput);
-        crossfadeBarsLabel_.setVisible(showCrossfadeInput);
 
-        // Tier 2 (bottom bar inside deck): [Fade Out] [Loop] [Go to Click]   ...   AT END [Dropdown] [Bars]
+        // Tier 2 (bottom bar inside deck): [Fade Out] [Loop] [Go to Click]   ...   [AT END | Dropdown] [BARS | N]
         auto tier2Row = deckInner.removeFromBottom(30);
         deckInner.removeFromBottom(6);
         transportDeckDividerY_ = deckInner.getBottom();
@@ -4097,24 +4107,20 @@ void TransportComponent::resized() {
             }
             tier2Row.removeFromLeft(6);
 
-            const int xfInputW = showCrossfadeInput ? (4 + 40 + 4 + 28) : 0;
-            const int headingW = 42;
-            const int headingGap = 6;
-            const int maxDropdownW = std::max(72, tier2Row.getWidth() - headingW - headingGap - xfInputW);
-            const int dropdownW = std::min(maxDropdownW, showCrossfadeInput ? 104 : 152);
-            const int totalRightW = headingW + headingGap + dropdownW + xfInputW;
+            const int xfGap = 5;
+            const int xfStepperW = 78;
+            const int xfInputW = showCrossfadeInput ? (xfGap + xfStepperW) : 0;
+            const int maxDropdownW = std::max(96, tier2Row.getWidth() - xfInputW);
+            const int dropdownW = std::min(maxDropdownW, showCrossfadeInput ? 142 : 196);
+            const int totalRightW = dropdownW + xfInputW;
 
             auto rightGroup = tier2Row.removeFromRight(std::min(tier2Row.getWidth(), totalRightW));
-            transitionHeadingLabel_.setBounds(rightGroup.removeFromLeft(headingW));
-            rightGroup.removeFromLeft(headingGap);
             auto comboSlot = rightGroup.removeFromLeft(std::min(rightGroup.getWidth(), dropdownW));
             transitionBox_.setBounds(comboSlot.withSizeKeepingCentre(comboSlot.getWidth(), 26));
             if (showCrossfadeInput) {
-                rightGroup.removeFromLeft(4);
-                auto stepSlot = rightGroup.removeFromLeft(std::min(rightGroup.getWidth(), 40));
+                rightGroup.removeFromLeft(xfGap);
+                auto stepSlot = rightGroup.removeFromLeft(std::min(rightGroup.getWidth(), xfStepperW));
                 if (crossfadeBarsStepper_) crossfadeBarsStepper_->setBounds(stepSlot.withSizeKeepingCentre(stepSlot.getWidth(), 26));
-                rightGroup.removeFromLeft(4);
-                crossfadeBarsLabel_.setBounds(rightGroup);
             }
         }
 
@@ -4391,10 +4397,8 @@ void TransportComponent::resized() {
     if (backToStartButton_) backToStartButton_->setVisible(false);
     prevSongButton_->setVisible(true);
     nextSongButton_->setVisible(true);
-    transitionHeadingLabel_.setVisible(false);
     transitionBox_.setVisible(false);
     if (crossfadeBarsStepper_) crossfadeBarsStepper_->setVisible(false);
-    crossfadeBarsLabel_.setVisible(false);
     tempoDownButton_.setVisible(false);
     tempoUpButton_.setVisible(false);
     tapTempoButton_.setVisible(false);

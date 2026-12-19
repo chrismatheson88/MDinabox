@@ -190,10 +190,8 @@ private:
     std::unique_ptr<TransportIconButton> goToClickButton_;
     std::unique_ptr<TransportIconButton> skipForwardButton_;
     std::unique_ptr<TransportIconButton> nextSongButton_;
-    juce::Label transitionHeadingLabel_{{}, "AT END"};
     juce::ComboBox transitionBox_;
     std::unique_ptr<CrossfadeBarsStepper> crossfadeBarsStepper_;
-    juce::Label crossfadeBarsLabel_{{}, "bar"};
     int currentCrossfadeBars_ = 1;
 
     juce::Label dockedHeaderLabel_{{}, "CURRENT LIVE SET"};

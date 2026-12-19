@@ -290,6 +290,43 @@ void AppTheme::drawLinearSlider(juce::Graphics& g,
 void AppTheme::drawComboBox(juce::Graphics& g, int width, int height, bool isButtonDown,
                             int buttonX, int buttonY, int buttonW, int buttonH,
                             juce::ComboBox& box) {
+    const bool lightBluePill = static_cast<bool>(box.getProperties().getWithDefault("lightBluePill", false));
+    if (lightBluePill) {
+        auto pill = box.getLocalBounds().toFloat().reduced(1.0f);
+        const float cornerR = 5.0f;
+        const juce::Colour sky(0xff38bdf8);
+        const bool hovered = box.isEnabled() && box.isMouseOver(true);
+        const float fillAlpha = isButtonDown ? 0.28f : (hovered ? 0.22f : 0.16f);
+        const float borderAlpha = (hovered || box.hasKeyboardFocus(true)) ? 0.95f : 0.75f;
+
+        g.setColour(sky.withAlpha(fillAlpha));
+        g.fillRoundedRectangle(pill, cornerR);
+        g.setColour(sky.withAlpha(borderAlpha));
+        g.drawRoundedRectangle(pill, cornerR, 1.15f);
+
+        const juce::String pillTag = box.getProperties().getWithDefault("pillTag", "").toString();
+        if (pillTag.isNotEmpty()) {
+            const juce::Font tagFont(juce::FontOptions(9.5f, juce::Font::bold));
+            const float tagW = std::ceil(juce::GlyphArrangement::getStringWidth(tagFont, pillTag)) + 9.0f;
+            auto tagRect = pill.reduced(4.0f, 4.0f).removeFromLeft(tagW);
+            g.setColour(sky);
+            g.fillRoundedRectangle(tagRect, 3.5f);
+            g.setFont(tagFont);
+            g.setColour(bgDark);
+            g.drawText(pillTag, tagRect, juce::Justification::centred, false);
+        }
+
+        juce::Path arrow;
+        const float arrowX = pill.getRight() - 10.5f;
+        const float arrowY = pill.getCentreY();
+        arrow.addTriangle(arrowX - 3.6f, arrowY - 1.8f,
+                          arrowX + 3.6f, arrowY - 1.8f,
+                          arrowX, arrowY + 2.8f);
+        g.setColour(sky.brighter(0.25f));
+        g.fillPath(arrow);
+        return;
+    }
+
     const bool hideArrow = static_cast<bool>(box.getProperties().getWithDefault("hideDropdownArrow", false));
     auto bounds = box.getLocalBounds().toFloat().reduced(0.5f);
     juce::Colour fillCol = bgInput;
@@ -383,6 +420,9 @@ juce::Label* AppTheme::createSliderTextBox(juce::Slider& slider) {
 }
 
 juce::Font AppTheme::getComboBoxFont(juce::ComboBox& box) {
+    if (static_cast<bool>(box.getProperties().getWithDefault("lightBluePill", false))) {
+        return juce::Font(juce::FontOptions(11.5f, juce::Font::bold));
+    }
     if (static_cast<bool>(box.getProperties().getWithDefault("hideDropdownArrow", false))) {
         const float innerW = static_cast<float>(std::max(1, box.getWidth() - 4));
         const float widthCap = std::clamp(8.5f + (static_cast<float>(box.getWidth()) - 40.0f) * 0.10f, 8.5f, 11.0f);
@@ -393,6 +433,21 @@ juce::Font AppTheme::getComboBoxFont(juce::ComboBox& box) {
 }
 
 void AppTheme::positionComboBoxText(juce::ComboBox& box, juce::Label& label) {
+    if (static_cast<bool>(box.getProperties().getWithDefault("lightBluePill", false))) {
+        int leftX = 7;
+        const juce::String pillTag = box.getProperties().getWithDefault("pillTag", "").toString();
+        if (pillTag.isNotEmpty()) {
+            const juce::Font tagFont(juce::FontOptions(9.5f, juce::Font::bold));
+            const int tagW = static_cast<int>(std::ceil(juce::GlyphArrangement::getStringWidth(tagFont, pillTag))) + 9;
+            leftX = 1 + 4 + tagW + 5;
+        }
+        const int rightReserve = 18;
+        label.setBounds(leftX, 1, std::max(1, box.getWidth() - leftX - rightReserve), std::max(1, box.getHeight() - 2));
+        label.setBorderSize(juce::BorderSize<int>(0, 1, 0, 1));
+        label.setMinimumHorizontalScale(0.85f);
+        label.setFont(getComboBoxFont(box));
+        return;
+    }
     if (static_cast<bool>(box.getProperties().getWithDefault("hideDropdownArrow", false))) {
         label.setBounds(2, 1, std::max(1, box.getWidth() - 4), std::max(1, box.getHeight() - 2));
         label.setBorderSize(juce::BorderSize<int>(0, 1, 0, 1));
