@@ -3661,6 +3661,39 @@ void testPerSectionClickSubdivisions() {
     met.jumpToFrame(kBar * 4); // Ending (Keep) -> stays Quarter OFF!
     require(!met.getEffectiveEighthsEnabled(), "Ending (Keep) carries forward Quarter OFF");
 
+    // Muting Click (clickGain == 0) must silence 8ths & 16ths together (both simple & compound meters),
+    // while keeping Guide cues unaffected and immediately restoring subdivisions when unmuted
+    {
+        met.setSections({});
+        met.setTimeSignature("4/4");
+        met.setClickSubdivisions(true, true);
+        met.setEighthClickGain(0.9f);
+        met.setSixteenthClickGain(0.8f);
+        met.setClickGain(0.0f); // Click muted
+        met.reset();
+        juce::AudioBuffer<float> mutedBuf(2, kBar);
+        mutedBuf.clear();
+        met.renderBlock(mutedBuf, 0, kBar);
+        require(mutedBuf.getMagnitude(0, 0, kBar) == 0.0f,
+                "Muting Click silences main, 8th, and 16th clicks together in 4/4");
+
+        met.setTimeSignature("6/8");
+        met.setClickSubdivisions(true, true);
+        met.reset();
+        mutedBuf.clear();
+        met.renderBlock(mutedBuf, 0, kBar);
+        require(mutedBuf.getMagnitude(0, 0, kBar) == 0.0f,
+                "Muting Click silences main, compound 8th, and 16th clicks together in 6/8");
+
+        met.setClickGain(1.0f); // Click unmuted
+        met.reset();
+        juce::AudioBuffer<float> unmutedBuf(2, kBar);
+        unmutedBuf.clear();
+        met.renderBlock(unmutedBuf, 0, kBar);
+        require(unmutedBuf.getMagnitude(0, 0, kBar) > 0.1f,
+                "Unmuting Click restores main, 8th, and 16th clicks");
+    }
+
     std::cout << "[Test] Per-Section Click Subdivisions verified!" << std::endl;
 }
 

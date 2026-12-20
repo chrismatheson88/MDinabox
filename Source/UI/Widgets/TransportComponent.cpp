@@ -3235,6 +3235,11 @@ void TransportComponent::applyMixerMuteAndSoloStates() {
     if (onClickGainChanged) onClickGainChanged(clickLinear);
     else audioEngine_.setClickGain(clickLinear);
     styleMuteSoloButtons(clickMuteButton_, clickSoloButton_, clickMuted_, clickSoloed_, anySolo);
+    const float subAlpha = clickSilenced ? 0.45f : 1.0f;
+    eighthClickSlider_.setAlpha(subAlpha);
+    eighthClickLabel_.setAlpha(subAlpha);
+    sixteenthClickSlider_.setAlpha(subAlpha);
+    sixteenthClickLabel_.setAlpha(subAlpha);
 
     const bool guideSilenced = guideMuted_ || (anySolo && !guideSoloed_);
     const float guideLinear = guideSilenced ? 0.0f : sliderDbToLinear(static_cast<float>(guideSlider_.getValue()));

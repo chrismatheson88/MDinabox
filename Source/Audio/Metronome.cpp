@@ -726,7 +726,7 @@ void Metronome::renderBlock(juce::AudioBuffer<float>& outputBuffer, int startSam
             const bool isSixEight = beatMeter.isCompound && beatMeter.pulseCountPerBar == 6;
             const bool isAccent = enableAccent_ && ((beatMeter.isCompound && !isSixEight) ? (beatInBar % 3 == 0) : (beatInBar == 0));
             const bool isCompoundSubdivision = beatMeter.isCompound && (beatInBar % 3 != 0);
-            if (numOutputChannels > 0) {
+            if (numOutputChannels > 0 && clickGain_ > 0.0f) {
                 if (isAccent) {
                     if (accentClick_.getNumSamples() > 0) {
                         activeSamples_.push_back({ &accentClick_, beatStart, clickGain_, effClickCh });
@@ -805,8 +805,8 @@ void Metronome::renderBlock(juce::AudioBuffer<float>& outputBuffer, int startSam
             }
         }
 
-        // Eighth & sixteenth click subdivisions inside this beat
-        if (numOutputChannels > 0 && (beatEighths || beatSixteenths)) {
+        // Eighth & sixteenth click subdivisions inside this beat (silenced together when Click is muted)
+        if (numOutputChannels > 0 && clickGain_ > 0.0f && (beatEighths || beatSixteenths)) {
             if (beatMeter.isCompound) {
                 // Compound meter (6/8, 12/8): 1 pulse is 1 eighth note; split in half for sixteenths
                 if (beatSixteenths) {
