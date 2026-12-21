@@ -131,7 +131,10 @@ add_library(MDinaboxAppCore STATIC
     Source/UI/Widgets/OutputMeterComponent.h
     Source/UI/Widgets/OutputMeterComponent.cpp
     Source/UI/Widgets/TransportComponent.h
+    Source/UI/Widgets/TransportSubWidgets.h
     Source/UI/Widgets/TransportComponent.cpp
+    Source/UI/Widgets/TransportComponentMixer.cpp
+    Source/UI/Widgets/TransportComponentLayout.cpp
     Source/UI/Widgets/VisualChordEditorComponent.h
     Source/UI/Widgets/VisualChordEditorComponent.cpp
     Source/UI/Views/LibraryView.h
