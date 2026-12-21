@@ -1200,17 +1200,34 @@ void ChordSheetViewerComponent::setChordProText(const std::string& rawChordProTe
     transposeSemitones_ = 0; // Transpose 0 always represents the key the song is in
     preferFlats_ = ChordProParser::keyPrefersFlats(getSongReferenceKey());
 
+    if (editMode_) {
+        ensureEditControlsSynced();
+    } else {
+        editControlsSynced_ = false;
+    }
+
+    rebuildHeaderAndControls();
+    refreshCanvas();
+    repaint();
+}
+
+void ChordSheetViewerComponent::ensureEditControlsSynced() {
+    if (editControlsSynced_) return;
     updatingControls_ = true;
     codeEditor_.setText(juce::String::fromUTF8(savedRawText_.c_str()), false);
     if (visualEditor_) {
         visualEditor_->setFontSize(fontSize_);
         visualEditor_->setRawChordProText(savedRawText_, baseKey_);
+        undoBtn_.setEnabled(visualEditor_->canUndo());
+        redoBtn_.setEnabled(visualEditor_->canRedo());
     }
     updatingControls_ = false;
+    editControlsSynced_ = true;
+}
 
-    rebuildHeaderAndControls();
-    refreshCanvas();
-    repaint();
+VisualChordEditorComponent* ChordSheetViewerComponent::getVisualEditor() {
+    ensureEditControlsSynced();
+    return visualEditor_.get();
 }
 
 void ChordSheetViewerComponent::setEditMode(bool editing) {
@@ -1231,15 +1248,8 @@ void ChordSheetViewerComponent::setEditMode(bool editing) {
         transposeSemitones_ = 0; // Show raw chords matching source while editing
         preferFlats_ = ChordProParser::keyPrefersFlats(baseKey_);
 
-        updatingControls_ = true;
-        codeEditor_.setText(juce::String::fromUTF8(savedRawText_.c_str()), false);
-        if (visualEditor_) {
-            visualEditor_->setFontSize(fontSize_);
-            visualEditor_->setRawChordProText(savedRawText_, baseKey_);
-            undoBtn_.setEnabled(visualEditor_->canUndo());
-            redoBtn_.setEnabled(visualEditor_->canRedo());
-        }
-        updatingControls_ = false;
+        editControlsSynced_ = false;
+        ensureEditControlsSynced();
 
         document_ = ChordProParser::parse(savedRawText_);
     } else {
@@ -1459,6 +1469,7 @@ void ChordSheetViewerComponent::setRawEditorText(const std::string& rawText) {
     if (!editMode_) {
         savedRawText_ = rawText;
     }
+    editControlsSynced_ = true;
     refreshCanvas();
     repaint();
 }
@@ -1606,8 +1617,10 @@ std::string ChordSheetViewerComponent::getDisplayedKey() const {
 
 void ChordSheetViewerComponent::setFontSize(float pt) {
     fontSize_ = std::clamp(pt, 11.0f, 24.0f);
-    if (visualEditor_) {
+    if (editMode_ && visualEditor_) {
         visualEditor_->setFontSize(fontSize_);
+    } else if (visualEditor_) {
+        editControlsSynced_ = false;
     }
     refreshCanvas();
 }

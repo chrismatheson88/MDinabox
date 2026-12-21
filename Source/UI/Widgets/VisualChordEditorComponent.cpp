@@ -164,12 +164,33 @@ std::vector<size_t> utf8Boundaries(const std::string& s) {
 }
 
 // Compute pixel X offset of every UTF-8 character boundary in `plainLyrics` relative to lyric start X = 0.
+// Uses a single GlyphArrangement pass per line (O(N) instead of O(N^2) CoreText shaping calls).
 std::vector<float> computeBoundaryPixelOffsets(const juce::Font& font,
                                                const std::string& plainLyrics,
                                                const std::vector<size_t>& boundaries) {
     std::vector<float> xs;
     xs.reserve(boundaries.size());
     xs.push_back(0.0f);
+    if (boundaries.size() <= 1 || plainLyrics.empty()) {
+        return xs;
+    }
+
+    const juce::String jStr = juce::String::fromUTF8(plainLyrics.c_str());
+    juce::GlyphArrangement ga;
+    ga.addLineOfText(font, jStr, 0.0f, 0.0f);
+
+    const size_t expectedChars = boundaries.size() - 1;
+    if (static_cast<size_t>(ga.getNumGlyphs()) == expectedChars) {
+        float cursor = 0.0f;
+        for (size_t i = 0; i < expectedChars; ++i) {
+            const float right = ga.getGlyph(static_cast<int>(i)).getRight();
+            cursor = std::max(cursor, right);
+            xs.push_back(cursor);
+        }
+        return xs;
+    }
+
+    // Rare fallback (e.g. combining marks or multi-codepoint ligatures where glyph count != codepoint count)
     for (size_t i = 1; i < boundaries.size(); ++i) {
         const std::string prefix = plainLyrics.substr(0, boundaries[i]);
         xs.push_back(measureStringAdvance(font, juce::String::fromUTF8(prefix.c_str())));

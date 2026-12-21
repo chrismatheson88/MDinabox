@@ -82,7 +82,7 @@ public:
     bool isEditMode() const { return editMode_; }
     void setVisualEditMode(bool visual);
     bool isVisualEditMode() const { return visualEditMode_; }
-    VisualChordEditorComponent* getVisualEditor() { return visualEditor_.get(); }
+    VisualChordEditorComponent* getVisualEditor();
     bool hasUnsavedEdits() const;
     std::string getCurrentRawText() const;
     void setRawEditorText(const std::string& rawText);
@@ -230,6 +230,9 @@ private:
 
     bool updatingControls_ = false;
     bool previewDirty_ = false;
+    bool editControlsSynced_ = false;
+
+    void ensureEditControlsSynced();
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ChordSheetViewerComponent)
 };
