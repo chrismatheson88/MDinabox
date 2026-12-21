@@ -217,10 +217,16 @@ endif()
 
 add_executable(AudioEngineTests
     Source/Tests/AudioEngineTests.cpp
+    Source/Tests/AudioEngineCoreTests.cpp
+    Source/Tests/AudioEngineServicesTests.cpp
+    Source/Tests/AudioEngineChordStageTests.cpp
 )
 if(NOT MSVC)
     set_source_files_properties(
         Source/Tests/AudioEngineTests.cpp
+        Source/Tests/AudioEngineCoreTests.cpp
+        Source/Tests/AudioEngineServicesTests.cpp
+        Source/Tests/AudioEngineChordStageTests.cpp
         PROPERTIES COMPILE_OPTIONS "-O3"
     )
     target_compile_options(AudioEngineTests PRIVATE -UNDEBUG)
@@ -228,7 +234,11 @@ endif()
 target_link_libraries(AudioEngineTests PRIVATE MDinaboxAppCore)
 
 add_executable(AppIntegrationTests
+    Source/Tests/AppIntegrationTestHelpers.h
     Source/Tests/AppIntegrationTests.cpp
+    Source/Tests/AppAudioIntegrationTests.cpp
+    Source/Tests/AppChordUiIntegrationTests.cpp
+    Source/Tests/AppLiveUiIntegrationTests.cpp
 )
 target_compile_definitions(AppIntegrationTests PRIVATE
     JUCE_MODAL_LOOPS_PERMITTED=1
