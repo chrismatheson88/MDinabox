@@ -106,6 +106,8 @@ add_library(MDinaboxAppCore STATIC
     Source/UI/Widgets/AmbientPadPanelComponent.cpp
     Source/UI/Widgets/AnchorWaveformComponent.h
     Source/UI/Widgets/AnchorWaveformComponent.cpp
+    Source/UI/Widgets/ArrangementEditorDialog.h
+    Source/UI/Widgets/ArrangementEditorDialog.cpp
     Source/UI/Widgets/BatchChordProImportDialog.h
     Source/UI/Widgets/BatchChordProImportDialog.cpp
     Source/UI/Widgets/BeatPlayheadComponent.h
