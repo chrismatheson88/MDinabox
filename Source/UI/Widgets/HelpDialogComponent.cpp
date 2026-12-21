@@ -518,7 +518,7 @@ void HelpDialogComponent::buildCategories() {
                 "Adjust Master, Click (plus 8th/16th subdivision faders when toggled on), Guide, and individual stem faders alongside live output peak meters. "
                 "Faders highlight softly on cap hover and only move when clicked and dragged directly on the cap (scroll-wheel is disabled to prevent stage bumps). "
                 "Click & Guide default to Ch 1 (Left) and newly attached Tracks default to Ch 2 (Right, mono sum) until changed via the channel dropdown below any fader; every output channel is protected by a transparent per-channel soft limiter.\n\n"
-                "Click the vertical LYRICS or PADS tabs on the right edge to expand either the live scrolling lyrics/chords drawer or the key-following Ambient Pads panel (Warm, Shimmer, Deep synth presets plus + Import for custom 12-key pad folders or single audio bounces like Spitfire Audio, looped seamlessly and pitch-shifted across all 12 keys, with Level, Tone, Fade time, and output routing).",
+                "Click the vertical LYRICS, PADS, or METERS tabs on the right edge to expand the live scrolling lyrics/chords drawer, the key-following Ambient Pads panel (Warm, Shimmer, Deep + custom imported pad packs), or the live per-channel Output Meters drawer (which auto-sizes to your interface's channel count and gives mixer faders full width when collapsed).",
                 "Custom pad packs are stored in custom_pads/ and included in .zip library backups. Ambient Pads stay on across stops/fade-outs in Manual mode or follow Play/Stop in Auto mode."
             }
         },

@@ -827,6 +827,8 @@ MainComponent::MainComponent(const std::string& dbPathOverride, bool headless) {
         const std::string savedTab = db_->getAppSetting("ui.live_right_drawer_tab", "");
         if (savedTab == "pads") {
             transport_->setActiveRightDrawer(TransportComponent::RightDrawerTab::Pads, false);
+        } else if (savedTab == "meters") {
+            transport_->setActiveRightDrawer(TransportComponent::RightDrawerTab::Meters, false);
         } else if (savedTab == "none") {
             transport_->setActiveRightDrawer(TransportComponent::RightDrawerTab::None, false);
         } else if (savedTab == "lyrics") {
@@ -840,6 +842,7 @@ MainComponent::MainComponent(const std::string& dbPathOverride, bool headless) {
         const char* val = "none";
         if (tab == TransportComponent::RightDrawerTab::Lyrics) val = "lyrics";
         else if (tab == TransportComponent::RightDrawerTab::Pads) val = "pads";
+        else if (tab == TransportComponent::RightDrawerTab::Meters) val = "meters";
         db_->setAppSetting("ui.live_right_drawer_tab", val);
         db_->setAppSetting("ui.live_lyrics_panel_expanded",
                            tab == TransportComponent::RightDrawerTab::Lyrics ? "1" : "0");
@@ -1870,12 +1873,12 @@ void MainComponent::startGuidedTour() {
         }
     });
 
-    // 11. Lyrics & Pads Pull-Out
+    // 11. Lyrics, Pads & Meters Pull-Out
     steps.push_back({
-        "Lyrics & Pads Pull-Out",
-        "Two vertical tabs on the right edge give instant access to LYRICS (scrolling teleprompter in Both, Lyrics Only, or Chords Only modes) "
-        "and PADS (built-in key-following Warm, Shimmer, and Deep synth pads plus custom imported WAV/FLAC/MP3/M4A pad packs or single-file bounces, 12-key crossfading, Level, Tone, and output routing).",
-        "Click + inside PADS to import a 12-key pad folder or a single bounced audio file (e.g. from Spitfire Audio) - MDinabox loops it seamlessly and pitch-shifts across all 12 keys automatically.",
+        "Lyrics, Pads & Meters Tabs",
+        "Three vertical tabs on the right edge give instant access to LYRICS (scrolling teleprompter in Both, Lyrics Only, or Chords Only), "
+        "PADS (built-in synth & custom imported WAV/FLAC/MP3/M4A ambient pads), and METERS (live per-channel output meters that auto-size to your interface channel count).",
+        "Tuck all three tabs closed whenever you want maximum horizontal room for your mixer faders.",
         AppTheme::tabLiveAccent,
         [this]() {
             switchView(ActiveView::OpenSet);

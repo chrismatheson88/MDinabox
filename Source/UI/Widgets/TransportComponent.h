@@ -28,7 +28,8 @@ public:
     enum class RightDrawerTab {
         None = 0,
         Lyrics = 1,
-        Pads = 2
+        Pads = 2,
+        Meters = 3
     };
 
     explicit TransportComponent(AudioEngine& audioEngine);
@@ -71,6 +72,8 @@ public:
     void setLyricsPanelExpanded(bool expanded, bool notify = false);
     bool isLyricsPanelExpanded() const { return activeRightDrawer_ == RightDrawerTab::Lyrics; }
     bool isPadsPanelExpanded() const { return activeRightDrawer_ == RightDrawerTab::Pads; }
+    bool isMetersPanelExpanded() const { return activeRightDrawer_ == RightDrawerTab::Meters; }
+    juce::Rectangle<int> getOutputMeterBounds() const { return outputMeter_.getBounds(); }
     void toggleAmbientPad();
     void setPadAutoStart(bool autoStart, bool notify = true);
     bool isPadAutoStart() const { return audioEngine_.isAmbientPadAutoStart(); }
@@ -311,6 +314,7 @@ private:
     class SideDrawerTabButton;
     std::unique_ptr<SideDrawerTabButton> lyricsToggleTab_;
     std::unique_ptr<SideDrawerTabButton> padsToggleTab_;
+    std::unique_ptr<SideDrawerTabButton> metersToggleTab_;
     RightDrawerTab activeRightDrawer_ = RightDrawerTab::Lyrics;
 
     LayoutMode layoutMode_ = LayoutMode::DockedBar;

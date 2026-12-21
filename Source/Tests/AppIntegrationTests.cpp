@@ -5072,15 +5072,24 @@ void testAmbientPadDualRightDrawerAndStoppedAudio() {
         pad.setFollowSongKey(true, false);
         require(pad.getActiveKeyName() == "Eb", "Re-enabling Follow Song Key crossfades back to active song key");
 
-        // Paint all 3 drawer states (Pads, Lyrics, Collapsed)
-        const TransportComponent::RightDrawerTab states[3] = {
+        // Paint all 4 drawer states (Pads, Lyrics, Meters, Collapsed) + verify channel-adaptive Meters width
+        require(OutputMeterComponent::getPreferredDrawerWidth(2) < OutputMeterComponent::getPreferredDrawerWidth(8),
+                "Meters drawer widens for 8 channels vs 2 channels");
+        require(OutputMeterComponent::getPreferredDrawerWidth(8) < OutputMeterComponent::getPreferredDrawerWidth(16),
+                "Meters drawer widens for 16 channels vs 8 channels");
+        const TransportComponent::RightDrawerTab states[4] = {
             TransportComponent::RightDrawerTab::Pads,
             TransportComponent::RightDrawerTab::Lyrics,
+            TransportComponent::RightDrawerTab::Meters,
             TransportComponent::RightDrawerTab::None
         };
         for (auto st : states) {
             transport.setActiveRightDrawer(st, false);
             transport.resized();
+            if (st == TransportComponent::RightDrawerTab::Meters) {
+                require(transport.isMetersPanelExpanded() && !transport.getOutputMeterBounds().isEmpty(),
+                        "Meters tab expands OutputMeterComponent drawer");
+            }
             juce::Image img(juce::Image::ARGB, 1080, 660, true);
             juce::Graphics g(img);
             transport.paintEntireComponent(g, false);

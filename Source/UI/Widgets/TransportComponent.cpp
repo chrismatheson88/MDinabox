@@ -1026,6 +1026,13 @@ public:
         }
     }
 
+    void setStatusDotColour(juce::Colour colour) {
+        if (statusDotColour_ != colour) {
+            statusDotColour_ = colour;
+            repaint();
+        }
+    }
+
     void setLiveActiveGlow(bool active) {
         if (liveActiveGlow_ != active) {
             liveActiveGlow_ = active;
@@ -1110,9 +1117,9 @@ public:
         const float cx = r.getCentreX() + 1.0f;
 
         // Crisp chevron indicator near top (pointing left '<' to expand, right '>' to collapse)
-        const float chevY = (h >= 78.0f) ? (r.getY() + 15.0f) : r.getCentreY();
-        const float chevW = 3.5f;
-        const float chevH = 4.5f;
+        const float chevY = (h >= 62.0f) ? (r.getY() + 10.5f) : r.getCentreY();
+        const float chevW = 3.2f;
+        const float chevH = 4.2f;
         juce::Path chev;
         if (expanded_) {
             chev.startNewSubPath(cx - chevW * 0.6f, chevY - chevH);
@@ -1124,14 +1131,14 @@ public:
             chev.lineTo(cx + chevW * 0.6f, chevY + chevH);
         }
         g.setColour(fg);
-        g.strokePath(chev, juce::PathStrokeType(1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.strokePath(chev, juce::PathStrokeType(1.7f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
         // Vertical rotated label when tall enough
-        if (h >= 78.0f) {
-            const float labelCy = r.getCentreY() + 4.0f;
+        if (h >= 62.0f) {
+            const float labelCy = r.getCentreY() + 3.0f;
             juce::Graphics::ScopedSaveState state(g);
             g.addTransform(juce::AffineTransform::rotation(-juce::MathConstants<float>::halfPi, cx, labelCy));
-            g.setFont(juce::FontOptions(10.5f, juce::Font::bold));
+            g.setFont(juce::FontOptions(h < 76.0f ? 9.5f : 10.0f, juce::Font::bold));
             g.setColour(fg);
             g.drawText(verticalLabel_,
                        juce::Rectangle<float>(cx - 32.0f, labelCy - 8.0f, 64.0f, 16.0f).toNearestInt(),
@@ -1139,15 +1146,16 @@ public:
                        false);
         }
 
-        // Status dot at bottom (e.g. chord sheet attached when Lyrics collapsed, or glowing dot whenever Pad is active)
-        if (statusDotActive_ && h >= 92.0f && (!expanded_ || liveActiveGlow_)) {
-            const float dotR = liveActiveGlow_ ? 3.2f : 2.5f;
+        // Status dot at bottom (e.g. chord sheet attached, pad active, or live signal/clip on Meters)
+        if (statusDotActive_ && h >= 72.0f && (!expanded_ || liveActiveGlow_)) {
+            const float dotR = liveActiveGlow_ ? 3.0f : 2.4f;
+            const float dotY = r.getBottom() - (h < 86.0f ? 7.5f : 10.0f);
             if (liveActiveGlow_) {
                 g.setColour(statusDotColour_.withAlpha(0.32f));
-                g.fillEllipse(cx - dotR - 2.0f, r.getBottom() - 12.0f - dotR - 2.0f, (dotR + 2.0f) * 2.0f, (dotR + 2.0f) * 2.0f);
+                g.fillEllipse(cx - dotR - 2.0f, dotY - dotR - 2.0f, (dotR + 2.0f) * 2.0f, (dotR + 2.0f) * 2.0f);
             }
             g.setColour(statusDotColour_);
-            g.fillEllipse(cx - dotR, r.getBottom() - 12.0f - dotR, dotR * 2.0f, dotR * 2.0f);
+            g.fillEllipse(cx - dotR, dotY - dotR, dotR * 2.0f, dotR * 2.0f);
         }
     }
 
@@ -1987,6 +1995,18 @@ TransportComponent::TransportComponent(AudioEngine& audioEngine)
     };
     addChildComponent(padsToggleTab_.get());
 
+    metersToggleTab_ = std::make_unique<SideDrawerTabButton>(
+        "METERS",
+        AppTheme::accentGreen,
+        AppTheme::accentGreen,
+        "Expand Output Meters panel",
+        "Collapse Output Meters panel");
+    metersToggleTab_->setExpanded(activeRightDrawer_ == RightDrawerTab::Meters);
+    metersToggleTab_->onClick = [this]() {
+        setActiveRightDrawer(activeRightDrawer_ == RightDrawerTab::Meters ? RightDrawerTab::None : RightDrawerTab::Meters, true);
+    };
+    addChildComponent(metersToggleTab_.get());
+
     mdNotePill_ = std::make_unique<MdNotePillButton>();
     mdNotePill_->onClick = [this]() {
         openSetNotePopover();
@@ -2637,6 +2657,7 @@ void TransportComponent::syncArrangements(const std::vector<SongArrangement>& ar
 
 void TransportComponent::refreshAvailableChannels(int numChannels) {
     int count = std::max(1, numChannels);
+    const bool countChanged = (count != lastDeviceChannelCount_);
     lastDeviceChannelCount_ = count;
 
     populateChannelCombo(clickChannelBox_, count);
@@ -2651,6 +2672,9 @@ void TransportComponent::refreshAvailableChannels(int numChannels) {
                                               currentTracks_[i].stereoOutput);
     }
     ambientPadPanel_.updateAvailableChannels(count);
+    if (countChanged && layoutMode_ == LayoutMode::ExpandedPanel && activeRightDrawer_ == RightDrawerTab::Meters) {
+        resized();
+    }
 }
 
 void TransportComponent::syncClickSubdivisions(std::optional<int64_t> songId,
@@ -2894,10 +2918,15 @@ juce::Rectangle<int> TransportComponent::getLyricsPulloutBounds() const {
     if (padsToggleTab_ && !padsToggleTab_->getBounds().isEmpty()) {
         bounds = bounds.isEmpty() ? padsToggleTab_->getBounds() : bounds.getUnion(padsToggleTab_->getBounds());
     }
+    if (metersToggleTab_ && !metersToggleTab_->getBounds().isEmpty()) {
+        bounds = bounds.isEmpty() ? metersToggleTab_->getBounds() : bounds.getUnion(metersToggleTab_->getBounds());
+    }
     if (activeRightDrawer_ == RightDrawerTab::Lyrics && !liveChordPanel_.getBounds().isEmpty()) {
         bounds = bounds.isEmpty() ? liveChordPanel_.getBounds() : bounds.getUnion(liveChordPanel_.getBounds());
     } else if (activeRightDrawer_ == RightDrawerTab::Pads && !ambientPadPanel_.getBounds().isEmpty()) {
         bounds = bounds.isEmpty() ? ambientPadPanel_.getBounds() : bounds.getUnion(ambientPadPanel_.getBounds());
+    } else if (activeRightDrawer_ == RightDrawerTab::Meters && !outputMeter_.getBounds().isEmpty()) {
+        bounds = bounds.isEmpty() ? outputMeter_.getBounds() : bounds.getUnion(outputMeter_.getBounds());
     }
     return bounds;
 }
@@ -2906,11 +2935,13 @@ void TransportComponent::setActiveRightDrawer(RightDrawerTab tab, bool notify) {
     if (activeRightDrawer_ == tab) {
         if (lyricsToggleTab_) lyricsToggleTab_->setExpanded(tab == RightDrawerTab::Lyrics);
         if (padsToggleTab_) padsToggleTab_->setExpanded(tab == RightDrawerTab::Pads);
+        if (metersToggleTab_) metersToggleTab_->setExpanded(tab == RightDrawerTab::Meters);
         return;
     }
     activeRightDrawer_ = tab;
     if (lyricsToggleTab_) lyricsToggleTab_->setExpanded(tab == RightDrawerTab::Lyrics);
     if (padsToggleTab_) padsToggleTab_->setExpanded(tab == RightDrawerTab::Pads);
+    if (metersToggleTab_) metersToggleTab_->setExpanded(tab == RightDrawerTab::Meters);
     resized();
     repaint();
     if (notify) {
@@ -3659,13 +3690,22 @@ void TransportComponent::timerCallback() {
 
     auto peaks = audioEngine_.getOutputPeaks();
     bool anyPeakActive = false;
+    float maxPeak = 0.0f;
     for (float p : peaks) {
         if (p > 0.0005f) {
             anyPeakActive = true;
-            break;
         }
+        if (p > maxPeak) maxPeak = p;
     }
     outputMeter_.updatePeaks(peaks);
+    if (metersToggleTab_) {
+        const bool hotPeak = maxPeak > 0.88f;
+        const bool warmPeak = maxPeak > 0.50f;
+        metersToggleTab_->setStatusDotActive(maxPeak > 0.01f);
+        metersToggleTab_->setStatusDotColour(hotPeak ? AppTheme::dangerRed
+                                                     : (warmPeak ? AppTheme::warningAmber : AppTheme::accentGreen));
+        metersToggleTab_->setLiveActiveGlow(hotPeak);
+    }
 
     const bool padAudible = audioEngine_.isAmbientPadAudible();
     const bool padEnabled = audioEngine_.isAmbientPadEnabled();
@@ -3733,6 +3773,8 @@ void TransportComponent::setLayoutMode(LayoutMode mode) {
     trackStripsViewport_.setVisible(showTrackStrips);
     liveChordPanel_.setVisible(expanded && activeRightDrawer_ == RightDrawerTab::Lyrics);
     ambientPadPanel_.setVisible(expanded && activeRightDrawer_ == RightDrawerTab::Pads);
+    outputMeter_.setDrawerMode(expanded);
+    outputMeter_.setVisible(!expanded || activeRightDrawer_ == RightDrawerTab::Meters);
     updateSubdivisionFaderVisibility();
 
     resized();
@@ -4392,6 +4434,8 @@ void TransportComponent::resized() {
         const bool drawerOpen = (activeRightDrawer_ != RightDrawerTab::None);
         liveChordPanel_.setVisible(activeRightDrawer_ == RightDrawerTab::Lyrics);
         ambientPadPanel_.setVisible(activeRightDrawer_ == RightDrawerTab::Pads);
+        outputMeter_.setDrawerMode(true);
+        outputMeter_.setVisible(activeRightDrawer_ == RightDrawerTab::Meters);
         if (lyricsToggleTab_) {
             lyricsToggleTab_->setVisible(true);
             lyricsToggleTab_->setExpanded(activeRightDrawer_ == RightDrawerTab::Lyrics);
@@ -4401,6 +4445,10 @@ void TransportComponent::resized() {
             padsToggleTab_->setExpanded(activeRightDrawer_ == RightDrawerTab::Pads);
             padsToggleTab_->setLiveActiveGlow(audioEngine_.isAmbientPadEnabled());
             padsToggleTab_->setStatusDotActive(audioEngine_.isAmbientPadAudible());
+        }
+        if (metersToggleTab_) {
+            metersToggleTab_->setVisible(true);
+            metersToggleTab_->setExpanded(activeRightDrawer_ == RightDrawerTab::Meters);
         }
         updateSubdivisionFaderVisibility();
 
@@ -4460,28 +4508,28 @@ void TransportComponent::resized() {
 
         const int fixedCount = static_cast<int>(fixedStrips.size());
         const int stripGap = drawerOpen ? 4 : 6;
-        const int meterGap = drawerOpen ? 6 : 10;
         const int meterChannels = std::max(2, lastDeviceChannelCount_);
-        const int meterWidth = drawerOpen
-            ? std::clamp(14 + meterChannels * 12, 48, 96)
-            : (hasTrackStrips ? std::clamp(20 + meterChannels * 16, 68, 136)
-                              : std::clamp(22 + meterChannels * 18, 76, 150));
         const int totalW = area.getWidth();
-        const int tabGap = 6;
-        const int maxCombinedH = std::max(96, area.getHeight() - 8);
-        const int singleTabH = std::clamp((maxCombinedH - tabGap) / 2, 46, 126);
-        const int totalTabsH = singleTabH * 2 + tabGap;
+        const int tabGap = 5;
+        const int maxCombinedH = std::max(120, area.getHeight() - 6);
+        const int singleTabH = std::clamp((maxCombinedH - tabGap * 2) / 3, 40, 102);
+        const int totalTabsH = singleTabH * 3 + tabGap * 2;
         const int tabsTopY = area.getY() + std::max(0, (area.getHeight() - totalTabsH) / 2);
         const int lyricsTabY = tabsTopY;
         const int padsTabY = tabsTopY + singleTabH + tabGap;
+        const int metersTabY = tabsTopY + (singleTabH + tabGap) * 2;
 
         juce::Rectangle<int> leftBlock;
         if (drawerOpen) {
             const int panelGap = 8;
             const int tabW = 24;
-            const int targetDrawerW = (activeRightDrawer_ == RightDrawerTab::Pads)
-                                          ? std::clamp(static_cast<int>(std::round(getWidth() * 0.30f)), 260, 340)
-                                          : static_cast<int>(std::round(getWidth() * 0.40f));
+            int targetDrawerW = static_cast<int>(std::round(getWidth() * 0.40f));
+            if (activeRightDrawer_ == RightDrawerTab::Pads) {
+                targetDrawerW = std::clamp(static_cast<int>(std::round(getWidth() * 0.30f)), 260, 340);
+            } else if (activeRightDrawer_ == RightDrawerTab::Meters) {
+                const int maxMeterW = static_cast<int>(std::round(getWidth() * 0.45f));
+                targetDrawerW = std::min(maxMeterW, OutputMeterComponent::getPreferredDrawerWidth(meterChannels));
+            }
             const int drawerW = std::clamp(targetDrawerW, 0, std::max(0, totalW - panelGap - tabW - 180));
             const int leftBlockW = std::max(0, totalW - panelGap - tabW - drawerW);
 
@@ -4497,13 +4545,19 @@ void TransportComponent::resized() {
                 const int extra = (activeRightDrawer_ == RightDrawerTab::Pads) ? 1 : 0;
                 padsToggleTab_->setBounds(tabCol.getX(), padsTabY, tabCol.getWidth() + extra, singleTabH);
             }
+            if (metersToggleTab_) {
+                const int extra = (activeRightDrawer_ == RightDrawerTab::Meters) ? 1 : 0;
+                metersToggleTab_->setBounds(tabCol.getX(), metersTabY, tabCol.getWidth() + extra, singleTabH);
+            }
             if (activeRightDrawer_ == RightDrawerTab::Lyrics) {
                 liveChordPanel_.setBounds(area);
             } else if (activeRightDrawer_ == RightDrawerTab::Pads) {
                 ambientPadPanel_.setBounds(area);
+            } else if (activeRightDrawer_ == RightDrawerTab::Meters) {
+                outputMeter_.setBounds(area);
             }
         } else {
-            // Collapsed: attach both vertical pull-tabs flush against the right edge of the Live panel
+            // Collapsed: attach all three vertical pull-tabs flush against the right edge of the Live panel
             const int tabW = 28;
             const int tabX = getWidth() - tabW - 1;
             if (lyricsToggleTab_) {
@@ -4512,15 +4566,14 @@ void TransportComponent::resized() {
             if (padsToggleTab_) {
                 padsToggleTab_->setBounds(tabX, padsTabY, tabW, singleTabH);
             }
+            if (metersToggleTab_) {
+                metersToggleTab_->setBounds(tabX, metersTabY, tabW, singleTabH);
+            }
             const int rightTrim = std::max(0, (area.getRight() - tabX) + 8);
             leftBlock = area.withTrimmedRight(rightTrim);
         }
 
         fadersAndMetersBounds_ = leftBlock;
-        auto meterArea = leftBlock.removeFromRight(std::min(meterWidth, std::max(44, leftBlock.getWidth() / 3)));
-        outputMeter_.setBounds(meterArea);
-        leftBlock.removeFromRight(std::min(meterGap, leftBlock.getWidth()));
-
         auto mixerArea = leftBlock;
         faderStripBounds_.clear();
         faderStripBounds_.reserve(fixedStrips.size());
@@ -4582,8 +4635,11 @@ void TransportComponent::resized() {
     if (mdNotePill_) mdNotePill_->setVisible(false);
     liveChordPanel_.setVisible(false);
     ambientPadPanel_.setVisible(false);
+    outputMeter_.setDrawerMode(false);
+    outputMeter_.setVisible(true);
     if (lyricsToggleTab_) lyricsToggleTab_->setVisible(false);
     if (padsToggleTab_) padsToggleTab_->setVisible(false);
+    if (metersToggleTab_) metersToggleTab_->setVisible(false);
     faderStripBounds_.clear();
     dockedHeaderLabel_.setVisible(true);
     resetToDefaultsButton_.setVisible(false);
