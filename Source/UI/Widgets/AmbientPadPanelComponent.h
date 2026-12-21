@@ -1,10 +1,13 @@
 #pragma once
 
 #include "../../Audio/AudioEngine.h"
+#include "../../Services/PadPackService.h"
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <array>
 #include <functional>
+#include <memory>
 #include <string>
+#include <vector>
 
 namespace tracks {
 
@@ -21,6 +24,9 @@ public:
 
     // Called when output device channel count changes
     void updateAvailableChannels(int numOutputChannels);
+
+    // Reloads custom pad packs from disk (e.g. on startup or after .zip backup restore)
+    void refreshCustomPadPacks();
 
     // State accessors & programmatic setters (used for persistence, shortcuts & tests)
     void setPadEnabled(bool enabled, bool notify = true);
@@ -43,6 +49,10 @@ public:
 
     void setPadPreset(AmbientPadPreset preset, bool notify = true);
     AmbientPadPreset getPadPreset() const { return audioEngine_.getAmbientPadPreset(); }
+
+    bool setPadCustomPack(const std::string& packId, bool notify = true, bool loadSynchronously = false);
+    std::string getPadCustomPackId() const { return audioEngine_.getAmbientPadCustomPackId(); }
+    int getCustomPadPackCount() const { return static_cast<int>(customPacks_.size()); }
 
     void setPadFadeSeconds(float seconds, bool notify = true);
     float getPadFadeSeconds() const { return audioEngine_.getAmbientPadFadeSeconds(); }
@@ -68,14 +78,19 @@ private:
     bool lastVisualAudible_ = false;
     int lastVisualPitchClass_ = 0;
 
+    std::vector<CustomPadPack> customPacks_;
+    std::unique_ptr<juce::FileChooser> fileChooser_;
+
     juce::TextButton powerButton_;
     juce::ToggleButton followKeyToggle_{"Follow Song Key"};
     juce::Label songKeyHintLabel_;
 
     std::array<juce::TextButton, 12> keyButtons_;
 
-    juce::Label presetLabel_{{}, "SOUND"};
-    std::array<juce::TextButton, 3> presetButtons_;
+    juce::Label soundLabel_{{}, "SOUND"};
+    juce::ComboBox soundBox_;
+    juce::TextButton importPadButton_{"+"};
+    juce::TextButton deletePadButton_{"x"};
 
     juce::Label levelLabel_{{}, "LEVEL"};
     juce::Slider levelSlider_;
@@ -99,9 +114,14 @@ private:
 
     void updatePowerButtonAppearance();
     void updateKeyButtonHighlights();
-    void updatePresetButtonHighlights();
+    void syncSoundBoxSelection();
     void updateValueLabels();
     void syncOutputChannelBoxSelection();
+    void showImportPadMenu();
+    void browseImportPadFolder();
+    void browseImportSinglePadFile();
+    void promptAndImportSinglePadFile(const std::filesystem::path& sourceFile);
+    void confirmDeleteSelectedCustomPack();
     void notifyChanged();
 };
 

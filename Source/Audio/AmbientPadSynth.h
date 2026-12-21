@@ -6,7 +6,10 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <vector>
 
 namespace tracks {
 
@@ -40,10 +43,28 @@ inline const char* pitchClassToPadKeyName(int pc) {
     return kNames[norm];
 }
 
-// Real-time, zero-allocation stereo key-following ambient pad synthesizer.
-// Uses open Root + 5th + Octave (+ optional Shimmer) voicing so each key works cleanly
-// over all major and minor diatonic chords without clashing on the 3rd.
-// Features dual-voice equal-power cosine crossfading between keys, smooth attack/release
+// Immutable stereo audio buffer prepared for seamless loop-crossfaded playback in AmbientPadSynth.
+struct AmbientPadSampleBuffer {
+    std::vector<float> left;
+    std::vector<float> right;
+    double sampleRate = 44100.0;
+    int loopStart = 0;      // start frame of steady-state loop region (skips initial chord attack)
+    int loopXfadeLen = 0;   // equal-power loop crossfade length at end of buffer
+    uint64_t versionId = 0; // unique monotonic id to detect buffer swaps
+
+    int numFrames() const {
+        return static_cast<int>(std::min(left.size(), right.size()));
+    }
+
+    bool isValid() const {
+        return numFrames() >= 64;
+    }
+};
+
+// Real-time, zero-allocation stereo key-following ambient pad engine.
+// Supports both built-in synthesized pads (Warm, Shimmer, Deep) and imported custom audio pad
+// packs (WAV/FLAC/MP3/M4A with seamless internal loop crossfades and automatic key pitch-shifting).
+// Features dual-voice equal-power cosine crossfading between keys/sounds, smooth attack/release
 // envelopes, organic slow LFO movement, and a per-voice stereo state-variable low-pass filter.
 class AmbientPadSynth {
 public:
@@ -64,6 +85,9 @@ public:
             slot.resetPhases();
             slot.resetFilter();
             slot.active = false;
+            slot.isSample = false;
+            slot.sampleBuf.reset();
+            slot.samplePos = 0;
             slot.pitchClass = 0;
         }
         activeSlot_ = 0;
@@ -73,6 +97,8 @@ public:
         smoothedTone_ = targetTone_.load(std::memory_order_relaxed);
         lastAppliedPitchClass_ = targetPitchClass_.load(std::memory_order_relaxed);
         lastAppliedPreset_ = targetPreset_.load(std::memory_order_relaxed);
+        lastAppliedIsSample_ = false;
+        lastAppliedSampleVersion_ = 0;
         audible_.store(false, std::memory_order_relaxed);
     }
 
@@ -136,6 +162,31 @@ public:
         return clampAmbientPadPreset(targetPreset_.load(std::memory_order_relaxed));
     }
 
+    // Assigns a prepared stereo custom pad buffer for real-time looped playback (with crossfade).
+    void setCustomSampleBuffer(std::shared_ptr<const AmbientPadSampleBuffer> buf) {
+        if (!buf || !buf->isValid()) {
+            clearCustomSample();
+            return;
+        }
+        const uint64_t nextVer = sampleVersionCounter_.fetch_add(1, std::memory_order_relaxed) + 1;
+        {
+            std::lock_guard<std::mutex> lock(sampleMutex_);
+            pendingSample_ = std::move(buf);
+        }
+        pendingSampleVersion_.store(nextVer, std::memory_order_release);
+        useCustomSample_.store(true, std::memory_order_release);
+    }
+
+    void clearCustomSample() {
+        useCustomSample_.store(false, std::memory_order_release);
+        std::lock_guard<std::mutex> lock(sampleMutex_);
+        pendingSample_.reset();
+    }
+
+    bool isUsingCustomSample() const {
+        return useCustomSample_.load(std::memory_order_acquire);
+    }
+
     // Fade / crossfade duration in seconds (clamped to [0.25 .. 8.0])
     void setFadeSeconds(float seconds) {
         fadeSeconds_.store(std::clamp(seconds, 0.25f, 8.0f), std::memory_order_relaxed);
@@ -181,28 +232,65 @@ public:
         const float srF = static_cast<float>(sr);
         const int reqPc = targetPitchClass_.load(std::memory_order_relaxed);
         const int reqPreset = targetPreset_.load(std::memory_order_relaxed);
+        const bool wantSample = useCustomSample_.load(std::memory_order_acquire);
+        const uint64_t reqSampleVer = pendingSampleVersion_.load(std::memory_order_acquire);
         const float goalGain = targetGain_.load(std::memory_order_relaxed);
         const float goalTone = targetTone_.load(std::memory_order_relaxed);
         const double fadeSec = static_cast<double>(std::clamp(fadeSeconds_.load(std::memory_order_relaxed), 0.25f, 8.0f));
 
+        auto acquirePendingSample = [&]() -> std::shared_ptr<const AmbientPadSampleBuffer> {
+            std::unique_lock<std::mutex> lock(sampleMutex_, std::try_to_lock);
+            if (!lock.owns_lock()) return nullptr;
+            return pendingSample_;
+        };
+
         // Initialize active slot on first wake from silence (no crossfade needed when silent)
         if (masterEnv_ <= 1e-5f && wantOn) {
             activeSlot_ = 0;
-            slots_[0].configure(reqPc, clampAmbientPadPreset(reqPreset), sr);
-            slots_[0].active = true;
+            bool configuredSample = false;
+            if (wantSample) {
+                if (auto buf = acquirePendingSample(); buf && buf->isValid()) {
+                    slots_[0].configureSample(std::move(buf), sr);
+                    slots_[0].active = true;
+                    lastAppliedIsSample_ = true;
+                    lastAppliedSampleVersion_ = reqSampleVer;
+                    configuredSample = true;
+                }
+            }
+            if (!configuredSample) {
+                slots_[0].configureSynth(reqPc, clampAmbientPadPreset(reqPreset), sr);
+                slots_[0].active = true;
+                lastAppliedIsSample_ = false;
+            }
             slots_[1].active = false;
             crossfadeProgress_ = 1.0;
             lastAppliedPitchClass_ = reqPc;
             lastAppliedPreset_ = reqPreset;
-        } else if (reqPc != lastAppliedPitchClass_ || reqPreset != lastAppliedPreset_) {
-            // Trigger smooth equal-power crossfade to the inactive voice slot
-            const int nextSlot = 1 - activeSlot_;
-            slots_[static_cast<size_t>(nextSlot)].configure(reqPc, clampAmbientPadPreset(reqPreset), sr);
-            slots_[static_cast<size_t>(nextSlot)].active = true;
-            activeSlot_ = nextSlot;
-            crossfadeProgress_ = 0.0;
-            lastAppliedPitchClass_ = reqPc;
-            lastAppliedPreset_ = reqPreset;
+        } else {
+            const bool needSampleSwap = wantSample && (!lastAppliedIsSample_ || reqSampleVer != lastAppliedSampleVersion_);
+            const bool needSynthSwap = !wantSample && (lastAppliedIsSample_ || reqPc != lastAppliedPitchClass_ || reqPreset != lastAppliedPreset_);
+            if (needSampleSwap) {
+                if (auto buf = acquirePendingSample(); buf && buf->isValid()) {
+                    const int nextSlot = 1 - activeSlot_;
+                    slots_[static_cast<size_t>(nextSlot)].configureSample(std::move(buf), sr);
+                    slots_[static_cast<size_t>(nextSlot)].active = true;
+                    activeSlot_ = nextSlot;
+                    crossfadeProgress_ = 0.0;
+                    lastAppliedIsSample_ = true;
+                    lastAppliedSampleVersion_ = reqSampleVer;
+                    lastAppliedPitchClass_ = reqPc;
+                    lastAppliedPreset_ = reqPreset;
+                }
+            } else if (needSynthSwap) {
+                const int nextSlot = 1 - activeSlot_;
+                slots_[static_cast<size_t>(nextSlot)].configureSynth(reqPc, clampAmbientPadPreset(reqPreset), sr);
+                slots_[static_cast<size_t>(nextSlot)].active = true;
+                activeSlot_ = nextSlot;
+                crossfadeProgress_ = 0.0;
+                lastAppliedIsSample_ = false;
+                lastAppliedPitchClass_ = reqPc;
+                lastAppliedPreset_ = reqPreset;
+            }
         }
 
         const float envStep = static_cast<float>(1.0 / std::max(1.0, fadeSec * sr));
@@ -231,9 +319,6 @@ public:
             // Smooth S-curve envelope for musical swell in & release out
             const float shapedEnv = masterEnv_ * masterEnv_ * (3.0f - 2.0f * masterEnv_);
 
-            // Tone maps logarithmically from ~260 Hz (dark) to ~3000 Hz (bright)
-            const float baseCutoff = 260.0f * std::pow(11.5f, smoothedTone_);
-
             float sampleL = 0.0f;
             float sampleR = 0.0f;
 
@@ -244,16 +329,17 @@ public:
 
                 float nL = 0.0f, nR = 0.0f;
                 float oL = 0.0f, oR = 0.0f;
-                slots_[static_cast<size_t>(curIdx)].tick(baseCutoff, srF, kPi, nL, nR);
-                slots_[static_cast<size_t>(prevIdx)].tick(baseCutoff, srF, kPi, oL, oR);
+                slots_[static_cast<size_t>(curIdx)].tick(smoothedTone_, srF, kPi, nL, nR);
+                slots_[static_cast<size_t>(prevIdx)].tick(smoothedTone_, srF, kPi, oL, oR);
                 sampleL = nL * gNew + oL * gOld;
                 sampleR = nR * gNew + oR * gOld;
 
                 if (crossfadeProgress_ >= 1.0) {
                     slots_[static_cast<size_t>(prevIdx)].active = false;
+                    slots_[static_cast<size_t>(prevIdx)].sampleBuf.reset();
                 }
             } else {
-                slots_[static_cast<size_t>(curIdx)].tick(baseCutoff, srF, kPi, sampleL, sampleR);
+                slots_[static_cast<size_t>(curIdx)].tick(smoothedTone_, srF, kPi, sampleL, sampleR);
             }
 
             const float totalGain = shapedEnv * smoothedGain_ * kBaseHeadroom * externalGainScale;
@@ -274,7 +360,6 @@ public:
     static int pitchClassToRootMidiNote(int pc) {
         int norm = pc % 12;
         if (norm < 0) norm += 12;
-        // F=5 -> 41 (F2), F#=6 -> 42 ... B=11 -> 47, C=0 -> 48 (C3) ... E=4 -> 52 (E3)
         return (norm >= 5) ? (36 + norm) : (48 + norm);
     }
 
@@ -285,8 +370,13 @@ public:
 private:
     struct VoiceSlot {
         bool active = false;
+        bool isSample = false;
         int pitchClass = 0;
         AmbientPadPreset preset = AmbientPadPreset::Warm;
+
+        // Custom audio sample playback state
+        std::shared_ptr<const AmbientPadSampleBuffer> sampleBuf;
+        int samplePos = 0;
 
         // Per-layer stereo oscillator pair phases & phase increments
         std::array<double, kNumLayers> phaseL{};
@@ -306,13 +396,12 @@ private:
         // 2-pole stereo State Variable Filter state (low-pass)
         float lpL = 0.0f, bpL = 0.0f;
         float lpR = 0.0f, bpR = 0.0f;
-        // Gentle DC / sub-rumble blocker (high-pass at ~35 Hz)
+        // Gentle DC / sub-rumble blocker (high-pass at ~32 Hz)
         float hpPrevInL = 0.0f, hpPrevOutL = 0.0f;
         float hpPrevInR = 0.0f, hpPrevOutR = 0.0f;
         float hpR = 0.995f;
 
         void resetPhases() {
-            // Spread initial phases organically so startup never causes a hard transient spike
             static constexpr double kInitL[kNumLayers] = { 0.03, 0.19, 0.41, 0.67, 0.83 };
             static constexpr double kInitR[kNumLayers] = { 0.27, 0.53, 0.71, 0.11, 0.37 };
             for (int i = 0; i < kNumLayers; ++i) {
@@ -331,14 +420,24 @@ private:
             hpPrevInR = hpPrevOutR = 0.0f;
         }
 
-        void configure(int pc, AmbientPadPreset p, double sr) {
+        void configureSample(std::shared_ptr<const AmbientPadSampleBuffer> buf, double sr) {
+            isSample = true;
+            sampleBuf = std::move(buf);
+            samplePos = 0;
+            resetFilter();
+            hpR = std::exp(-2.0f * 3.14159265f * 28.0f / static_cast<float>(std::max(8000.0, sr)));
+        }
+
+        void configureSynth(int pc, AmbientPadPreset p, double sr) {
+            isSample = false;
+            sampleBuf.reset();
+            samplePos = 0;
             pitchClass = pc;
             preset = p;
             resetPhases();
             resetFilter();
 
             const int rootMidi = pitchClassToRootMidiNote(pc);
-            // Open, third-less intervals: Sub (-12), Root (0), Fifth (+7), Octave (+12), High 5th/Oct (+19/+24)
             const double semitones[kNumLayers] = {
                 -12.0,
                 0.0,
@@ -347,15 +446,13 @@ private:
                 (p == AmbientPadPreset::Shimmer) ? 24.0 : 19.0
             };
 
-            // Subtle stereo detune in cents (wider in upper partials for lush chorusing)
             const double detuneCents[kNumLayers] = { 2.5, 5.5, 7.0, 8.5, 10.5 };
 
-            // Curated layer mix per preset
             if (p == AmbientPadPreset::Shimmer) {
                 layerAmp = { 0.22f, 0.36f, 0.28f, 0.30f, 0.26f };
             } else if (p == AmbientPadPreset::Deep) {
                 layerAmp = { 0.48f, 0.42f, 0.24f, 0.14f, 0.06f };
-            } else { // Warm
+            } else {
                 layerAmp = { 0.32f, 0.44f, 0.30f, 0.24f, 0.12f };
             }
 
@@ -371,15 +468,12 @@ private:
             lfoFilterInc = 0.09 * invSr;
             lfoMotionInc = 0.145 * invSr;
             lfoShimmerInc = 0.065 * invSr;
-
-            // Gentle 1-pole DC/sub-30Hz high-pass coefficient
             hpR = std::exp(-2.0f * 3.14159265f * 32.0f / static_cast<float>(std::max(8000.0, sr)));
         }
 
         static inline float warmWave(double phase01, bool extraHarmonics) {
             constexpr double kTwoPi = 6.28318530717958647692;
             const double a = phase01 * kTwoPi;
-            // Warm analog blend: fundamental + gentle 2nd & 3rd harmonics (zero aliasing, silky spectrum)
             const float s1 = static_cast<float>(std::sin(a));
             const float s2 = static_cast<float>(std::sin(2.0 * a));
             if (extraHarmonics) {
@@ -389,7 +483,78 @@ private:
             return 0.78f * s1 + 0.22f * s2;
         }
 
-        inline void tick(float baseCutoffHz, float srF, float kPi, float& outL, float& outR) {
+        inline void tickSample(float tone01, float srF, float kPi, float& outL, float& outR) {
+            if (!sampleBuf || !sampleBuf->isValid()) {
+                outL = outR = 0.0f;
+                return;
+            }
+
+            const int N = sampleBuf->numFrames();
+            const int ls = std::clamp(sampleBuf->loopStart, 0, std::max(0, N - 2));
+            const int xf = std::clamp(sampleBuf->loopXfadeLen, 0, std::max(0, (N - ls) / 2));
+            const int fadeStart = N - xf;
+
+            if (samplePos >= N || samplePos < 0) {
+                samplePos = ls;
+            }
+
+            float rawL = 0.0f;
+            float rawR = 0.0f;
+            if (xf > 0 && samplePos >= fadeStart) {
+                const int k = samplePos - fadeStart;
+                const int inIdx = std::min(N - 1, ls + k);
+                constexpr float kHalfPiF = 1.5707963267948966f;
+                const float frac = (static_cast<float>(k) + 0.5f) / static_cast<float>(xf);
+                const float gOut = std::cos(frac * kHalfPiF);
+                const float gIn = std::sin(frac * kHalfPiF);
+                rawL = sampleBuf->left[static_cast<size_t>(samplePos)] * gOut +
+                       sampleBuf->left[static_cast<size_t>(inIdx)] * gIn;
+                rawR = sampleBuf->right[static_cast<size_t>(samplePos)] * gOut +
+                       sampleBuf->right[static_cast<size_t>(inIdx)] * gIn;
+            } else {
+                rawL = sampleBuf->left[static_cast<size_t>(samplePos)];
+                rawR = sampleBuf->right[static_cast<size_t>(samplePos)];
+            }
+
+            ++samplePos;
+            if (samplePos >= N) {
+                samplePos = (xf > 0) ? std::min(N - 1, ls + xf) : ls;
+            }
+
+            // Match typical pre-recorded pad headroom (~2.6x * kBaseHeadroom(0.24) = ~0.625 unity)
+            constexpr float kSampleGainMatch = 2.6f;
+            rawL *= kSampleGainMatch;
+            rawR *= kSampleGainMatch;
+
+            // Tone filter for custom samples: full transparent pass at Tone >= 0.95, warm LP below
+            if (tone01 >= 0.95f) {
+                outL = rawL;
+                outR = rawR;
+                return;
+            }
+
+            const float cutoff = std::clamp(300.0f * std::pow(45.0f, tone01), 160.0f, std::min(14000.0f, srF * 0.24f));
+            const float f = std::clamp(2.0f * std::sin(kPi * cutoff / srF), 0.001f, 0.92f);
+            constexpr float q = 1.15f; // Smooth Butterworth-like damping (no resonant peak)
+
+            const float hpL = rawL - lpL - q * bpL;
+            bpL += f * hpL;
+            lpL += f * bpL;
+
+            const float hpRIn = rawR - lpR - q * bpR;
+            bpR += f * hpRIn;
+            lpR += f * bpR;
+
+            outL = lpL;
+            outR = lpR;
+        }
+
+        inline void tick(float tone01, float srF, float kPi, float& outL, float& outR) {
+            if (isSample) {
+                tickSample(tone01, srF, kPi, outL, outR);
+                return;
+            }
+
             constexpr double kTwoPi = 6.28318530717958647692;
             lfoFilterPhase += lfoFilterInc;
             if (lfoFilterPhase >= 1.0) lfoFilterPhase -= 1.0;
@@ -422,16 +587,15 @@ private:
                 sumR += warmWave(phaseR[idx], rich) * amp;
             }
 
-            // Preset-specific cutoff character
+            const float baseCutoffHz = 260.0f * std::pow(11.5f, tone01);
             float presetScale = 1.0f;
             if (preset == AmbientPadPreset::Deep) presetScale = 0.65f;
             else if (preset == AmbientPadPreset::Shimmer) presetScale = 1.35f;
 
             const float cutoff = std::clamp(baseCutoffHz * presetScale * fMod, 120.0f, std::min(6500.0f, srF * 0.22f));
             const float f = std::clamp(2.0f * std::sin(kPi * cutoff / srF), 0.001f, 0.85f);
-            constexpr float q = 0.88f; // Gentle smooth resonance (damping ~ 1/Q)
+            constexpr float q = 0.88f;
 
-            // Stereo Chamberlin SVF low-pass
             const float hpL = sumL - lpL - q * bpL;
             bpL += f * hpL;
             lpL += f * bpL;
@@ -440,7 +604,6 @@ private:
             bpR += f * hpRIn;
             lpR += f * bpR;
 
-            // Gentle sub-rumble / DC high-pass
             const float yL = lpL - hpPrevInL + hpR * hpPrevOutL;
             hpPrevInL = lpL;
             hpPrevOutL = yL;
@@ -462,6 +625,14 @@ private:
     float smoothedTone_ = 0.45f;
     int lastAppliedPitchClass_ = 0;
     int lastAppliedPreset_ = 0;
+    bool lastAppliedIsSample_ = false;
+    uint64_t lastAppliedSampleVersion_ = 0;
+
+    std::mutex sampleMutex_;
+    std::shared_ptr<const AmbientPadSampleBuffer> pendingSample_;
+    std::atomic<uint64_t> sampleVersionCounter_{0};
+    std::atomic<uint64_t> pendingSampleVersion_{0};
+    std::atomic<bool> useCustomSample_{false};
 
     std::atomic<double> sampleRate_{44100.0};
     std::atomic<bool> enabled_{false};

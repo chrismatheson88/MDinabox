@@ -11,6 +11,7 @@
 #include "SectionJumpUtils.h"
 #include "SoftLimiter.h"
 #include "AmbientPadSynth.h"
+#include "../Services/PadPackService.h"
 #include <signalsmith-stretch.h>
 #include <array>
 #include <cmath>
@@ -124,16 +125,24 @@ public:
     void setAmbientPadEnabled(bool enabled) { ambientPad_.setEnabled(enabled); }
     bool isAmbientPadEnabled() const { return ambientPad_.isEnabled(); }
     bool isAmbientPadAudible() const { return ambientPad_.isAudible(); }
-    bool setAmbientPadKey(const std::string& keyName) { return ambientPad_.setKey(keyName); }
-    void setAmbientPadPitchClass(int pc) { ambientPad_.setPitchClass(pc); }
+    bool setAmbientPadKey(const std::string& keyName);
+    void setAmbientPadPitchClass(int pc);
     int getAmbientPadPitchClass() const { return ambientPad_.getPitchClass(); }
     std::string getAmbientPadKeyName() const { return ambientPad_.getKeyName(); }
     void setAmbientPadGain(float gain) { ambientPad_.setGain(gain); }
     float getAmbientPadGain() const { return ambientPad_.getGain(); }
     void setAmbientPadTone(float tone01) { ambientPad_.setTone(tone01); }
     float getAmbientPadTone() const { return ambientPad_.getTone(); }
-    void setAmbientPadPreset(AmbientPadPreset preset) { ambientPad_.setPreset(preset); }
+    void setAmbientPadPreset(AmbientPadPreset preset);
     AmbientPadPreset getAmbientPadPreset() const { return ambientPad_.getPreset(); }
+    bool selectAmbientPadCustomPack(const std::string& packId, bool loadSynchronously = false);
+    void clearAmbientPadCustomPack();
+    std::string getAmbientPadCustomPackId() const;
+    bool isUsingCustomAmbientPadPack() const { return ambientPad_.isUsingCustomSample(); }
+    void invalidateCustomPadCache(const std::string& packId = "");
+    static std::shared_ptr<const AmbientPadSampleBuffer> prepareCustomPadBuffer(const std::string& filePath,
+                                                                                int semitoneShift,
+                                                                                double targetSampleRate);
     void setAmbientPadFadeSeconds(float seconds) { ambientPad_.setFadeSeconds(seconds); }
     float getAmbientPadFadeSeconds() const { return ambientPad_.getFadeSeconds(); }
     void setAmbientPadOutputRouting(int channelZeroIdx, bool stereo) { ambientPad_.setOutputRouting(channelZeroIdx, stereo); }
@@ -369,6 +378,12 @@ private:
     SoftLimiter outputLimiter_;
     AmbientPadSynth ambientPad_;
     std::atomic<bool> ambientPadAutoStart_{false};
+    mutable std::mutex customPadMutex_;
+    std::string customPadPackId_;
+    std::optional<CustomPadPack> activeCustomPadPack_;
+    std::unordered_map<std::string, std::shared_ptr<const AmbientPadSampleBuffer>> customPadBufferCache_;
+    std::atomic<uint64_t> customPadLoadGen_{0};
+    void triggerCustomPadBufferLoad(int pitchClass, bool loadSynchronously);
     bool renderAmbientPadIntoChannels(float* const* channelPtrs,
                                       int numChannels,
                                       int numSamples,

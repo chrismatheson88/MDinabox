@@ -5119,6 +5119,82 @@ void testAmbientPadDualRightDrawerAndStoppedAudio() {
         require(std::abs(pad.getPadFadeSeconds() - 5.0f) < 0.1f, "Pad fade seconds persisted");
         require(pad.getPadOutputChannel() == 0 && pad.isPadStereoOutput(), "Pad output routing persisted");
     }
+
+    // 4. Custom Pad Pack import (single Spitfire-style bounce -> pitch-shifted playback across keys) & persistence
+    {
+        namespace fs = std::filesystem;
+        const fs::path padTmp = fs::temp_directory_path() / "mdinabox_integration_custom_pads";
+        std::error_code ec;
+        fs::remove_all(padTmp, ec);
+        fs::create_directories(padTmp / "managed", ec);
+
+        // Write a 48 kHz single-file bounce in C to verify both resampling (48k -> 44.1k) and pitch-shifting (C -> G)
+        const fs::path bouncePath = padTmp / "Spitfire_Bounce_C.wav";
+        {
+            juce::WavAudioFormat wavFmt;
+            juce::File f(bouncePath.string());
+            f.deleteFile();
+            std::unique_ptr<juce::FileOutputStream> fos(f.createOutputStream());
+            require(fos && fos->openedOk(), "open test bounce wav");
+            std::unique_ptr<juce::AudioFormatWriter> w(wavFmt.createWriterFor(fos.get(), 48000.0, 2, 16, {}, 0));
+            require(w != nullptr, "create bounce wav writer");
+            fos.release();
+            const int n = 48000; // 1.0s
+            juce::AudioBuffer<float> b(2, n);
+            for (int i = 0; i < n; ++i) {
+                float v = 0.35f * static_cast<float>(std::sin(2.0 * 3.141592653589793 * 130.81 * i / 48000.0));
+                b.setSample(0, i, v);
+                b.setSample(1, i, v);
+            }
+            w->writeFromAudioSampleBuffer(b, 0, n);
+        }
+
+        PadPackService::setPadPacksRootOverride(padTmp / "managed");
+        std::string err;
+        auto pack = PadPackService::importSinglePadFile(bouncePath, "Spitfire Bounce", 0, &err);
+        require(pack.has_value(), "Imported custom single-file pad pack");
+
+        AudioEngine engine(false);
+        engine.setMasterGain(1.0f);
+        engine.setAmbientPadFadeSeconds(0.25f);
+        engine.setAmbientPadGain(0.8f);
+        engine.setAmbientPadKey("G"); // +7 -> -5 semitones from C!
+        require(engine.selectAmbientPadCustomPack(pack->id, /*loadSynchronously=*/true),
+                "AudioEngine loads & pitch-shifts custom pad pack synchronously");
+        require(engine.isUsingCustomAmbientPadPack(), "AudioEngine active pad switched to custom sample mode");
+
+        engine.setAmbientPadEnabled(true);
+        juce::AudioBuffer<float> out(2, 512);
+        juce::AudioIODeviceCallbackContext ctx{};
+        float peakCh1 = 0.0f;
+        for (int b = 0; b < 30; ++b) {
+            out.clear();
+            engine.audioDeviceIOCallbackWithContext(nullptr, 0, out.getArrayOfWritePointers(), 2, 512, ctx);
+            peakCh1 = std::max(peakCh1, out.getMagnitude(1, 0, 512));
+        }
+        require(peakCh1 > 0.05f, "Pitch-shifted & resampled custom pad outputs audio on Ch 2 R while stopped");
+
+        // Verify UI panel discovers & persists selected custom pad pack
+        TempDbGuard padDbGuard("tracks_test_custom_pad_persist.sqlite3");
+        {
+            MainComponent app(padDbGuard.path, true /* headless */);
+            auto* tr = app.getTransport();
+            require(tr != nullptr, "MainComponent exposes transport for custom pad persistence");
+            auto& padUi = tr->getAmbientPadPanel();
+            padUi.refreshCustomPadPacks();
+            require(padUi.getCustomPadPackCount() == 1, "Pads panel lists imported custom pad pack");
+            require(padUi.setPadCustomPack(pack->id, true, true), "Pads panel selects custom pad pack");
+        }
+        {
+            MainComponent app2(padDbGuard.path, true /* headless */);
+            auto* tr = app2.getTransport();
+            require(tr != nullptr && tr->getAmbientPadPanel().getPadCustomPackId() == pack->id,
+                    "Selected custom pad pack ID persisted across restart");
+        }
+
+        PadPackService::setPadPacksRootOverride({});
+        fs::remove_all(padTmp, ec);
+    }
 }
 
 } // namespace

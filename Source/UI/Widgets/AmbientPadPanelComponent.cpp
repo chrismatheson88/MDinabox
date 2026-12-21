@@ -5,6 +5,10 @@
 
 namespace tracks {
 
+namespace {
+constexpr int kCustomPackIdBase = 100;
+} // namespace
+
 AmbientPadPanelComponent::AmbientPadPanelComponent(AudioEngine& audioEngine)
     : audioEngine_(audioEngine) {
     setOpaque(true);
@@ -53,20 +57,45 @@ AmbientPadPanelComponent::AmbientPadPanelComponent(AudioEngine& audioEngine)
         lbl.setBorderSize(juce::BorderSize<int>(0));
     };
 
-    // Sound Presets: Warm | Shimmer | Deep
-    configureRowLabel(presetLabel_);
-    addAndMakeVisible(presetLabel_);
-    static constexpr const char* kPresetNames[3] = { "Warm", "Shimmer", "Deep" };
-    for (int i = 0; i < 3; ++i) {
-        auto& btn = presetButtons_[static_cast<size_t>(i)];
-        btn.setButtonText(kPresetNames[i]);
-        btn.setWantsKeyboardFocus(false);
-        btn.setMouseCursor(juce::MouseCursor::PointingHandCursor);
-        btn.onClick = [this, i]() {
-            setPadPreset(clampAmbientPadPreset(i), true);
-        };
-        addAndMakeVisible(btn);
-    }
+    // Sound selector (Built-in Warm / Shimmer / Deep + imported Custom Pad Packs)
+    configureRowLabel(soundLabel_);
+    addAndMakeVisible(soundLabel_);
+
+    soundBox_.setWantsKeyboardFocus(false);
+    soundBox_.setTooltip("Choose a built-in synth pad or an imported custom audio pad pack (WAV, FLAC, MP3, M4A)");
+    soundBox_.onChange = [this]() {
+        const int selId = soundBox_.getSelectedId();
+        if (selId >= 1 && selId <= 3) {
+            setPadPreset(clampAmbientPadPreset(selId - 1), true);
+        } else if (selId >= kCustomPackIdBase) {
+            const int idx = selId - kCustomPackIdBase;
+            if (idx >= 0 && idx < static_cast<int>(customPacks_.size())) {
+                setPadCustomPack(customPacks_[static_cast<size_t>(idx)].id, true, false);
+            }
+        }
+    };
+    addAndMakeVisible(soundBox_);
+
+    importPadButton_.setWantsKeyboardFocus(false);
+    importPadButton_.setMouseCursor(juce::MouseCursor::PointingHandCursor);
+    importPadButton_.setColour(juce::TextButton::buttonColourId, kPadAccent.withAlpha(0.24f));
+    importPadButton_.setColour(juce::TextButton::textColourOffId, kPadAccent.brighter(0.45f));
+    importPadButton_.setTooltip("Import custom pad pack (folder of 12 keys, or a single audio file like a Spitfire bounce)");
+    importPadButton_.onClick = [this]() {
+        showImportPadMenu();
+    };
+    addAndMakeVisible(importPadButton_);
+
+    deletePadButton_.setWantsKeyboardFocus(false);
+    deletePadButton_.setMouseCursor(juce::MouseCursor::PointingHandCursor);
+    deletePadButton_.setColour(juce::TextButton::buttonColourId, AppTheme::bgPanel);
+    deletePadButton_.setColour(juce::TextButton::textColourOffId, AppTheme::textMuted);
+    deletePadButton_.setTooltip("Remove selected custom pad pack");
+    deletePadButton_.setEnabled(false);
+    deletePadButton_.onClick = [this]() {
+        confirmDeleteSelectedCustomPack();
+    };
+    addAndMakeVisible(deletePadButton_);
 
     // Level slider
     configureRowLabel(levelLabel_);
@@ -101,7 +130,7 @@ AmbientPadPanelComponent::AmbientPadPanelComponent(AudioEngine& audioEngine)
     toneSlider_.setValue(audioEngine_.getAmbientPadTone(), juce::dontSendNotification);
     toneSlider_.setWantsKeyboardFocus(false);
     toneSlider_.setScrollWheelEnabled(false);
-    toneSlider_.setTooltip("Low-pass filter warmth / brightness");
+    toneSlider_.setTooltip("Low-pass filter warmth / brightness (at Bright / 100%, custom audio pads pass through transparently)");
     toneSlider_.onValueChange = [this]() {
         const float t = static_cast<float>(toneSlider_.getValue());
         audioEngine_.setAmbientPadTone(t);
@@ -150,12 +179,60 @@ AmbientPadPanelComponent::AmbientPadPanelComponent(AudioEngine& audioEngine)
     };
     addAndMakeVisible(outputChannelBox_);
 
+    refreshCustomPadPacks();
     updateAvailableChannels(std::max(2, audioEngine_.getCurrentOutputChannels()));
     setSongKey("C");
     updatePowerButtonAppearance();
     updateKeyButtonHighlights();
-    updatePresetButtonHighlights();
     updateValueLabels();
+}
+
+void AmbientPadPanelComponent::refreshCustomPadPacks() {
+    customPacks_ = PadPackService::listCustomPadPacks();
+    soundBox_.clear(juce::dontSendNotification);
+
+    soundBox_.addSectionHeading("Built-in Synth");
+    soundBox_.addItem("Warm", 1);
+    soundBox_.addItem("Shimmer", 2);
+    soundBox_.addItem("Deep", 3);
+
+    if (!customPacks_.empty()) {
+        soundBox_.addSeparator();
+        soundBox_.addSectionHeading("Custom Pad Packs");
+        for (size_t i = 0; i < customPacks_.size(); ++i) {
+            const auto& pack = customPacks_[i];
+            const int nKeys = pack.nativeKeyCount();
+            juce::String label = juce::String::fromUTF8(pack.name.c_str());
+            if (nKeys == 12) label += " (12 keys)";
+            else if (nKeys == 1) label += " (1 key -> all)";
+            else label += " (" + juce::String(nKeys) + " keys)";
+            soundBox_.addItem(label, kCustomPackIdBase + static_cast<int>(i));
+        }
+    }
+
+    syncSoundBoxSelection();
+}
+
+void AmbientPadPanelComponent::syncSoundBoxSelection() {
+    const std::string activePackId = audioEngine_.getAmbientPadCustomPackId();
+    bool matchedCustom = false;
+    if (!activePackId.empty()) {
+        for (size_t i = 0; i < customPacks_.size(); ++i) {
+            if (customPacks_[i].id == activePackId) {
+                soundBox_.setSelectedId(kCustomPackIdBase + static_cast<int>(i), juce::dontSendNotification);
+                matchedCustom = true;
+                break;
+            }
+        }
+    }
+    if (!matchedCustom) {
+        const int presetId = std::clamp(static_cast<int>(audioEngine_.getAmbientPadPreset()) + 1, 1, 3);
+        soundBox_.setSelectedId(presetId, juce::dontSendNotification);
+    }
+
+    deletePadButton_.setEnabled(matchedCustom);
+    deletePadButton_.setColour(juce::TextButton::textColourOffId,
+                               matchedCustom ? AppTheme::dangerRed.brighter(0.25f) : AppTheme::textMuted.withAlpha(0.4f));
 }
 
 void AmbientPadPanelComponent::setSongKey(const std::string& songKey) {
@@ -177,7 +254,6 @@ void AmbientPadPanelComponent::updateAvailableChannels(int numOutputChannels) {
     outputChannelBox_.clear(juce::dontSendNotification);
 
     int itemId = 1;
-    // Stereo pairs first when >= 2 channels
     if (availableChannels_ >= 2) {
         for (int ch = 0; ch + 1 < availableChannels_; ch += 2) {
             juce::String lbl = "Ch " + juce::String(ch + 1) + "-" + juce::String(ch + 2);
@@ -186,7 +262,6 @@ void AmbientPadPanelComponent::updateAvailableChannels(int numOutputChannels) {
             outputOptions_.push_back({ ch, true });
         }
     }
-    // Individual mono channels
     for (int ch = 0; ch < availableChannels_; ++ch) {
         juce::String lbl = "Ch " + juce::String(ch + 1);
         if (ch == 0) lbl += " (L)";
@@ -208,7 +283,6 @@ void AmbientPadPanelComponent::syncOutputChannelBoxSelection() {
             return;
         }
     }
-    // Fallback to matching mono channel
     for (size_t i = 0; i < outputOptions_.size(); ++i) {
         if (outputOptions_[i].channel == curCh && !outputOptions_[i].stereo) {
             outputChannelBox_.setSelectedId(static_cast<int>(i + 1), juce::dontSendNotification);
@@ -284,9 +358,29 @@ void AmbientPadPanelComponent::setPadTone(float tone01, bool notify) {
 
 void AmbientPadPanelComponent::setPadPreset(AmbientPadPreset preset, bool notify) {
     audioEngine_.setAmbientPadPreset(preset);
-    updatePresetButtonHighlights();
+    syncSoundBoxSelection();
     repaint();
     if (notify) notifyChanged();
+}
+
+bool AmbientPadPanelComponent::setPadCustomPack(const std::string& packId, bool notify, bool loadSynchronously) {
+    if (packId.empty()) {
+        audioEngine_.clearAmbientPadCustomPack();
+        syncSoundBoxSelection();
+        repaint();
+        if (notify) notifyChanged();
+        return true;
+    }
+
+    const bool ok = audioEngine_.selectAmbientPadCustomPack(packId, loadSynchronously);
+    if (!ok) {
+        refreshCustomPadPacks();
+    } else {
+        syncSoundBoxSelection();
+    }
+    repaint();
+    if (notify) notifyChanged();
+    return ok;
 }
 
 void AmbientPadPanelComponent::setPadFadeSeconds(float seconds, bool notify) {
@@ -316,6 +410,159 @@ void AmbientPadPanelComponent::refreshLiveStatus() {
         updateKeyButtonHighlights();
         repaint();
     }
+}
+
+void AmbientPadPanelComponent::showImportPadMenu() {
+    juce::PopupMenu menu;
+    menu.addItem(1, "Import Pad Folder (12-Key / Multi-Key Pack)...");
+    menu.addItem(2, "Import Single Audio File (e.g. Spitfire Bounce)...");
+
+    juce::Component::SafePointer<AmbientPadPanelComponent> safeThis(this);
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&importPadButton_),
+                       [safeThis](int choice) {
+                           if (!safeThis) return;
+                           if (choice == 1) safeThis->browseImportPadFolder();
+                           else if (choice == 2) safeThis->browseImportSinglePadFile();
+                       });
+}
+
+void AmbientPadPanelComponent::browseImportPadFolder() {
+    fileChooser_ = std::make_unique<juce::FileChooser>(
+        "Select Folder of Pad Audio Files (WAV, FLAC, MP3, M4A)");
+    juce::Component::SafePointer<AmbientPadPanelComponent> safeThis(this);
+    fileChooser_->launchAsync(
+        juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+        [safeThis](const juce::FileChooser& fc) {
+            if (!safeThis) return;
+            auto dir = fc.getResult();
+            if (!dir.isDirectory()) return;
+
+            std::string err;
+            auto imported = PadPackService::importPadFolder(dir.getFullPathName().toStdString(), "", &err);
+            if (!imported.has_value()) {
+                juce::AlertWindow::showMessageBoxAsync(
+                    juce::MessageBoxIconType::WarningIcon,
+                    "Import Pad Pack",
+                    err.empty() ? "Could not import pad folder." : err);
+                return;
+            }
+
+            safeThis->refreshCustomPadPacks();
+            safeThis->setPadCustomPack(imported->id, true, false);
+            const int nKeys = imported->nativeKeyCount();
+            juce::String summary = "Imported \"" + juce::String::fromUTF8(imported->name.c_str()) + "\" (" +
+                                   juce::String(nKeys) + (nKeys == 1 ? " key" : " keys") + " detected).";
+            if (nKeys < 12) {
+                summary += "\nMissing keys will be pitch-shifted automatically from the nearest key.";
+            }
+            juce::AlertWindow::showMessageBoxAsync(
+                juce::MessageBoxIconType::InfoIcon,
+                "Custom Pad Pack Imported",
+                summary);
+        });
+}
+
+void AmbientPadPanelComponent::browseImportSinglePadFile() {
+    fileChooser_ = std::make_unique<juce::FileChooser>(
+        "Select Single Pad Audio File (e.g. Spitfire Bounce)",
+        juce::File(),
+        "*.wav;*.flac;*.mp3;*.m4a;*.aif;*.aiff");
+    juce::Component::SafePointer<AmbientPadPanelComponent> safeThis(this);
+    fileChooser_->launchAsync(
+        juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [safeThis](const juce::FileChooser& fc) {
+            if (!safeThis) return;
+            auto f = fc.getResult();
+            if (!f.existsAsFile()) return;
+            safeThis->promptAndImportSinglePadFile(f.getFullPathName().toStdString());
+        });
+}
+
+void AmbientPadPanelComponent::promptAndImportSinglePadFile(const std::filesystem::path& sourceFile) {
+    auto* aw = new juce::AlertWindow(
+        "Import Custom Pad File",
+        "Choose a display name and the musical key of this audio file.\n"
+        "MDinabox will loop it seamlessly and pitch-shift it across all 12 keys automatically.",
+        juce::MessageBoxIconType::NoIcon);
+
+    std::string defaultName = sourceFile.stem().string();
+    std::replace(defaultName.begin(), defaultName.end(), '_', ' ');
+    aw->addTextEditor("name", juce::String::fromUTF8(defaultName.c_str()), "Pack Name:");
+
+    juce::StringArray keyChoices;
+    for (int pc = 0; pc < 12; ++pc) {
+        keyChoices.add(pitchClassToPadKeyName(pc));
+    }
+    aw->addComboBox("key", keyChoices, "Recorded Key:");
+    if (auto* keyBox = aw->getComboBoxComponent("key")) {
+        int detected = PadPackService::detectPitchClassFromFilename(sourceFile.filename().string()).value_or(0);
+        keyBox->setSelectedItemIndex(std::clamp(detected, 0, 11), juce::dontSendNotification);
+    }
+
+    aw->addButton("Import", 1, juce::KeyPress(juce::KeyPress::returnKey));
+    aw->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+
+    juce::Component::SafePointer<AmbientPadPanelComponent> safeThis(this);
+    aw->enterModalState(true, juce::ModalCallbackFunction::create([safeThis, aw, sourceFile](int res) {
+        std::unique_ptr<juce::AlertWindow> deleter(aw);
+        if (res != 1 || !safeThis) return;
+
+        const std::string chosenName = aw->getTextEditorContents("name").trim().toStdString();
+        int chosenPc = 0;
+        if (auto* keyBox = aw->getComboBoxComponent("key")) {
+            chosenPc = std::clamp(keyBox->getSelectedItemIndex(), 0, 11);
+        }
+
+        std::string err;
+        auto imported = PadPackService::importSinglePadFile(sourceFile, chosenName, chosenPc, &err);
+        if (!imported.has_value()) {
+            juce::AlertWindow::showMessageBoxAsync(
+                juce::MessageBoxIconType::WarningIcon,
+                "Import Custom Pad",
+                err.empty() ? "Could not import pad audio file." : err);
+            return;
+        }
+
+        safeThis->refreshCustomPadPacks();
+        safeThis->setPadCustomPack(imported->id, true, false);
+    }), true);
+}
+
+void AmbientPadPanelComponent::confirmDeleteSelectedCustomPack() {
+    const std::string packId = audioEngine_.getAmbientPadCustomPackId();
+    if (packId.empty()) return;
+
+    std::string packName = packId;
+    for (const auto& p : customPacks_) {
+        if (p.id == packId) {
+            packName = p.name;
+            break;
+        }
+    }
+
+    juce::Component::SafePointer<AmbientPadPanelComponent> safeThis(this);
+    auto opts = juce::MessageBoxOptions()
+                    .withIconType(juce::MessageBoxIconType::QuestionIcon)
+                    .withTitle("Remove Custom Pad Pack")
+                    .withMessage("Delete custom pad pack \"" + juce::String::fromUTF8(packName.c_str()) +
+                                 "\" from MDinabox storage?")
+                    .withButton("Delete")
+                    .withButton("Cancel");
+    juce::AlertWindow::showAsync(opts, [safeThis, packId](int res) {
+        if (res != 1 || !safeThis) return;
+        std::string err;
+        if (!PadPackService::deleteCustomPadPack(packId, &err)) {
+            juce::AlertWindow::showMessageBoxAsync(
+                juce::MessageBoxIconType::WarningIcon,
+                "Remove Custom Pad Pack",
+                err.empty() ? "Could not delete custom pad pack." : err);
+            return;
+        }
+        safeThis->audioEngine_.invalidateCustomPadCache(packId);
+        safeThis->refreshCustomPadPacks();
+        safeThis->notifyChanged();
+        safeThis->repaint();
+    });
 }
 
 void AmbientPadPanelComponent::updatePowerButtonAppearance() {
@@ -354,18 +601,6 @@ void AmbientPadPanelComponent::updateKeyButtonHighlights() {
             btn.setColour(juce::TextButton::buttonColourId, AppTheme::bgInput);
             btn.setColour(juce::TextButton::textColourOffId, AppTheme::textLight.withAlpha(0.85f));
         }
-    }
-}
-
-void AmbientPadPanelComponent::updatePresetButtonHighlights() {
-    const int cur = static_cast<int>(audioEngine_.getAmbientPadPreset());
-    for (int i = 0; i < 3; ++i) {
-        auto& btn = presetButtons_[static_cast<size_t>(i)];
-        const bool active = (i == cur);
-        btn.setColour(juce::TextButton::buttonColourId,
-                      active ? kPadAccent.withAlpha(0.30f) : AppTheme::bgInput);
-        btn.setColour(juce::TextButton::textColourOffId,
-                      active ? kPadAccent.brighter(0.45f) : AppTheme::textMuted);
     }
 }
 
@@ -465,17 +700,16 @@ void AmbientPadPanelComponent::resized() {
     }
     area.removeFromTop(gap);
 
-    // 4. Sound Preset row (Warm | Shimmer | Deep)
+    // 4. Sound selector row: SOUND [Dropdown] [+] [x]
     {
         auto row = area.removeFromTop(rowH);
-        presetLabel_.setBounds(row.removeFromLeft(44));
-        const int segGap = 4;
-        const int segW = std::max(36, (row.getWidth() - segGap * 2) / 3);
-        for (int i = 0; i < 3; ++i) {
-            auto cell = (i == 2) ? row : row.removeFromLeft(segW);
-            presetButtons_[static_cast<size_t>(i)].setBounds(cell);
-            if (i < 2) row.removeFromLeft(segGap);
-        }
+        soundLabel_.setBounds(row.removeFromLeft(44));
+        const int iconBtnW = 24;
+        deletePadButton_.setBounds(row.removeFromRight(iconBtnW));
+        row.removeFromRight(3);
+        importPadButton_.setBounds(row.removeFromRight(iconBtnW));
+        row.removeFromRight(4);
+        soundBox_.setBounds(row);
     }
     area.removeFromTop(gap);
 

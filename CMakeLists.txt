@@ -99,6 +99,8 @@ target_sources(MDinabox PRIVATE
     Source/Services/ControlSurfaceService.cpp
     Source/Services/MidiOutputService.h
     Source/Services/MidiOutputService.cpp
+    Source/Services/PadPackService.h
+    Source/Services/PadPackService.cpp
     Source/Services/StageDisplayServer.h
     Source/Services/StageDisplayServer.cpp
     Source/Services/YouTubeStemService.h
@@ -198,6 +200,7 @@ add_executable(AudioEngineTests
     Source/Services/ChordProService.cpp
     Source/Services/LibraryBackupService.cpp
     Source/Services/MidiOutputService.cpp
+    Source/Services/PadPackService.cpp
     Source/Services/StageDisplayServer.cpp
     Source/Services/YouTubeStemService.cpp
 )
@@ -241,6 +244,7 @@ add_executable(AppIntegrationTests
     Source/Services/LibraryBackupService.cpp
     Source/Services/ControlSurfaceService.cpp
     Source/Services/MidiOutputService.cpp
+    Source/Services/PadPackService.cpp
     Source/Services/StageDisplayServer.cpp
     Source/Services/YouTubeStemService.cpp
     Source/UI/Widgets/AmbientPadPanelComponent.cpp

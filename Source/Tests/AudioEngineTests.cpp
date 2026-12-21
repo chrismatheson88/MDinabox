@@ -7,6 +7,7 @@
 #include "../Audio/SectionJumpUtils.h"
 #include "../Audio/SoftLimiter.h"
 #include "../Audio/AmbientPadSynth.h"
+#include "../Services/PadPackService.h"
 #include "../Audio/TapTempoUtils.h"
 #include "../Audio/BpmDetector.h"
 #include "../Common/QrCodeGenerator.h"
@@ -4154,6 +4155,113 @@ void testAmbientPadSynthKeyCrossfadeAndEnvelopes() {
         synth.renderAdd(bufL.data(), bufR.data(), total);
         require(!synth.isAudible(), "Pad settles cleanly to silent after fade-out completes");
         require(std::abs(bufL.back()) < 1e-5f && std::abs(bufR.back()) < 1e-5f, "Tail reaches exact silence");
+    }
+
+    // 6. Custom Audio Pad sample looping & crossfade seam continuity
+    {
+        auto sampleBuf = std::make_shared<AmbientPadSampleBuffer>();
+        sampleBuf->sampleRate = 44100.0;
+        const int totalFrames = 44100; // 1.0s
+        sampleBuf->left.resize(static_cast<size_t>(totalFrames));
+        sampleBuf->right.resize(static_cast<size_t>(totalFrames));
+        for (int i = 0; i < totalFrames; ++i) {
+            const double t = static_cast<double>(i) / 44100.0;
+            sampleBuf->left[static_cast<size_t>(i)]  = 0.30f * static_cast<float>(std::sin(2.0 * 3.141592653589793 * 130.81 * t));
+            sampleBuf->right[static_cast<size_t>(i)] = 0.30f * static_cast<float>(std::sin(2.0 * 3.141592653589793 * 196.00 * t));
+        }
+        sampleBuf->loopStart = 4410;
+        sampleBuf->loopXfadeLen = 11025;
+
+        synth.reset(44100.0);
+        synth.setFadeSeconds(0.25f);
+        synth.setGain(0.8f);
+        synth.setTone(1.0f); // Transparent bypass at Bright
+        synth.setCustomSampleBuffer(sampleBuf);
+        synth.setEnabled(true);
+
+        // Render 2.2 seconds (crosses the loop boundary twice) and verify smooth continuity
+        const int renderLen = 44100 * 2 + 8820;
+        std::vector<float> outL(static_cast<size_t>(renderLen), 0.0f);
+        std::vector<float> outR(static_cast<size_t>(renderLen), 0.0f);
+        require(synth.renderAdd(outL.data(), outR.data(), renderLen), "Custom sample pad renders continuously");
+
+        float maxStep = 0.0f;
+        float loopRegionPeak = 0.0f;
+        for (int i = 1; i < renderLen; ++i) {
+            maxStep = std::max(maxStep, std::abs(outL[static_cast<size_t>(i)] - outL[static_cast<size_t>(i - 1)]));
+            if (i > 44100) {
+                loopRegionPeak = std::max(loopRegionPeak, std::abs(outL[static_cast<size_t>(i)]));
+            }
+        }
+        require(loopRegionPeak > 0.08f, "Looped custom sample sustains steadily past buffer end");
+        require(maxStep < 0.06f, "Loop crossfade seam has zero click discontinuity");
+    }
+
+    // 7. PadPackService filename key detection, single-file & multi-key folder import, and nearest-key resolution
+    {
+        auto det = [](const std::string& f) { return PadPackService::detectPitchClassFromFilename(f); };
+        require(det("C.wav") == 0, "Detect C.wav");
+        require(det("Warm Pad - Eb.mp3") == 3, "Detect Warm Pad - Eb.mp3");
+        require(det("Spitfire_Strings_F#m.flac") == 6, "Detect Spitfire_Strings_F#m.flac");
+        require(det("01 - A Warm Pad - G.wav") == 7, "Detect last key token G (ignoring lowercase 'a')");
+        require(det("Shimmer_B_flat.m4a") == 10, "Detect two-token B_flat");
+        require(det("Ambient_Pad_Drone.wav") == std::nullopt, "Do not false-match 'Ambient' as key A");
+
+        namespace fs = std::filesystem;
+        const fs::path tmpRoot = fs::temp_directory_path() / "mdinabox_padpack_service_test";
+        std::error_code ec;
+        fs::remove_all(tmpRoot, ec);
+        fs::create_directories(tmpRoot / "src_folder", ec);
+        fs::create_directories(tmpRoot / "managed_pads", ec);
+
+        auto writeSineWav = [](const fs::path& dest, double freqHz, double sr = 44100.0, double secs = 0.5) {
+            juce::WavAudioFormat wavFmt;
+            juce::File f(dest.string());
+            f.deleteFile();
+            std::unique_ptr<juce::FileOutputStream> fos(f.createOutputStream());
+            if (!fos || !fos->openedOk()) throw std::runtime_error("open wav");
+            std::unique_ptr<juce::AudioFormatWriter> w(wavFmt.createWriterFor(fos.get(), sr, 2, 16, {}, 0));
+            if (!w) throw std::runtime_error("writer");
+            fos.release();
+            const int n = static_cast<int>(sr * secs);
+            juce::AudioBuffer<float> b(2, n);
+            for (int i = 0; i < n; ++i) {
+                float v = 0.35f * static_cast<float>(std::sin(2.0 * 3.141592653589793 * freqHz * i / sr));
+                b.setSample(0, i, v);
+                b.setSample(1, i, v);
+            }
+            w->writeFromAudioSampleBuffer(b, 0, n);
+        };
+
+        writeSineWav(tmpRoot / "src_folder" / "Spitfire_Strings_C.wav", 130.81);
+        writeSineWav(tmpRoot / "src_folder" / "Spitfire_Strings_G.wav", 196.00);
+        writeSineWav(tmpRoot / "single_spitfire.wav", 146.83); // D
+
+        PadPackService::setPadPacksRootOverride(tmpRoot / "managed_pads");
+
+        std::string err;
+        auto folderPack = PadPackService::importPadFolder(tmpRoot / "src_folder", "Spitfire Strings", &err);
+        require(folderPack.has_value() && folderPack->nativeKeyCount() == 2,
+                "Folder import detected 2 native keys (C & G)");
+        auto [fC, sC] = folderPack->resolveFileAndSemitoneShift(0);
+        auto [fG, sG] = folderPack->resolveFileAndSemitoneShift(7);
+        auto [fA, sA] = folderPack->resolveFileAndSemitoneShift(9);
+        require(!fC.empty() && sC == 0, "Native C resolves with 0 semitone shift");
+        require(!fG.empty() && sG == 0, "Native G resolves with 0 semitone shift");
+        require(fA == fG && sA == 2, "Missing A resolves from nearest native G (+2 semitones)");
+
+        auto singlePack = PadPackService::importSinglePadFile(tmpRoot / "single_spitfire.wav", "LABS Frozen", 2, &err);
+        require(singlePack.has_value() && singlePack->nativeKeyCount() == 1,
+                "Single-file import succeeds with 1 base key (D)");
+        auto [fE, sE] = singlePack->resolveFileAndSemitoneShift(4);
+        require(!fE.empty() && sE == 2, "Single-file pack resolves E from D (+2 semitones)");
+
+        require(PadPackService::listCustomPadPacks().size() == 2, "Both imported packs listed");
+        require(PadPackService::deleteCustomPadPack(singlePack->id, &err), "Delete custom pad pack succeeds");
+        require(PadPackService::listCustomPadPacks().size() == 1, "Deleted pack removed from listing");
+
+        PadPackService::setPadPacksRootOverride({});
+        fs::remove_all(tmpRoot, ec);
     }
 
     std::cout << "[Test] AmbientPadSynth verified!" << std::endl;

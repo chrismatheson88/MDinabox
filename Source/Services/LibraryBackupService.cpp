@@ -1,6 +1,7 @@
 #include "LibraryBackupService.h"
 #include "AudioAttachmentService.h"
 #include "ChordProService.h"
+#include "PadPackService.h"
 #include <juce_core/juce_core.h>
 #include <algorithm>
 #include <cctype>
@@ -146,6 +147,26 @@ BackupResult LibraryBackupService::exportBackup(DatabaseService& db,
             return a.zipEntryName < b.zipEntryName;
         });
 
+        // Gather all files under custom_pads/
+        std::vector<TrackZipItem> customPadItems;
+        const fs::path customPadsRoot = PadPackService::getPadPacksRoot();
+        if (fs::exists(customPadsRoot, ec) && fs::is_directory(customPadsRoot, ec)) {
+            for (const auto& entry : fs::recursive_directory_iterator(customPadsRoot, ec)) {
+                if (!entry.is_regular_file()) continue;
+                std::string fname = entry.path().filename().string();
+                if (fname.empty() || fname[0] == '.') continue;
+
+                fs::path rel = fs::relative(entry.path(), customPadsRoot, ec);
+                if (ec || rel.empty()) continue;
+
+                std::string zipName = "custom_pads/" + rel.generic_string();
+                customPadItems.push_back({ entry.path(), std::move(zipName), compressionLevelForFile(entry.path()) });
+            }
+        }
+        std::sort(customPadItems.begin(), customPadItems.end(), [](const TrackZipItem& a, const TrackZipItem& b) {
+            return a.zipEntryName < b.zipEntryName;
+        });
+
         // Write manifest.json
         const fs::path manifestPath = stagingDir / "manifest.json";
         {
@@ -173,6 +194,9 @@ BackupResult LibraryBackupService::exportBackup(DatabaseService& db,
             builder.addFile(juce::File(item.absPath.string()), item.compressionLevel, item.zipEntryName);
         }
         for (const auto& item : chordSheetItems) {
+            builder.addFile(juce::File(item.absPath.string()), item.compressionLevel, item.zipEntryName);
+        }
+        for (const auto& item : customPadItems) {
             builder.addFile(juce::File(item.absPath.string()), item.compressionLevel, item.zipEntryName);
         }
 
@@ -262,6 +286,7 @@ BackupResult LibraryBackupService::importBackup(DatabaseService& db,
         int dbEntryIdx = -1;
         std::vector<int> trackEntryIndices;
         std::vector<int> chordSheetEntryIndices;
+        std::vector<int> customPadEntryIndices;
         for (int i = 0; i < numEntries; ++i) {
             const auto* entry = zip.getEntry(i);
             if (!entry) continue;
@@ -282,6 +307,8 @@ BackupResult LibraryBackupService::importBackup(DatabaseService& db,
                 trackEntryIndices.push_back(i);
             } else if (name.rfind("chord_sheets/", 0) == 0) {
                 chordSheetEntryIndices.push_back(i);
+            } else if (name.rfind("custom_pads/", 0) == 0) {
+                customPadEntryIndices.push_back(i);
             }
         }
 
@@ -368,6 +395,26 @@ BackupResult LibraryBackupService::importBackup(DatabaseService& db,
             }
         }
 
+        // Extract any custom pad pack files to staging/custom_pads/...
+        const fs::path stagedCustomPadsRoot = stagingDir / "custom_pads";
+        if (!customPadEntryIndices.empty()) {
+            fs::create_directories(stagedCustomPadsRoot, ec);
+            for (int idx : customPadEntryIndices) {
+                const auto* entry = zip.getEntry(idx);
+                std::string name = entry->filename.toStdString();
+                for (char& ch : name) {
+                    if (ch == '\\') ch = '/';
+                }
+                std::string rel = name.substr(std::string("custom_pads/").size());
+                if (rel.empty()) continue;
+                if (!extractSingleEntry(idx, stagedCustomPadsRoot / fs::path(rel))) {
+                    cleanupStaging();
+                    result.message = "Failed to extract custom pad file: " + rel;
+                    return result;
+                }
+            }
+        }
+
         if (onProgress) onProgress("Loading imported library into MDinabox...");
 
         // Stop playback and flush audio cache so no files inside audio_tracks/ are in use
@@ -408,6 +455,24 @@ BackupResult LibraryBackupService::importBackup(DatabaseService& db,
             }
         }
 
+        const fs::path customPadsRoot = PadPackService::getPadPacksRoot();
+        fs::path rollbackCustomPadsDir = customPadsRoot;
+        rollbackCustomPadsDir += ".pre_import_bak";
+        fs::remove_all(rollbackCustomPadsDir, ec);
+        bool swappedCustomPads = false;
+        bool hadOldCustomPadsDir = false;
+        if (!customPadEntryIndices.empty()) {
+            hadOldCustomPadsDir = fs::exists(customPadsRoot, ec);
+            if (hadOldCustomPadsDir) {
+                fs::rename(customPadsRoot, rollbackCustomPadsDir, ec);
+                if (!ec) {
+                    swappedCustomPads = true;
+                }
+            } else {
+                swappedCustomPads = true;
+            }
+        }
+
         try {
             if (audioTracksRoot.has_parent_path()) {
                 fs::create_directories(audioTracksRoot.parent_path(), ec);
@@ -419,6 +484,13 @@ BackupResult LibraryBackupService::importBackup(DatabaseService& db,
                     fs::create_directories(chordSheetsRoot.parent_path(), ec);
                 }
                 moveOrCopyDirectory(stagedChordSheetsRoot, chordSheetsRoot);
+            }
+
+            if (swappedCustomPads) {
+                if (customPadsRoot.has_parent_path()) {
+                    fs::create_directories(customPadsRoot.parent_path(), ec);
+                }
+                moveOrCopyDirectory(stagedCustomPadsRoot, customPadsRoot);
             }
 
             // Preserve this machine's configured audio storage folder across backup restore
@@ -444,8 +516,11 @@ BackupResult LibraryBackupService::importBackup(DatabaseService& db,
             if (swappedChordSheets && hadOldChordSheetsDir) {
                 fs::remove_all(rollbackChordSheetsDir, ec);
             }
+            if (swappedCustomPads && hadOldCustomPadsDir) {
+                fs::remove_all(rollbackCustomPadsDir, ec);
+            }
         } catch (...) {
-            // Roll back audio_tracks and chord_sheets folders if database restore failed
+            // Roll back audio_tracks, chord_sheets, and custom_pads folders if database restore failed
             fs::remove_all(audioTracksRoot, ec);
             if (hadOldTracksDir && fs::exists(rollbackTracksDir, ec)) {
                 fs::rename(rollbackTracksDir, audioTracksRoot, ec);
@@ -454,6 +529,12 @@ BackupResult LibraryBackupService::importBackup(DatabaseService& db,
                 fs::remove_all(chordSheetsRoot, ec);
                 if (hadOldChordSheetsDir && fs::exists(rollbackChordSheetsDir, ec)) {
                     fs::rename(rollbackChordSheetsDir, chordSheetsRoot, ec);
+                }
+            }
+            if (swappedCustomPads) {
+                fs::remove_all(customPadsRoot, ec);
+                if (hadOldCustomPadsDir && fs::exists(rollbackCustomPadsDir, ec)) {
+                    fs::rename(rollbackCustomPadsDir, customPadsRoot, ec);
                 }
             }
             throw;

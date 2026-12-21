@@ -663,6 +663,13 @@ MainComponent::MainComponent(const std::string& dbPathOverride, bool headless) {
                 db_->getAppSetting(StageDisplayServer::kClickScrollSecondsSettingKey,
                                    std::to_string(StageDisplayServer::kDefaultClickScrollSeconds)));
             transport_->setClickScrollDurationSeconds(restoredScrollSecs);
+            if (audioEngine_) audioEngine_->invalidateCustomPadCache();
+            auto& pad = transport_->getAmbientPadPanel();
+            pad.refreshCustomPadPacks();
+            const std::string restoredCustomPad = db_->getAppSetting("audio.pad_custom_pack_id", "");
+            if (!restoredCustomPad.empty()) {
+                pad.setPadCustomPack(restoredCustomPad, false, false);
+            }
             transport_->setSongInfo("", "", 120, "C", "4/4");
             transport_->syncTracksAvailability(std::nullopt, {}, false, {});
             transport_->syncChordSheet(std::nullopt, "");
@@ -858,6 +865,10 @@ MainComponent::MainComponent(const std::string& dbPathOverride, bool headless) {
         pad.setPadGain(parseFloatSetting("audio.pad_gain", 0.65f), false);
         pad.setPadTone(parseFloatSetting("audio.pad_tone", 0.45f), false);
         pad.setPadPreset(clampAmbientPadPreset(parseIntSetting("audio.pad_preset", 0)), false);
+        const std::string savedCustomPack = db_->getAppSetting("audio.pad_custom_pack_id", "");
+        if (!savedCustomPack.empty()) {
+            pad.setPadCustomPack(savedCustomPack, false, false);
+        }
         pad.setPadFadeSeconds(parseFloatSetting("audio.pad_fade_seconds", 3.0f), false);
         pad.setFollowSongKey(db_->getAppSetting("audio.pad_follow_song_key", "1") != "0", false);
         pad.setPadOutputRouting(parseIntSetting("audio.pad_channel", 1),
@@ -871,6 +882,7 @@ MainComponent::MainComponent(const std::string& dbPathOverride, bool headless) {
         db_->setAppSetting("audio.pad_gain", std::to_string(pad.getPadGain()));
         db_->setAppSetting("audio.pad_tone", std::to_string(pad.getPadTone()));
         db_->setAppSetting("audio.pad_preset", std::to_string(static_cast<int>(pad.getPadPreset())));
+        db_->setAppSetting("audio.pad_custom_pack_id", pad.getPadCustomPackId());
         db_->setAppSetting("audio.pad_fade_seconds", std::to_string(pad.getPadFadeSeconds()));
         db_->setAppSetting("audio.pad_follow_song_key", pad.isFollowingSongKey() ? "1" : "0");
         db_->setAppSetting("audio.pad_channel", std::to_string(pad.getPadOutputChannel()));
@@ -1862,8 +1874,8 @@ void MainComponent::startGuidedTour() {
     steps.push_back({
         "Lyrics & Pads Pull-Out",
         "Two vertical tabs on the right edge give instant access to LYRICS (scrolling teleprompter in Both, Lyrics Only, or Chords Only modes) "
-        "and PADS (built-in key-following Ambient Pads with Warm, Shimmer, and Deep sounds, 12-key crossfading, Level, Tone, and output routing).",
-        "Ambient Pads stay smoothly on even when click and tracks are stopped or faded out - great for transitions, prayer, or speaking moments.",
+        "and PADS (built-in key-following Warm, Shimmer, and Deep synth pads plus custom imported WAV/FLAC/MP3/M4A pad packs or single-file bounces, 12-key crossfading, Level, Tone, and output routing).",
+        "Click + inside PADS to import a 12-key pad folder or a single bounced audio file (e.g. from Spitfire Audio) - MDinabox loops it seamlessly and pitch-shifts across all 12 keys automatically.",
         AppTheme::tabLiveAccent,
         [this]() {
             switchView(ActiveView::OpenSet);

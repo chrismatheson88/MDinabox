@@ -40,6 +40,7 @@ ENV/
 audio_tracks/
 uploaded_tracks/
 chord_sheets/
+custom_pads/
 Backup/
 MDinabox_Backup_*.zip
 StageMD_Backup_*.zip
