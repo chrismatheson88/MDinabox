@@ -757,6 +757,30 @@ void DatabaseService::ensureSchema() {
     }
 
     executeSimple(
+        "CREATE TABLE IF NOT EXISTS song_channel_routings ("
+        "  song_id INTEGER NOT NULL,"
+        "  output_channel_count INTEGER NOT NULL,"
+        "  click_channel INTEGER NOT NULL DEFAULT 0,"
+        "  guide_channel INTEGER NOT NULL DEFAULT 0,"
+        "  PRIMARY KEY (song_id, output_channel_count),"
+        "  FOREIGN KEY(song_id) REFERENCES songs(id) ON DELETE CASCADE"
+        ");"
+    );
+
+    executeSimple(
+        "CREATE TABLE IF NOT EXISTS track_channel_routings ("
+        "  song_id INTEGER NOT NULL,"
+        "  arrangement_id INTEGER NOT NULL DEFAULT 0,"
+        "  track_key TEXT NOT NULL,"
+        "  output_channel_count INTEGER NOT NULL,"
+        "  output_channel INTEGER NOT NULL DEFAULT 1,"
+        "  stereo_output INTEGER NOT NULL DEFAULT 0,"
+        "  PRIMARY KEY (song_id, arrangement_id, track_key, output_channel_count),"
+        "  FOREIGN KEY(song_id) REFERENCES songs(id) ON DELETE CASCADE"
+        ");"
+    );
+
+    executeSimple(
         "CREATE TABLE IF NOT EXISTS app_settings ("
         "  key TEXT PRIMARY KEY,"
         "  value TEXT NOT NULL"
@@ -770,6 +794,8 @@ void DatabaseService::ensureSchema() {
     executeSimple("CREATE INDEX IF NOT EXISTS idx_tempo_points_song_id ON arrangement_tempo_points(song_id);");
     executeSimple("CREATE INDEX IF NOT EXISTS idx_song_chord_sheets_song_id ON song_chord_sheets(song_id);");
     executeSimple("CREATE INDEX IF NOT EXISTS idx_setlist_items_setlist_id ON setlist_items(setlist_id);");
+    executeSimple("CREATE INDEX IF NOT EXISTS idx_song_channel_routings_song_id ON song_channel_routings(song_id);");
+    executeSimple("CREATE INDEX IF NOT EXISTS idx_track_channel_routings_song_id ON track_channel_routings(song_id);");
 
     // One-time backfill: copy any existing songs.chord_sheet_path into song_chord_sheets
     {
@@ -1178,16 +1204,25 @@ Song DatabaseService::saveSong(Song song) {
                 sqlite3_finalize(qStmt);
             }
             sqlite3_stmt* delArrStmt = nullptr;
+            sqlite3_stmt* delTrackRouteStmt = nullptr;
+            sqlite3_prepare_v2(db_, "DELETE FROM track_channel_routings WHERE song_id = ? AND arrangement_id = ?;", -1, &delTrackRouteStmt, nullptr);
             if (sqlite3_prepare_v2(db_, "DELETE FROM arrangements WHERE id = ?;", -1, &delArrStmt, nullptr) == SQLITE_OK) {
                 for (int64_t existingId : existingIds) {
                     if (keptArrangementIds.find(existingId) == keptArrangementIds.end()) {
                         sqlite3_reset(delArrStmt);
                         sqlite3_bind_int64(delArrStmt, 1, existingId);
                         sqlite3_step(delArrStmt);
+                        if (delTrackRouteStmt) {
+                            sqlite3_reset(delTrackRouteStmt);
+                            sqlite3_bind_int64(delTrackRouteStmt, 1, *song.id);
+                            sqlite3_bind_int64(delTrackRouteStmt, 2, existingId);
+                            sqlite3_step(delTrackRouteStmt);
+                        }
                     }
                 }
                 sqlite3_finalize(delArrStmt);
             }
+            if (delTrackRouteStmt) sqlite3_finalize(delTrackRouteStmt);
         }
 
         // Insert tracks and sections for every arrangement
@@ -1421,6 +1456,145 @@ void DatabaseService::updateTrackMix(int64_t trackId, float gain, int outputChan
         sqlite3_bind_int(stmt, 2, outputChannel);
         sqlite3_bind_int(stmt, 3, stereoOutput ? 1 : 0);
         sqlite3_bind_int64(stmt, 4, trackId);
+        sqlite3_step(stmt);
+        sqlite3_finalize(stmt);
+    }
+}
+
+void DatabaseService::updateTrackGain(int64_t trackId, float gain) {
+    std::lock_guard<std::mutex> lock(dbMutex_);
+    const char* sql = "UPDATE tracks SET gain = ? WHERE id = ?;";
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
+        sqlite3_bind_double(stmt, 1, static_cast<double>(gain));
+        sqlite3_bind_int64(stmt, 2, trackId);
+        sqlite3_step(stmt);
+        sqlite3_finalize(stmt);
+    }
+}
+
+std::string DatabaseService::makeTrackRoutingKey(const SongTrack& track) {
+    if (!track.filePath.empty()) {
+        std::string normalized = track.filePath;
+        for (char& ch : normalized) {
+            if (ch == '\\') ch = '/';
+        }
+        std::string fname = std::filesystem::path(normalized).filename().string();
+        if (!fname.empty()) {
+            return fname;
+        }
+        return normalized;
+    }
+    return track.name;
+}
+
+std::optional<DatabaseService::ClickGuideRouting> DatabaseService::loadSongClickGuideRouting(int64_t songId,
+                                                                                             int outputChannelCount) {
+    std::lock_guard<std::mutex> lock(dbMutex_);
+    const int chCount = std::max(1, outputChannelCount);
+    const char* sql =
+        "SELECT click_channel, guide_channel FROM song_channel_routings "
+        "WHERE song_id = ? AND output_channel_count = ?;";
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK) {
+        return std::nullopt;
+    }
+    sqlite3_bind_int64(stmt, 1, songId);
+    sqlite3_bind_int(stmt, 2, chCount);
+    std::optional<ClickGuideRouting> result;
+    if (sqlite3_step(stmt) == SQLITE_ROW) {
+        ClickGuideRouting r;
+        r.clickChannel = std::clamp(sqlite3_column_int(stmt, 0), 0, chCount - 1);
+        r.guideChannel = std::clamp(sqlite3_column_int(stmt, 1), 0, chCount - 1);
+        result = r;
+    }
+    sqlite3_finalize(stmt);
+    return result;
+}
+
+void DatabaseService::saveSongClickGuideRouting(int64_t songId,
+                                                int outputChannelCount,
+                                                int clickChannel,
+                                                int guideChannel) {
+    std::lock_guard<std::mutex> lock(dbMutex_);
+    const int chCount = std::max(1, outputChannelCount);
+    const int safeClick = std::clamp(clickChannel, 0, chCount - 1);
+    const int safeGuide = std::clamp(guideChannel, 0, chCount - 1);
+    const char* sql =
+        "INSERT INTO song_channel_routings (song_id, output_channel_count, click_channel, guide_channel) "
+        "VALUES (?, ?, ?, ?) "
+        "ON CONFLICT(song_id, output_channel_count) DO UPDATE SET "
+        "click_channel = excluded.click_channel, guide_channel = excluded.guide_channel;";
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
+        sqlite3_bind_int64(stmt, 1, songId);
+        sqlite3_bind_int(stmt, 2, chCount);
+        sqlite3_bind_int(stmt, 3, safeClick);
+        sqlite3_bind_int(stmt, 4, safeGuide);
+        sqlite3_step(stmt);
+        sqlite3_finalize(stmt);
+    }
+}
+
+std::unordered_map<std::string, DatabaseService::TrackChannelRouting> DatabaseService::loadTrackChannelRoutings(
+    int64_t songId,
+    int64_t arrangementId,
+    int outputChannelCount) {
+    std::lock_guard<std::mutex> lock(dbMutex_);
+    std::unordered_map<std::string, TrackChannelRouting> result;
+    const int chCount = std::max(1, outputChannelCount);
+    const char* sql =
+        "SELECT track_key, output_channel, stereo_output FROM track_channel_routings "
+        "WHERE song_id = ? AND arrangement_id = ? AND output_channel_count = ?;";
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK) {
+        return result;
+    }
+    sqlite3_bind_int64(stmt, 1, songId);
+    sqlite3_bind_int64(stmt, 2, arrangementId);
+    sqlite3_bind_int(stmt, 3, chCount);
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        const unsigned char* tk = sqlite3_column_text(stmt, 0);
+        if (!tk || *tk == '\0') continue;
+        TrackChannelRouting r;
+        const bool wantStereo = (sqlite3_column_int(stmt, 2) != 0) && (chCount >= 2);
+        r.stereoOutput = wantStereo;
+        r.outputChannel = wantStereo
+                              ? std::clamp(sqlite3_column_int(stmt, 1), 0, chCount - 2)
+                              : std::clamp(sqlite3_column_int(stmt, 1), 0, chCount - 1);
+        result[reinterpret_cast<const char*>(tk)] = r;
+    }
+    sqlite3_finalize(stmt);
+    return result;
+}
+
+void DatabaseService::saveTrackChannelRouting(int64_t songId,
+                                              int64_t arrangementId,
+                                              const std::string& trackKey,
+                                              int outputChannelCount,
+                                              int outputChannel,
+                                              bool stereoOutput) {
+    if (trackKey.empty()) return;
+    std::lock_guard<std::mutex> lock(dbMutex_);
+    const int chCount = std::max(1, outputChannelCount);
+    const bool safeStereo = stereoOutput && (chCount >= 2);
+    const int safeCh = safeStereo
+                           ? std::clamp(outputChannel, 0, chCount - 2)
+                           : std::clamp(outputChannel, 0, chCount - 1);
+    const char* sql =
+        "INSERT INTO track_channel_routings "
+        "(song_id, arrangement_id, track_key, output_channel_count, output_channel, stereo_output) "
+        "VALUES (?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(song_id, arrangement_id, track_key, output_channel_count) DO UPDATE SET "
+        "output_channel = excluded.output_channel, stereo_output = excluded.stereo_output;";
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
+        sqlite3_bind_int64(stmt, 1, songId);
+        sqlite3_bind_int64(stmt, 2, arrangementId);
+        sqlite3_bind_text(stmt, 3, trackKey.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int(stmt, 4, chCount);
+        sqlite3_bind_int(stmt, 5, safeCh);
+        sqlite3_bind_int(stmt, 6, safeStereo ? 1 : 0);
         sqlite3_step(stmt);
         sqlite3_finalize(stmt);
     }

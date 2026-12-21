@@ -302,16 +302,32 @@ public:
         fader_.setValue(dbVal, juce::sendNotificationSync);
     }
 
-    void updateChannelOptions(int numDeviceChannels, int selectedChannel, bool stereoOutput) {
+    void setGainSliderValue(float linearGain) {
+        fader_.setValue(linearToSliderDb(linearGain), juce::dontSendNotification);
+    }
+
+    void updateChannelOptions(int numDeviceChannels, int selectedChannel, bool stereoOutput, bool notify = false) {
         int count = std::max(1, numDeviceChannels);
         populateTrackChannelCombo(channelBox_, count, isStereoTrack_);
+        const auto notif = notify ? juce::sendNotificationSync : juce::dontSendNotification;
         if (isStereoTrack_ && stereoOutput && count >= 2) {
             int clampedStart = std::clamp(selectedChannel, 0, count - 2);
-            channelBox_.setSelectedId(kStereoChannelItemBaseId + clampedStart, juce::dontSendNotification);
+            channelBox_.setSelectedId(kStereoChannelItemBaseId + clampedStart, notif);
         } else {
             int clampedMono = std::clamp(selectedChannel, 0, count - 1);
-            channelBox_.setSelectedId(clampedMono + 1, juce::dontSendNotification);
+            channelBox_.setSelectedId(clampedMono + 1, notif);
         }
+    }
+
+    std::pair<int, bool> getSelectedChannelRouting() const {
+        const int id = channelBox_.getSelectedId();
+        if (id >= kStereoChannelItemBaseId) {
+            return { id - kStereoChannelItemBaseId, true };
+        }
+        if (id >= 1) {
+            return { id - 1, false };
+        }
+        return { 0, false };
     }
 
     void paint(juce::Graphics& g) override {
@@ -2784,6 +2800,93 @@ void TransportComponent::syncClickAndGuideChannels(int clickChannel, int guideCh
     guideChannelBox_.setSelectedId(std::clamp(guideChannel + 1, 1, count), juce::dontSendNotification);
 }
 
+void TransportComponent::applyResolvedChannelRoutings(int numChannels,
+                                                      int clickChannel,
+                                                      int guideChannel,
+                                                      const std::vector<std::pair<int, bool>>& trackRoutings) {
+    const int count = std::max(1, numChannels);
+    const bool countChanged = (count != lastDeviceChannelCount_);
+    lastDeviceChannelCount_ = count;
+
+    populateChannelCombo(clickChannelBox_, count);
+    clickChannelBox_.setSelectedId(std::clamp(clickChannel + 1, 1, count), juce::dontSendNotification);
+
+    populateChannelCombo(guideChannelBox_, count);
+    guideChannelBox_.setSelectedId(std::clamp(guideChannel + 1, 1, count), juce::dontSendNotification);
+
+    for (size_t i = 0; i < trackStrips_.size() && i < currentTracks_.size(); ++i) {
+        if (i < trackRoutings.size()) {
+            currentTracks_[i].outputChannel = trackRoutings[i].first;
+            currentTracks_[i].stereoOutput = trackRoutings[i].second;
+        }
+        trackStrips_[i]->updateChannelOptions(count,
+                                              currentTracks_[i].outputChannel,
+                                              currentTracks_[i].stereoOutput,
+                                              false);
+    }
+    ambientPadPanel_.updateAvailableChannels(count);
+    if (countChanged && layoutMode_ == LayoutMode::ExpandedPanel && activeRightDrawer_ == RightDrawerTab::Meters) {
+        resized();
+    }
+}
+
+void TransportComponent::setClickChannelSelection(int channelZeroIdx, bool notify) {
+    const int count = std::max(1, audioEngine_.getCurrentOutputChannels());
+    if (count != lastDeviceChannelCount_) {
+        refreshAvailableChannels(count);
+    }
+    const int safeCh = std::clamp(channelZeroIdx, 0, count - 1);
+    clickChannelBox_.setSelectedId(safeCh + 1, notify ? juce::sendNotificationSync : juce::dontSendNotification);
+    if (!notify) {
+        audioEngine_.setClickChannel(safeCh);
+    }
+}
+
+void TransportComponent::setGuideChannelSelection(int channelZeroIdx, bool notify) {
+    const int count = std::max(1, audioEngine_.getCurrentOutputChannels());
+    if (count != lastDeviceChannelCount_) {
+        refreshAvailableChannels(count);
+    }
+    const int safeCh = std::clamp(channelZeroIdx, 0, count - 1);
+    guideChannelBox_.setSelectedId(safeCh + 1, notify ? juce::sendNotificationSync : juce::dontSendNotification);
+    if (!notify) {
+        audioEngine_.setGuideChannel(safeCh);
+    }
+}
+
+void TransportComponent::setTrackChannelSelection(int trackIndex, int channelZeroIdx, bool stereoOutput, bool notify) {
+    if (trackIndex < 0 || trackIndex >= static_cast<int>(trackStrips_.size()) ||
+        trackIndex >= static_cast<int>(currentTracks_.size())) {
+        return;
+    }
+    const int count = std::max(1, audioEngine_.getCurrentOutputChannels());
+    const bool isStereoTrack = (currentTracks_[static_cast<size_t>(trackIndex)].numChannels != 1);
+    const bool safeStereo = isStereoTrack && stereoOutput && (count >= 2);
+    const int safeCh = safeStereo ? std::clamp(channelZeroIdx, 0, count - 2)
+                                  : std::clamp(channelZeroIdx, 0, count - 1);
+    if (!notify) {
+        currentTracks_[static_cast<size_t>(trackIndex)].outputChannel = safeCh;
+        currentTracks_[static_cast<size_t>(trackIndex)].stereoOutput = safeStereo;
+        audioEngine_.setTrackOutputChannel(trackIndex, safeCh, safeStereo);
+    }
+    trackStrips_[static_cast<size_t>(trackIndex)]->updateChannelOptions(count, safeCh, safeStereo, notify);
+}
+
+int TransportComponent::getSelectedClickChannel() const {
+    return std::max(0, clickChannelBox_.getSelectedId() - 1);
+}
+
+int TransportComponent::getSelectedGuideChannel() const {
+    return std::max(0, guideChannelBox_.getSelectedId() - 1);
+}
+
+std::pair<int, bool> TransportComponent::getSelectedTrackChannel(int trackIndex) const {
+    if (trackIndex < 0 || trackIndex >= static_cast<int>(trackStrips_.size())) {
+        return { -1, false };
+    }
+    return trackStrips_[static_cast<size_t>(trackIndex)]->getSelectedChannelRouting();
+}
+
 void TransportComponent::syncTracksAvailability(std::optional<int64_t> songId,
                                                 const std::vector<SongTrack>& tracks,
                                                 bool hasLoadedTracks,
@@ -2827,6 +2930,27 @@ void TransportComponent::syncTracksAvailability(std::optional<int64_t> songId,
         trackSoloed_.assign(currentTracks_.size(), false);
         rebuildTrackStrips();
     } else {
+        std::vector<SongTrack> filteredTracks;
+        filteredTracks.reserve(tracks.size());
+        for (const auto& t : tracks) {
+            if (!t.filePath.empty()) filteredTracks.push_back(t);
+        }
+        if (filteredTracks.size() == currentTracks_.size() && filteredTracks.size() == trackStrips_.size()) {
+            const int numDeviceChannels = std::max(1, audioEngine_.getCurrentOutputChannels());
+            lastDeviceChannelCount_ = numDeviceChannels;
+            for (size_t i = 0; i < filteredTracks.size(); ++i) {
+                currentTracks_[i].id = filteredTracks[i].id;
+                currentTracks_[i].gain = filteredTracks[i].gain;
+                currentTracks_[i].muted = filteredTracks[i].muted;
+                currentTracks_[i].outputChannel = filteredTracks[i].outputChannel;
+                currentTracks_[i].stereoOutput = filteredTracks[i].stereoOutput;
+                trackStrips_[i]->setGainSliderValue(currentTracks_[i].gain);
+                trackStrips_[i]->updateChannelOptions(numDeviceChannels,
+                                                      currentTracks_[i].outputChannel,
+                                                      currentTracks_[i].stereoOutput,
+                                                      false);
+            }
+        }
         updateTrackStripsEnabled();
         applyMixerMuteAndSoloStates();
         resized();
@@ -3146,7 +3270,9 @@ void TransportComponent::rebuildTrackStrips() {
                 if (trackIdx >= 0 && trackIdx < static_cast<int>(currentTracks_.size())) {
                     auto& t = currentTracks_[static_cast<size_t>(trackIdx)];
                     t.gain = linearGain;
-                    if (t.id.has_value() && onTrackMixChanged) {
+                    if (onTrackGainChanged) {
+                        onTrackGainChanged(t.id.value_or(0), linearGain);
+                    } else if (t.id.has_value() && onTrackMixChanged) {
                         onTrackMixChanged(*t.id, linearGain, t.outputChannel, t.stereoOutput);
                     }
                 }
@@ -3157,7 +3283,9 @@ void TransportComponent::rebuildTrackStrips() {
                     auto& t = currentTracks_[static_cast<size_t>(trackIdx)];
                     t.outputChannel = ch;
                     t.stereoOutput = stereoOut;
-                    if (t.id.has_value() && onTrackMixChanged) {
+                    if (onTrackChannelChanged) {
+                        onTrackChannelChanged(t.id.value_or(0), t, ch, stereoOut);
+                    } else if (t.id.has_value() && onTrackMixChanged) {
                         onTrackMixChanged(*t.id, t.gain, ch, stereoOut);
                     }
                 }

@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 #include <optional>
+#include <unordered_map>
 #include <mutex>
 
 struct sqlite3;
@@ -41,7 +42,30 @@ public:
     std::optional<Song> loadSong(int64_t songId);
     std::vector<SongTrack> listTracksForSong(int64_t songId);
     void updateTrackMix(int64_t trackId, float gain, int outputChannel, bool stereoOutput = true);
+    void updateTrackGain(int64_t trackId, float gain);
     void updateTrackMuted(int64_t trackId, bool muted);
+
+    // Per-song, per-output-channel-count routing profiles (keyed by device channel count, not device name)
+    struct ClickGuideRouting {
+        int clickChannel = 0;
+        int guideChannel = 0;
+    };
+    struct TrackChannelRouting {
+        int outputChannel = 1;
+        bool stereoOutput = false;
+    };
+    static std::string makeTrackRoutingKey(const SongTrack& track);
+    std::optional<ClickGuideRouting> loadSongClickGuideRouting(int64_t songId, int outputChannelCount);
+    void saveSongClickGuideRouting(int64_t songId, int outputChannelCount, int clickChannel, int guideChannel);
+    std::unordered_map<std::string, TrackChannelRouting> loadTrackChannelRoutings(int64_t songId,
+                                                                                  int64_t arrangementId,
+                                                                                  int outputChannelCount);
+    void saveTrackChannelRouting(int64_t songId,
+                                 int64_t arrangementId,
+                                 const std::string& trackKey,
+                                 int outputChannelCount,
+                                 int outputChannel,
+                                 bool stereoOutput);
     void updateSongBaseParams(int64_t songId,
                               int tempo,
                               const std::string& key,

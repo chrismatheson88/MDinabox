@@ -725,6 +725,117 @@ void runDatabaseTests() {
         db.deleteSong(*noteSong.id);
     }
 
+    // Per-song, per-output-channel-count routing profiles (Click, Guide, and Tracks)
+    {
+        auto require = [](bool cond, const char* msg) {
+            if (!cond) throw std::runtime_error(std::string("Per-song channel routing DB test failed: ") + msg);
+        };
+
+        tracks::Song songA;
+        songA.title = "Routing Song A";
+        songA.artist = "Band";
+        songA.tempo = 120;
+        songA.key = "C";
+        tracks::SongArrangement arrA1;
+        arrA1.name = "Main";
+        arrA1.tempo = 120;
+        arrA1.key = "C";
+        tracks::SongTrack tDrums;
+        tDrums.name = "Drums";
+        tDrums.filePath = "audio_tracks/1_routing/1_main/tracks/Drums.flac";
+        tDrums.outputChannel = 1;
+        tDrums.stereoOutput = false;
+        tDrums.numChannels = 2;
+        tracks::SongTrack tKeys;
+        tKeys.name = "Keys";
+        tKeys.filePath = "audio_tracks/1_routing/1_main/tracks/Keys.flac";
+        tKeys.outputChannel = 1;
+        tKeys.stereoOutput = false;
+        tKeys.numChannels = 2;
+        arrA1.tracks = { tDrums, tKeys };
+
+        tracks::SongArrangement arrA2;
+        arrA2.name = "Acoustic";
+        arrA2.tempo = 110;
+        arrA2.key = "G";
+        tracks::SongTrack tAcoustic;
+        tAcoustic.name = "Acoustic";
+        tAcoustic.filePath = "audio_tracks/1_routing/2_acoustic/tracks/Acoustic.flac";
+        tAcoustic.outputChannel = 1;
+        tAcoustic.stereoOutput = false;
+        tAcoustic.numChannels = 2;
+        arrA2.tracks = { tAcoustic };
+
+        songA.arrangements = { arrA1, arrA2 };
+        songA = db.saveSong(songA);
+        require(songA.id.has_value() && songA.arrangements.size() == 2, "songA saved with 2 arrangements");
+
+        tracks::Song songB;
+        songB.title = "Routing Song B";
+        songB.artist = "Band";
+        songB.tempo = 128;
+        songB.key = "D";
+        songB = db.saveSong(songB);
+        require(songB.id.has_value(), "songB saved");
+
+        const int64_t aId = *songA.id;
+        const int64_t bId = *songB.id;
+        const int64_t arr1Id = *songA.arrangements[0].id;
+        const int64_t arr2Id = *songA.arrangements[1].id;
+        const std::string drumsKey = tracks::DatabaseService::makeTrackRoutingKey(songA.arrangements[0].tracks[0]);
+        const std::string keysKey = tracks::DatabaseService::makeTrackRoutingKey(songA.arrangements[0].tracks[1]);
+        const std::string acousticKey = tracks::DatabaseService::makeTrackRoutingKey(songA.arrangements[1].tracks[0]);
+
+        // Save 2-ch and 4-ch profiles for Song A and distinct 2-ch profile for Song B
+        db.saveSongClickGuideRouting(aId, 2, 0, 0);
+        db.saveSongClickGuideRouting(aId, 4, 0, 1);
+        db.saveSongClickGuideRouting(bId, 2, 1, 0);
+
+        db.saveTrackChannelRouting(aId, arr1Id, drumsKey, 2, 1, false);
+        db.saveTrackChannelRouting(aId, arr1Id, keysKey, 2, 1, false);
+        db.saveTrackChannelRouting(aId, arr1Id, drumsKey, 4, 2, true);
+        db.saveTrackChannelRouting(aId, arr1Id, keysKey, 4, 2, true);
+        db.saveTrackChannelRouting(aId, arr2Id, acousticKey, 4, 2, false);
+
+        auto cgA2 = db.loadSongClickGuideRouting(aId, 2);
+        auto cgA4 = db.loadSongClickGuideRouting(aId, 4);
+        auto cgA8 = db.loadSongClickGuideRouting(aId, 8);
+        auto cgB2 = db.loadSongClickGuideRouting(bId, 2);
+        require(cgA2.has_value() && cgA2->clickChannel == 0 && cgA2->guideChannel == 0, "Song A 2-ch click/guide");
+        require(cgA4.has_value() && cgA4->clickChannel == 0 && cgA4->guideChannel == 1, "Song A 4-ch click/guide");
+        require(!cgA8.has_value(), "Song A 8-ch returns nullopt when unset");
+        require(cgB2.has_value() && cgB2->clickChannel == 1 && cgB2->guideChannel == 0, "Song B 2-ch independent");
+
+        auto trA2 = db.loadTrackChannelRoutings(aId, arr1Id, 2);
+        auto trA4 = db.loadTrackChannelRoutings(aId, arr1Id, 4);
+        require(trA2.at(drumsKey).outputChannel == 1 && !trA2.at(drumsKey).stereoOutput, "Song A 2-ch drums");
+        require(trA4.at(drumsKey).outputChannel == 2 && trA4.at(drumsKey).stereoOutput, "Song A 4-ch drums stereo 3-4");
+        require(trA4.at(keysKey).outputChannel == 2 && trA4.at(keysKey).stereoOutput, "Song A 4-ch keys stereo 3-4");
+
+        // Re-saving songA (which recreates track rows with new IDs) must preserve routing profiles for surviving arrangement
+        // and clean up profiles for removed arrangement arrA2
+        songA.title = "Routing Song A Edited";
+        songA.arrangements.pop_back(); // remove arrA2
+        songA = db.saveSong(songA);
+
+        auto trA4AfterSave = db.loadTrackChannelRoutings(aId, arr1Id, 4);
+        auto trArr2AfterRemove = db.loadTrackChannelRoutings(aId, arr2Id, 4);
+        require(trA4AfterSave.size() == 2 && trA4AfterSave.at(drumsKey).outputChannel == 2 &&
+                    trA4AfterSave.at(drumsKey).stereoOutput,
+                "4-ch track routing survives saveSong() re-save");
+        require(trArr2AfterRemove.empty(), "Removing arrangement cleans up its track_channel_routings");
+
+        // Deleting songA cascades to delete its channel routings
+        db.deleteSong(aId);
+        require(!db.loadSongClickGuideRouting(aId, 4).has_value(), "deleteSong cascades song_channel_routings");
+        require(db.loadTrackChannelRoutings(aId, arr1Id, 4).empty(), "deleteSong cascades track_channel_routings");
+
+        // Song B routing remains intact
+        auto cgB2After = db.loadSongClickGuideRouting(bId, 2);
+        require(cgB2After.has_value() && cgB2After->clickChannel == 1, "Song B routing unaffected by Song A delete");
+        db.deleteSong(bId);
+    }
+
     // Clean up
     if (fs::exists(testDbPath)) {
         fs::remove(testDbPath);

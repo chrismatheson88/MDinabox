@@ -84,6 +84,7 @@ public:
     void triggerAudioDeviceReconcileFromHardware();
     std::function<void()> onAudioDeviceChanged;
     int getCurrentOutputChannels() const { return currentOutputChannels_.load(std::memory_order_relaxed); }
+    void setOutputChannelsForTest(int numChannels);
     double getCurrentSampleRate() const { return currentSampleRate_.load(std::memory_order_relaxed); }
     juce::AudioDeviceManager& getDeviceManager() { return deviceManager_; }
 
@@ -190,6 +191,7 @@ public:
     void setTrackMuted(int trackIndex, bool muted);
     void setTrackGain(int trackIndex, float gain);
     void setTrackOutputChannel(int trackIndex, int channel, bool stereoOutput = true);
+    std::pair<int, bool> getTrackOutputRouting(int trackIndex) const;
     void flushPendingWaveformRebuild();
 
     void setTempo(int tempo);
@@ -458,7 +460,7 @@ private:
     std::atomic<double> currentSampleRate_{44100.0};
 
     static constexpr int kMaxMeterChannels = 32;
-    std::mutex audioMutex_;
+    mutable std::mutex audioMutex_;
     std::array<std::atomic<float>, kMaxMeterChannels> outputPeaksAtomic_{};
     std::atomic<int> activePeakChannels_{2};
 
@@ -470,7 +472,7 @@ private:
     std::atomic<int64_t> lastWaveformDirtyMs_{0};
 
     // Setlist-scoped decoded audio cache & async loader
-    std::mutex cacheMutex_;
+    mutable std::mutex cacheMutex_;
     std::condition_variable loaderCv_;
     std::optional<int64_t> cachedSetlistId_;
     std::unordered_map<std::string, std::shared_ptr<CachedSongAudio>> songAudioCache_;

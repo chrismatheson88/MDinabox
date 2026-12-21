@@ -5230,6 +5230,244 @@ void testAmbientPadDualRightDrawerAndStoppedAudio() {
     }
 }
 
+void testPerSongChannelCountRoutingProfilesAndDeviceSwitching() {
+    std::cout << "[Test] Per-Song, Per-Output-Channel-Count Routing Profiles & Device Hot-Swap..." << std::endl;
+    using namespace tracks;
+    namespace fs = std::filesystem;
+
+    TempDbGuard dbGuard("tracks_test_per_song_channel_routing.sqlite3");
+    const fs::path stemDir = fs::temp_directory_path() / "mdinabox_test_routing_stems";
+    std::error_code ec;
+    fs::remove_all(stemDir, ec);
+    fs::create_directories(stemDir, ec);
+
+    auto writeStemWav = [&](const std::string& filename) {
+        const fs::path p = stemDir / filename;
+        juce::WavAudioFormat wavFmt;
+        juce::File f(p.string());
+        f.deleteFile();
+        std::unique_ptr<juce::FileOutputStream> fos(f.createOutputStream());
+        require(fos && fos->openedOk(), "open routing test stem wav");
+        std::unique_ptr<juce::AudioFormatWriter> w(wavFmt.createWriterFor(fos.get(), 44100.0, 2, 16, {}, 0));
+        require(w != nullptr, "create routing test stem writer");
+        fos.release();
+        juce::AudioBuffer<float> buf(2, 4410);
+        buf.clear();
+        for (int i = 0; i < 4410; ++i) {
+            float v = 0.25f * static_cast<float>(std::sin(2.0 * 3.14159265 * 440.0 * i / 44100.0));
+            buf.setSample(0, i, v);
+            buf.setSample(1, i, v);
+        }
+        w->writeFromAudioSampleBuffer(buf, 0, 4410);
+        return p.string();
+    };
+
+    const std::string aDrumsPath = writeStemWav("A_Drums.wav");
+    const std::string aKeysPath = writeStemWav("A_Keys.wav");
+    const std::string bBassPath = writeStemWav("B_Bass.wav");
+
+    {
+        DatabaseService seedDb(dbGuard.path);
+        seedDb.ensureSchema();
+
+        Song songA;
+        songA.title = "Song A Routing";
+        songA.artist = "Artist";
+        songA.tempo = 120;
+        songA.key = "C";
+        SongArrangement arrA;
+        arrA.name = "Main";
+        arrA.tempo = 120;
+        arrA.key = "C";
+        SongTrack aDrums;
+        aDrums.name = "Drums";
+        aDrums.filePath = aDrumsPath;
+        aDrums.outputChannel = 1;
+        aDrums.stereoOutput = false;
+        aDrums.numChannels = 2;
+        SongTrack aKeys;
+        aKeys.name = "Keys";
+        aKeys.filePath = aKeysPath;
+        aKeys.outputChannel = 1;
+        aKeys.stereoOutput = false;
+        aKeys.numChannels = 2;
+        arrA.tracks = { aDrums, aKeys };
+        songA.arrangements = { arrA };
+        songA = seedDb.saveSong(songA);
+
+        Song songB;
+        songB.title = "Song B Routing";
+        songB.artist = "Artist";
+        songB.tempo = 100;
+        songB.key = "G";
+        SongArrangement arrB;
+        arrB.name = "Main";
+        arrB.tempo = 100;
+        arrB.key = "G";
+        SongTrack bBass;
+        bBass.name = "Bass";
+        bBass.filePath = bBassPath;
+        bBass.outputChannel = 1;
+        bBass.stereoOutput = false;
+        bBass.numChannels = 2;
+        arrB.tracks = { bBass };
+        songB.arrangements = { arrB };
+        songB = seedDb.saveSong(songB);
+
+        Setlist setlist;
+        setlist.name = "Routing Set";
+        SetlistEntry eA;
+        eA.songId = *songA.id;
+        eA.arrangementId = songA.arrangements[0].id;
+        eA.orderIndex = 0;
+        SetlistEntry eB;
+        eB.songId = *songB.id;
+        eB.arrangementId = songB.arrangements[0].id;
+        eB.orderIndex = 1;
+        setlist.entries = { eA, eB };
+        seedDb.saveSetlist(setlist);
+    }
+
+    {
+        MainComponent app(dbGuard.path, true /* headless */);
+        app.switchView(MainComponent::ActiveView::OpenSet);
+        auto* engine = app.getAudioEngine();
+        auto* tr = app.getTransport();
+        auto* live = app.getOpenSetView();
+        require(engine && tr && live, "MainComponent components available");
+
+        // Start on a 2-channel device (e.g. Built-in Speakers or Headphones)
+        engine->setOutputChannelsForTest(2);
+        live->selectEntryAt(0); // Song A
+        pumpMessageLoop(40);
+
+        require(tr->getTrackStripCount() == 2, "Song A displays 2 track strips");
+        require(engine->getClickChannel() == 0 && engine->getGuideChannel() == 0,
+                "Song A defaults to Click Ch 1 & Guide Ch 1 on 2-ch device");
+        require(tr->getSelectedClickChannel() == 0 && tr->getSelectedGuideChannel() == 0,
+                "Song A UI shows Click Ch 1 & Guide Ch 1 on 2-ch device");
+        require(tr->getSelectedTrackChannel(0) == std::make_pair(1, false) &&
+                    tr->getSelectedTrackChannel(1) == std::make_pair(1, false),
+                "Song A tracks default to Ch 2 mono on 2-ch device");
+
+        // Customize Song B on 2-channel device: Click=Ch 2 (1), Guide=Ch 1 (0), Bass=Ch 1-2 stereo (0, true)
+        live->selectEntryAt(1); // Song B
+        pumpMessageLoop(40);
+        tr->setClickChannelSelection(1, true);
+        tr->setGuideChannelSelection(0, true);
+        tr->setTrackChannelSelection(0, 0, true, true);
+        require(engine->getClickChannel() == 1 && engine->getGuideChannel() == 0,
+                "Song B applies custom 2-ch Click/Guide routing");
+        require(engine->getTrackOutputRouting(0) == std::make_pair(0, true),
+                "Song B applies custom 2-ch stereo track routing");
+
+        // Switch back to Song A -> must NOT reset or inherit Song B's routing!
+        live->selectEntryAt(0);
+        pumpMessageLoop(40);
+        require(engine->getClickChannel() == 0 && engine->getGuideChannel() == 0,
+                "Switching back to Song A restores Song A 2-ch Click/Guide");
+        require(tr->getSelectedTrackChannel(0) == std::make_pair(1, false) &&
+                    tr->getSelectedTrackChannel(1) == std::make_pair(1, false),
+                "Switching back to Song A keeps Song A 2-ch tracks on Ch 2 mono");
+
+        // Switch back to Song B -> must remember Song B's 2-ch routing (fixes song-switch reset!)
+        live->selectEntryAt(1);
+        pumpMessageLoop(40);
+        require(engine->getClickChannel() == 1 && engine->getGuideChannel() == 0,
+                "Song B remembers 2-ch Click/Guide after switching songs");
+        require(tr->getSelectedTrackChannel(0) == std::make_pair(0, true) &&
+                    engine->getTrackOutputRouting(0) == std::make_pair(0, true),
+                "Song B remembers 2-ch track routing after switching songs");
+
+        // Select Song A and plug in a 4-channel interface
+        live->selectEntryAt(0);
+        pumpMessageLoop(40);
+        engine->setOutputChannelsForTest(4);
+
+        // Configure Song A for 4 channels: Click=Ch 1 (0), Guide=Ch 2 (1), Tracks=Ch 3-4 stereo (2, true), Pad=Ch 3-4 stereo
+        tr->setClickChannelSelection(0, true);
+        tr->setGuideChannelSelection(1, true);
+        tr->setTrackChannelSelection(0, 2, true, true);
+        tr->setTrackChannelSelection(1, 2, true, true);
+        tr->getAmbientPadPanel().setPadOutputRouting(2, true, true);
+
+        require(engine->getClickChannel() == 0 && engine->getGuideChannel() == 1,
+                "Song A 4-ch Click=Ch 1, Guide=Ch 2 applied");
+        require(tr->getSelectedTrackChannel(0) == std::make_pair(2, true) &&
+                    tr->getSelectedTrackChannel(1) == std::make_pair(2, true) &&
+                    engine->getTrackOutputRouting(0) == std::make_pair(2, true) &&
+                    engine->getTrackOutputRouting(1) == std::make_pair(2, true),
+                "Song A 4-ch tracks routed to stereo Ch 3-4");
+
+        // Unplug the 4-channel device -> system switches back to a 2-channel device
+        engine->setOutputChannelsForTest(2);
+        require(engine->getClickChannel() == 0 && engine->getGuideChannel() == 0,
+                "Unplugging 4-ch device reverts Song A Click/Guide to 2-ch settings");
+        require(tr->getSelectedClickChannel() == 0 && tr->getSelectedGuideChannel() == 0,
+                "Unplugging 4-ch device updates UI Click/Guide dropdowns to 2-ch settings");
+        require(tr->getSelectedTrackChannel(0) == std::make_pair(1, false) &&
+                    tr->getSelectedTrackChannel(1) == std::make_pair(1, false) &&
+                    engine->getTrackOutputRouting(0) == std::make_pair(1, false) &&
+                    engine->getTrackOutputRouting(1) == std::make_pair(1, false),
+                "Unplugging 4-ch device reverts Song A tracks to 2-ch Ch 2 mono");
+
+        // Plug in a brand-new 4-channel device -> automatically restores Song A's 4-ch profile!
+        engine->setOutputChannelsForTest(4);
+        require(engine->getClickChannel() == 0 && engine->getGuideChannel() == 1,
+                "Plugging in a new 4-ch device restores Song A Click=Ch 1, Guide=Ch 2");
+        require(tr->getSelectedClickChannel() == 0 && tr->getSelectedGuideChannel() == 1,
+                "Plugging in a new 4-ch device restores UI Click/Guide dropdowns");
+        require(tr->getSelectedTrackChannel(0) == std::make_pair(2, true) &&
+                    tr->getSelectedTrackChannel(1) == std::make_pair(2, true) &&
+                    engine->getTrackOutputRouting(0) == std::make_pair(2, true) &&
+                    engine->getTrackOutputRouting(1) == std::make_pair(2, true),
+                "Plugging in a new 4-ch device restores Song A tracks to stereo Ch 3-4");
+        require(tr->getAmbientPadPanel().getPadOutputChannel() == 2 &&
+                    tr->getAmbientPadPanel().isPadStereoOutput(),
+                "Plugging in a new 4-ch device restores Ambient Pad 4-ch routing");
+
+        // Switch to Song B while on 4-ch -> Song B keeps its own independent 4-ch defaults (not Song A's!)
+        live->selectEntryAt(1);
+        pumpMessageLoop(40);
+        require(engine->getClickChannel() == 0 && engine->getGuideChannel() == 0 &&
+                    tr->getSelectedTrackChannel(0) == std::make_pair(1, false),
+                "Song B has independent 4-ch routing from Song A");
+
+        // Switch back to Song A on 4-ch -> restores Song A's 4-ch routing
+        live->selectEntryAt(0);
+        pumpMessageLoop(40);
+        require(engine->getClickChannel() == 0 && engine->getGuideChannel() == 1 &&
+                    tr->getSelectedTrackChannel(0) == std::make_pair(2, true) &&
+                    tr->getSelectedTrackChannel(1) == std::make_pair(2, true),
+                "Switching back to Song A on 4-ch restores Song A 4-ch routing");
+    }
+
+    // Restart app and verify persisted profiles restore immediately on 4-ch and 2-ch
+    {
+        MainComponent app2(dbGuard.path, true /* headless */);
+        app2.switchView(MainComponent::ActiveView::OpenSet);
+        auto* engine2 = app2.getAudioEngine();
+        auto* tr2 = app2.getTransport();
+        auto* live2 = app2.getOpenSetView();
+        engine2->setOutputChannelsForTest(4);
+        live2->selectEntryAt(0); // Song A
+        pumpMessageLoop(40);
+        require(engine2->getClickChannel() == 0 && engine2->getGuideChannel() == 1 &&
+                    tr2->getSelectedTrackChannel(0) == std::make_pair(2, true) &&
+                    tr2->getSelectedTrackChannel(1) == std::make_pair(2, true),
+                "Persisted 4-ch routing profile for Song A survives app restart");
+
+        engine2->setOutputChannelsForTest(2);
+        live2->selectEntryAt(1); // Song B
+        pumpMessageLoop(40);
+        require(engine2->getClickChannel() == 1 && engine2->getGuideChannel() == 0 &&
+                    tr2->getSelectedTrackChannel(0) == std::make_pair(0, true),
+                "Persisted 2-ch routing profile for Song B survives app restart");
+    }
+
+    fs::remove_all(stemDir, ec);
+}
+
 } // namespace
 
 int main() {
@@ -5263,6 +5501,7 @@ int main() {
         testSectionBarToggleAndBarLevelScrubbing();
         testLiveMdNotesSetSpecificLifecycleAndUi();
         testAmbientPadDualRightDrawerAndStoppedAudio();
+        testPerSongChannelCountRoutingProfilesAndDeviceSwitching();
         std::cout << "[Test] All AppIntegrationTests passed!" << std::endl;
         return 0;
     } catch (const std::exception& e) {

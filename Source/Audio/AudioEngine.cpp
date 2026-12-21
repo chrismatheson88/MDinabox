@@ -1835,9 +1835,26 @@ void AudioEngine::applyCachedAudio(const std::shared_ptr<CachedSongAudio>& cache
 
         if (cached) {
             loadedTracks_.reserve(cached->tracks.size());
-            for (const auto& srcTrack : cached->tracks) {
+            std::vector<const SongTrack*> overrideFileTracks;
+            if (overrideSettings) {
+                overrideFileTracks.reserve(overrideSettings->tracks.size());
+                for (const auto& ov : overrideSettings->tracks) {
+                    if (!ov.filePath.empty()) {
+                        overrideFileTracks.push_back(&ov);
+                    }
+                }
+            }
+            for (size_t i = 0; i < cached->tracks.size(); ++i) {
+                const auto& srcTrack = cached->tracks[i];
                 LoadedTrack lt;
                 lt.track = srcTrack.track;
+                if (i < overrideFileTracks.size() && overrideFileTracks[i] != nullptr) {
+                    const SongTrack& ov = *overrideFileTracks[i];
+                    lt.track.gain = ov.gain;
+                    lt.track.muted = ov.muted;
+                    lt.track.outputChannel = ov.outputChannel;
+                    lt.track.stereoOutput = ov.stereoOutput;
+                }
                 lt.stream = srcTrack.stream;
                 lt.position = 0;
                 if (lt.stream) {
@@ -1965,6 +1982,7 @@ void AudioEngine::loaderLoop() {
         std::string nextKey = makeCacheKey(nextSong);
 
         bool shouldApplyToActive = false;
+        std::optional<Song> latestActiveSong;
         {
             std::lock_guard<std::mutex> lock(cacheMutex_);
             if (shuttingDown_) return;
@@ -1975,6 +1993,20 @@ void AudioEngine::loaderLoop() {
                                 (activeTrackPaths_.empty() || decoded->trackPaths == activeTrackPaths_);
 
             if (gen == preloadGeneration_ || isActiveSong) {
+                if (isActiveSong && lastLoadedSong_.has_value()) {
+                    latestActiveSong = lastLoadedSong_;
+                    std::vector<const SongTrack*> latestFileTracks;
+                    latestFileTracks.reserve(latestActiveSong->tracks.size());
+                    for (const auto& t : latestActiveSong->tracks) {
+                        if (!t.filePath.empty()) latestFileTracks.push_back(&t);
+                    }
+                    for (size_t i = 0; i < decoded->tracks.size() && i < latestFileTracks.size(); ++i) {
+                        decoded->tracks[i].track.gain = latestFileTracks[i]->gain;
+                        decoded->tracks[i].track.muted = latestFileTracks[i]->muted;
+                        decoded->tracks[i].track.outputChannel = latestFileTracks[i]->outputChannel;
+                        decoded->tracks[i].track.stereoOutput = latestFileTracks[i]->stereoOutput;
+                    }
+                }
                 if (!nextKey.empty()) {
                     songAudioCache_[nextKey] = decoded;
                 }
@@ -2330,6 +2362,34 @@ void AudioEngine::loadSong(const Song& song) {
         if (!cacheKey.empty() && !activeCacheKey_.empty() &&
             cacheKey == activeCacheKey_ && newPaths == activeTrackPaths_ && rateMatches) {
             std::lock_guard<std::mutex> audioLock(audioMutex_);
+            {
+                std::vector<const SongTrack*> songFileTracks;
+                songFileTracks.reserve(song.tracks.size());
+                for (const auto& t : song.tracks) {
+                    if (!t.filePath.empty()) songFileTracks.push_back(&t);
+                }
+                bool routingChanged = false;
+                for (size_t i = 0; i < loadedTracks_.size() && i < songFileTracks.size(); ++i) {
+                    const SongTrack& src = *songFileTracks[i];
+                    if (loadedTracks_[i].track.outputChannel != src.outputChannel ||
+                        loadedTracks_[i].track.stereoOutput != src.stereoOutput) {
+                        routingChanged = true;
+                    }
+                    loadedTracks_[i].track.gain = src.gain;
+                    loadedTracks_[i].track.muted = src.muted;
+                    loadedTracks_[i].track.outputChannel = src.outputChannel;
+                    loadedTracks_[i].track.stereoOutput = src.stereoOutput;
+                    if (cacheIt != songAudioCache_.end() && cacheIt->second && i < cacheIt->second->tracks.size()) {
+                        cacheIt->second->tracks[i].track.gain = src.gain;
+                        cacheIt->second->tracks[i].track.muted = src.muted;
+                        cacheIt->second->tracks[i].track.outputChannel = src.outputChannel;
+                        cacheIt->second->tracks[i].track.stereoOutput = src.stereoOutput;
+                    }
+                }
+                if (routingChanged) {
+                    preparePitchShiftersLocked();
+                }
+            }
             const auto* activeArr = song.findArrangement(song.activeArrangementId);
             int origTempo = (activeArr && activeArr->tempo > 0) ? activeArr->tempo : song.tempo;
             const int clampedOrigTempo = std::clamp(origTempo > 0 ? origTempo : 120, 20, 300);
@@ -4414,42 +4474,68 @@ void AudioEngine::setTimeSignature(const std::string& timeSignature) {
 void AudioEngine::setTrackMuted(int trackIndex, bool muted) {
     std::vector<LoadedTrack> tracksSnapshot;
     int64_t maxFrames = 0;
+    bool updatedLoaded = false;
     {
         std::lock_guard<std::mutex> lock(audioMutex_);
         if (trackIndex >= 0 && trackIndex < static_cast<int>(loadedTracks_.size())) {
             loadedTracks_[trackIndex].track.muted = muted;
             tracksSnapshot = loadedTracks_;
             maxFrames = maxSongLengthFrames_;
-        } else {
-            return;
+            updatedLoaded = true;
         }
     }
 
-    auto peaks = computeWaveformPeaks(tracksSnapshot, maxFrames);
-    {
-        std::lock_guard<std::mutex> wfLock(waveformMutex_);
-        waveformPeaks_ = peaks;
-    }
-    waveformVersion_.fetch_add(1, std::memory_order_relaxed);
+    if (updatedLoaded) {
+        auto peaks = computeWaveformPeaks(tracksSnapshot, maxFrames);
+        {
+            std::lock_guard<std::mutex> wfLock(waveformMutex_);
+            waveformPeaks_ = peaks;
+        }
+        waveformVersion_.fetch_add(1, std::memory_order_relaxed);
 
-    std::lock_guard<std::mutex> cacheLock(cacheMutex_);
-    if (!activeCacheKey_.empty()) {
-        auto it = songAudioCache_.find(activeCacheKey_);
-        if (it != songAudioCache_.end() && it->second &&
-            trackIndex < static_cast<int>(it->second->tracks.size())) {
-            it->second->tracks[trackIndex].track.muted = muted;
-            it->second->waveformPeaks = std::move(peaks);
+        std::lock_guard<std::mutex> cacheLock(cacheMutex_);
+        if (!activeCacheKey_.empty()) {
+            auto it = songAudioCache_.find(activeCacheKey_);
+            if (it != songAudioCache_.end() && it->second &&
+                trackIndex < static_cast<int>(it->second->tracks.size())) {
+                it->second->tracks[trackIndex].track.muted = muted;
+                it->second->waveformPeaks = std::move(peaks);
+            }
+        }
+        if (lastLoadedSong_.has_value()) {
+            int fileIdx = 0;
+            for (auto& t : lastLoadedSong_->tracks) {
+                if (t.filePath.empty()) continue;
+                if (fileIdx == trackIndex) {
+                    t.muted = muted;
+                    break;
+                }
+                ++fileIdx;
+            }
+        }
+    } else {
+        std::lock_guard<std::mutex> cacheLock(cacheMutex_);
+        if (lastLoadedSong_.has_value()) {
+            int fileIdx = 0;
+            for (auto& t : lastLoadedSong_->tracks) {
+                if (t.filePath.empty()) continue;
+                if (fileIdx == trackIndex) {
+                    t.muted = muted;
+                    break;
+                }
+                ++fileIdx;
+            }
         }
     }
 }
 
 void AudioEngine::setTrackGain(int trackIndex, float gain) {
+    bool updatedLoaded = false;
     {
         std::lock_guard<std::mutex> lock(audioMutex_);
         if (trackIndex >= 0 && trackIndex < static_cast<int>(loadedTracks_.size())) {
             loadedTracks_[trackIndex].track.gain = gain;
-        } else {
-            return;
+            updatedLoaded = true;
         }
     }
 
@@ -4462,7 +4548,20 @@ void AudioEngine::setTrackGain(int trackIndex, float gain) {
                 it->second->tracks[trackIndex].track.gain = gain;
             }
         }
+        if (lastLoadedSong_.has_value()) {
+            int fileIdx = 0;
+            for (auto& t : lastLoadedSong_->tracks) {
+                if (t.filePath.empty()) continue;
+                if (fileIdx == trackIndex) {
+                    t.gain = gain;
+                    break;
+                }
+                ++fileIdx;
+            }
+        }
     }
+
+    if (!updatedLoaded) return;
 
     // Debounce waveform peak recomputation so dragging faders never blocks the GUI thread
     lastWaveformDirtyMs_.store(static_cast<int64_t>(juce::Time::getMillisecondCounterHiRes()), std::memory_order_relaxed);
@@ -4507,8 +4606,6 @@ void AudioEngine::setTrackOutputChannel(int trackIndex, int channel, bool stereo
             loadedTracks_[trackIndex].track.outputChannel = channel;
             loadedTracks_[trackIndex].track.stereoOutput = stereoOutput;
             preparePitchShiftersLocked();
-        } else {
-            return;
         }
     }
 
@@ -4516,10 +4613,57 @@ void AudioEngine::setTrackOutputChannel(int trackIndex, int channel, bool stereo
     if (!activeCacheKey_.empty()) {
         auto it = songAudioCache_.find(activeCacheKey_);
         if (it != songAudioCache_.end() && it->second &&
-            trackIndex < static_cast<int>(it->second->tracks.size())) {
+            trackIndex >= 0 && trackIndex < static_cast<int>(it->second->tracks.size())) {
             it->second->tracks[trackIndex].track.outputChannel = channel;
             it->second->tracks[trackIndex].track.stereoOutput = stereoOutput;
         }
+    }
+    if (lastLoadedSong_.has_value()) {
+        int fileIdx = 0;
+        for (auto& t : lastLoadedSong_->tracks) {
+            if (t.filePath.empty()) continue;
+            if (fileIdx == trackIndex) {
+                t.outputChannel = channel;
+                t.stereoOutput = stereoOutput;
+                break;
+            }
+            ++fileIdx;
+        }
+    }
+}
+
+std::pair<int, bool> AudioEngine::getTrackOutputRouting(int trackIndex) const {
+    {
+        std::lock_guard<std::mutex> lock(audioMutex_);
+        if (trackIndex >= 0 && trackIndex < static_cast<int>(loadedTracks_.size())) {
+            return { loadedTracks_[trackIndex].track.outputChannel,
+                     loadedTracks_[trackIndex].track.stereoOutput };
+        }
+    }
+    std::lock_guard<std::mutex> cacheLock(cacheMutex_);
+    if (lastLoadedSong_.has_value()) {
+        int fileIdx = 0;
+        for (const auto& t : lastLoadedSong_->tracks) {
+            if (t.filePath.empty()) continue;
+            if (fileIdx == trackIndex) {
+                return { t.outputChannel, t.stereoOutput };
+            }
+            ++fileIdx;
+        }
+    }
+    return { -1, false };
+}
+
+void AudioEngine::setOutputChannelsForTest(int numChannels) {
+    const int clamped = std::max(1, numChannels);
+    currentOutputChannels_.store(clamped, std::memory_order_relaxed);
+    activePeakChannels_.store(std::min(clamped, kMaxMeterChannels), std::memory_order_relaxed);
+    {
+        std::lock_guard<std::mutex> lock(deviceStateMutex_);
+        lastActiveOutputChannels_ = clamped;
+    }
+    if (onAudioDeviceChanged) {
+        onAudioDeviceChanged();
     }
 }
 

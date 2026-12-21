@@ -54,6 +54,7 @@ public:
                                    float clickSixteenthsGain,
                                    bool clickAccent = true);
     void syncTrackMuted(int64_t trackId, bool muted);
+    void syncTrackGain(int64_t trackId, float gain);
     std::optional<Song> getClickOnlyBaselineForCurrentSong() const;
 
     std::function<void(const Song&)> onSongSelectedForPlayback;

@@ -127,6 +127,17 @@ public:
                                float sixteenthsGain,
                                bool enableAccent = true);
     void syncClickAndGuideChannels(int clickChannel, int guideChannel);
+    void applyResolvedChannelRoutings(int numChannels,
+                                      int clickChannel,
+                                      int guideChannel,
+                                      const std::vector<std::pair<int, bool>>& trackRoutings);
+    void setClickChannelSelection(int channelZeroIdx, bool notify = true);
+    void setGuideChannelSelection(int channelZeroIdx, bool notify = true);
+    void setTrackChannelSelection(int trackIndex, int channelZeroIdx, bool stereoOutput, bool notify = true);
+    int getSelectedClickChannel() const;
+    int getSelectedGuideChannel() const;
+    std::pair<int, bool> getSelectedTrackChannel(int trackIndex) const;
+    int getTrackStripCount() const { return static_cast<int>(trackStrips_.size()); }
 
     void setPlayingState(bool isPlaying, bool isPaused);
     void setSongNavigationState(bool canGoPrev, bool canGoNext);
@@ -187,6 +198,8 @@ public:
     std::function<void(int)> onClickChannelChanged;
     std::function<void(int)> onGuideChannelChanged;
     std::function<void(int64_t, float, int, bool)> onTrackMixChanged;
+    std::function<void(int64_t, float)> onTrackGainChanged;
+    std::function<void(int64_t, const SongTrack&, int, bool)> onTrackChannelChanged;
     std::function<void(int64_t, bool)> onTrackMutedChanged;
     std::function<void(int64_t, std::optional<int64_t>, bool, bool, float, float, bool)> onSongClickSubdivisionsChanged;
     std::function<void(std::optional<int64_t>, int, const std::string&, const std::string&)> onSongParamsChanged;

@@ -1807,6 +1807,25 @@ void OpenSetView::syncTrackMuted(int64_t trackId, bool muted) {
     }
 }
 
+void OpenSetView::syncTrackGain(int64_t trackId, float gain) {
+    if (!currentSetlist_) return;
+    for (auto& entry : currentSetlist_->entries) {
+        if (!entry.song.has_value()) continue;
+        for (auto& tr : entry.song->tracks) {
+            if (tr.id.has_value() && *tr.id == trackId) {
+                tr.gain = gain;
+            }
+        }
+        for (auto& arr : entry.song->arrangements) {
+            for (auto& tr : arr.tracks) {
+                if (tr.id.has_value() && *tr.id == trackId) {
+                    tr.gain = gain;
+                }
+            }
+        }
+    }
+}
+
 void OpenSetView::paint(juce::Graphics& g) {
     AppTheme::paintTintedPageBackground(g, getLocalBounds(), AppTheme::pageBgLive, AppTheme::tabLiveAccent);
 

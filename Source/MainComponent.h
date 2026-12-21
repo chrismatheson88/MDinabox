@@ -101,6 +101,10 @@ private:
     void publishStagePlaybackTick();
     void timerCallback() override;
     void playSong(const Song& song);
+    void resolveSongChannelRouting(Song& song, int channelCount, int& outClickCh, int& outGuideCh);
+    void applyPadRoutingForChannelCount(int channelCount);
+    void savePadRoutingForChannelCount(int channelCount, int padCh, bool padStereo);
+    void reapplyActiveSongRoutingForChannelCount(int channelCount);
     void executeControlAction(ControlAction action);
     void executeContinuousControl(ControlAction action, float normalizedValue);
     bool keyPressed(const juce::KeyPress& key, juce::Component* originatingComponent) override;

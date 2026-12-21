@@ -291,10 +291,7 @@ MainComponent::MainComponent(const std::string& dbPathOverride, bool headless) {
         if (settingsView_) {
             settingsView_->refreshAudioDeviceState();
         }
-        if (transport_) {
-            transport_->syncClickAndGuideChannels(audioEngine_->getClickChannel(),
-                                                  audioEngine_->getGuideChannel());
-        }
+        reapplyActiveSongRoutingForChannelCount(audioEngine_->getCurrentOutputChannels());
         updateHardwareStatusPills();
     };
     if (!headless) {
@@ -739,10 +736,48 @@ MainComponent::MainComponent(const std::string& dbPathOverride, bool headless) {
         audioEngine_->setGuideGain(g);
     };
     transport_->onClickChannelChanged = [this](int ch) {
+        const int chCount = std::max(1, audioEngine_->getCurrentOutputChannels());
+        if (lastStageSong_.has_value() && lastStageSong_->id.has_value()) {
+            db_->saveSongClickGuideRouting(*lastStageSong_->id, chCount, ch, audioEngine_->getGuideChannel());
+        }
         db_->setAppSetting("volume.channel.click_db", std::to_string(ch));
     };
     transport_->onGuideChannelChanged = [this](int ch) {
+        const int chCount = std::max(1, audioEngine_->getCurrentOutputChannels());
+        if (lastStageSong_.has_value() && lastStageSong_->id.has_value()) {
+            db_->saveSongClickGuideRouting(*lastStageSong_->id, chCount, audioEngine_->getClickChannel(), ch);
+        }
         db_->setAppSetting("volume.channel.guide_db", std::to_string(ch));
+    };
+    transport_->onTrackGainChanged = [this](int64_t trackId, float gain) {
+        if (trackId > 0) {
+            db_->updateTrackGain(trackId, gain);
+            if (openSetView_) {
+                openSetView_->syncTrackGain(trackId, gain);
+            }
+        }
+        if (lastStageSong_.has_value()) {
+            for (auto& t : lastStageSong_->tracks) {
+                if (trackId > 0 && t.id.has_value() && *t.id == trackId) {
+                    t.gain = gain;
+                }
+            }
+        }
+    };
+    transport_->onTrackChannelChanged = [this](int64_t trackId, const SongTrack& track, int outputChannel, bool stereoOutput) {
+        const int chCount = std::max(1, audioEngine_->getCurrentOutputChannels());
+        if (lastStageSong_.has_value() && lastStageSong_->id.has_value()) {
+            const int64_t arrId = lastStageSong_->activeArrangementId.value_or(0);
+            const std::string key = DatabaseService::makeTrackRoutingKey(track);
+            db_->saveTrackChannelRouting(*lastStageSong_->id, arrId, key, chCount, outputChannel, stereoOutput);
+            for (auto& t : lastStageSong_->tracks) {
+                if ((trackId > 0 && t.id.has_value() && *t.id == trackId) ||
+                    (!key.empty() && DatabaseService::makeTrackRoutingKey(t) == key)) {
+                    t.outputChannel = outputChannel;
+                    t.stereoOutput = stereoOutput;
+                }
+            }
+        }
     };
     transport_->onTrackMixChanged = [this](int64_t trackId, float gain, int outputChannel, bool stereoOutput) {
         db_->updateTrackMix(trackId, gain, outputChannel, stereoOutput);
@@ -874,9 +909,7 @@ MainComponent::MainComponent(const std::string& dbPathOverride, bool headless) {
         }
         pad.setPadFadeSeconds(parseFloatSetting("audio.pad_fade_seconds", 3.0f), false);
         pad.setFollowSongKey(db_->getAppSetting("audio.pad_follow_song_key", "1") != "0", false);
-        pad.setPadOutputRouting(parseIntSetting("audio.pad_channel", 1),
-                                db_->getAppSetting("audio.pad_stereo", "0") == "1",
-                                false);
+        applyPadRoutingForChannelCount(audioEngine_->getCurrentOutputChannels());
         transport_->setPadAutoStart(db_->getAppSetting("audio.pad_auto_start", "0") == "1", false);
     }
     transport_->onAmbientPadSettingsChanged = [this]() {
@@ -888,8 +921,9 @@ MainComponent::MainComponent(const std::string& dbPathOverride, bool headless) {
         db_->setAppSetting("audio.pad_custom_pack_id", pad.getPadCustomPackId());
         db_->setAppSetting("audio.pad_fade_seconds", std::to_string(pad.getPadFadeSeconds()));
         db_->setAppSetting("audio.pad_follow_song_key", pad.isFollowingSongKey() ? "1" : "0");
-        db_->setAppSetting("audio.pad_channel", std::to_string(pad.getPadOutputChannel()));
-        db_->setAppSetting("audio.pad_stereo", pad.isPadStereoOutput() ? "1" : "0");
+        savePadRoutingForChannelCount(audioEngine_->getCurrentOutputChannels(),
+                                      pad.getPadOutputChannel(),
+                                      pad.isPadStereoOutput());
         db_->setAppSetting("audio.pad_auto_start", transport_->isPadAutoStart() ? "1" : "0");
     };
     syncShortcutHints();
@@ -927,8 +961,159 @@ MainComponent::MainComponent(const std::string& dbPathOverride, bool headless) {
     }
 }
 
-void MainComponent::playSong(const Song& song) {
+void MainComponent::resolveSongChannelRouting(Song& song,
+                                              int channelCount,
+                                              int& outClickCh,
+                                              int& outGuideCh) {
+    const int chCount = std::max(1, channelCount);
+    outClickCh = 0;
+    outGuideCh = 0;
+
+    if (db_ && song.id.has_value()) {
+        if (auto cg = db_->loadSongClickGuideRouting(*song.id, chCount); cg.has_value()) {
+            outClickCh = std::clamp(cg->clickChannel, 0, chCount - 1);
+            outGuideCh = std::clamp(cg->guideChannel, 0, chCount - 1);
+        }
+
+        const int64_t arrId = song.activeArrangementId.value_or(0);
+        const auto trackRoutes = db_->loadTrackChannelRoutings(*song.id, arrId, chCount);
+        for (auto& tr : song.tracks) {
+            if (tr.filePath.empty()) continue;
+            const std::string key = DatabaseService::makeTrackRoutingKey(tr);
+            const bool isStereoTrack = (tr.numChannels != 1);
+            if (auto it = trackRoutes.find(key); it != trackRoutes.end()) {
+                tr.stereoOutput = it->second.stereoOutput && isStereoTrack && (chCount >= 2);
+                tr.outputChannel = tr.stereoOutput
+                                       ? std::clamp(it->second.outputChannel, 0, chCount - 2)
+                                       : std::clamp(it->second.outputChannel, 0, chCount - 1);
+            } else {
+                tr.stereoOutput = tr.stereoOutput && isStereoTrack && (chCount >= 2);
+                tr.outputChannel = tr.stereoOutput
+                                       ? std::clamp(tr.outputChannel, 0, chCount - 2)
+                                       : std::clamp(tr.outputChannel, 0, chCount - 1);
+            }
+        }
+    } else {
+        for (auto& tr : song.tracks) {
+            if (tr.filePath.empty()) continue;
+            const bool isStereoTrack = (tr.numChannels != 1);
+            tr.stereoOutput = tr.stereoOutput && isStereoTrack && (chCount >= 2);
+            tr.outputChannel = tr.stereoOutput
+                                   ? std::clamp(tr.outputChannel, 0, chCount - 2)
+                                   : std::clamp(tr.outputChannel, 0, chCount - 1);
+        }
+    }
+}
+
+void MainComponent::applyPadRoutingForChannelCount(int channelCount) {
+    if (!db_ || !transport_) return;
+    const int chCount = std::max(1, channelCount);
+    const std::string prefix = "audio.pad_routing." + std::to_string(chCount);
+    auto parseInt = [&](const std::string& key, int fallback) {
+        const std::string s = db_->getAppSetting(key, "");
+        if (s.empty()) return fallback;
+        try { return std::stoi(s); } catch (...) { return fallback; }
+    };
+
+    int padCh = 1;
+    bool padStereo = false;
+    const std::string savedCh = db_->getAppSetting(prefix + ".channel", "");
+    if (!savedCh.empty()) {
+        padCh = parseInt(prefix + ".channel", 1);
+        padStereo = (db_->getAppSetting(prefix + ".stereo", "0") == "1");
+    } else {
+        padCh = parseInt("audio.pad_channel", 1);
+        padStereo = (db_->getAppSetting("audio.pad_stereo", "0") == "1");
+    }
+    const bool safeStereo = padStereo && (chCount >= 2);
+    const int safeCh = safeStereo ? std::clamp(padCh, 0, chCount - 2)
+                                  : std::clamp(padCh, 0, chCount - 1);
+    auto& pad = transport_->getAmbientPadPanel();
+    pad.updateAvailableChannels(chCount);
+    pad.setPadOutputRouting(safeCh, safeStereo, false);
+}
+
+void MainComponent::savePadRoutingForChannelCount(int channelCount, int padCh, bool padStereo) {
+    if (!db_) return;
+    const int chCount = std::max(1, channelCount);
+    const bool safeStereo = padStereo && (chCount >= 2);
+    const int safeCh = safeStereo ? std::clamp(padCh, 0, chCount - 2)
+                                  : std::clamp(padCh, 0, chCount - 1);
+    const std::string prefix = "audio.pad_routing." + std::to_string(chCount);
+    db_->setAppSetting(prefix + ".channel", std::to_string(safeCh));
+    db_->setAppSetting(prefix + ".stereo", safeStereo ? "1" : "0");
+}
+
+void MainComponent::reapplyActiveSongRoutingForChannelCount(int channelCount) {
+    if (!audioEngine_) return;
+    const int chCount = std::max(1, channelCount);
+    int clickCh = 0;
+    int guideCh = 0;
+    std::vector<std::pair<int, bool>> trackRoutings;
+
+    if (lastStageSong_.has_value()) {
+        // Restore each track's base default routing from the database before overlaying the
+        // saved profile for chCount, so switching from e.g. 4-ch back to 2-ch never leaks
+        // 4-ch track channels when 2-ch uses defaults.
+        if (db_ && lastStageSong_->id.has_value()) {
+            if (auto freshSong = db_->loadSong(*lastStageSong_->id); freshSong.has_value()) {
+                const auto* baseTracks = &freshSong->tracks;
+                if (const auto* arr = freshSong->findArrangement(lastStageSong_->activeArrangementId)) {
+                    baseTracks = &arr->tracks;
+                }
+                std::unordered_map<std::string, std::pair<int, bool>> baseByKey;
+                for (const auto& bt : *baseTracks) {
+                    if (bt.filePath.empty()) continue;
+                    baseByKey[DatabaseService::makeTrackRoutingKey(bt)] = { bt.outputChannel, bt.stereoOutput };
+                }
+                for (auto& tr : lastStageSong_->tracks) {
+                    if (tr.filePath.empty()) continue;
+                    const std::string key = DatabaseService::makeTrackRoutingKey(tr);
+                    if (auto it = baseByKey.find(key); it != baseByKey.end()) {
+                        tr.outputChannel = it->second.first;
+                        tr.stereoOutput = it->second.second;
+                    } else {
+                        tr.outputChannel = 1;
+                        tr.stereoOutput = false;
+                    }
+                }
+            }
+        }
+
+        resolveSongChannelRouting(*lastStageSong_, chCount, clickCh, guideCh);
+        audioEngine_->setClickChannel(clickCh);
+        audioEngine_->setGuideChannel(guideCh);
+
+        int fileIdx = 0;
+        for (const auto& tr : lastStageSong_->tracks) {
+            if (tr.filePath.empty()) continue;
+            audioEngine_->setTrackOutputChannel(fileIdx, tr.outputChannel, tr.stereoOutput);
+            trackRoutings.emplace_back(tr.outputChannel, tr.stereoOutput);
+            ++fileIdx;
+        }
+    } else {
+        clickCh = std::clamp(audioEngine_->getClickChannel(), 0, chCount - 1);
+        guideCh = std::clamp(audioEngine_->getGuideChannel(), 0, chCount - 1);
+        audioEngine_->setClickChannel(clickCh);
+        audioEngine_->setGuideChannel(guideCh);
+    }
+
+    if (transport_) {
+        transport_->applyResolvedChannelRoutings(chCount, clickCh, guideCh, trackRoutings);
+        applyPadRoutingForChannelCount(chCount);
+    }
+}
+
+void MainComponent::playSong(const Song& rawSong) {
+    Song song = rawSong;
+    const int chCount = std::max(1, audioEngine_->getCurrentOutputChannels());
+    int clickCh = 0;
+    int guideCh = 0;
+    resolveSongChannelRouting(song, chCount, clickCh, guideCh);
+
     lastStageSong_ = song;
+    audioEngine_->setClickChannel(clickCh);
+    audioEngine_->setGuideChannel(guideCh);
     audioEngine_->loadSong(song);
     const std::string songKey = song.id.has_value() ? std::to_string(*song.id) : song.title;
     if (!suppressSongAnnouncement_ && announceSongName_ && !song.title.empty() && songKey != lastAnnouncedSongKey_) {
@@ -941,6 +1126,7 @@ void MainComponent::playSong(const Song& song) {
                              openSetView_ ? openSetView_->getLibraryNotesForCurrentSong() : song.notes,
                              song.id.has_value() || !song.title.empty());
     transport_->syncTracksAvailability(song.id, song.tracks, audioEngine_->hasLoadedTracks(), song.sections);
+    transport_->syncClickAndGuideChannels(clickCh, guideCh);
     transport_->syncChordSheet(song.id, song.chordSheetPath, song.activeChordFlow);
     transport_->syncChordSheetOptions(song.chordSheets, song.activeChordSheetId);
     transport_->syncClickSubdivisions(song.id, song.clickEighths, song.clickSixteenths, song.clickEighthsGain, song.clickSixteenthsGain, song.clickAccent);
