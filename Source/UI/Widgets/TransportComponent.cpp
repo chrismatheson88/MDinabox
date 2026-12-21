@@ -324,17 +324,18 @@ public:
 
     void resized() override {
         auto inner = getLocalBounds().reduced(3, 4);
-        auto nameArea = inner.removeFromTop(16);
+        // 30px header + 2px gap = 32px total (exact match to Click's 2-line header so all dB dashes align)
+        auto nameArea = inner.removeFromTop(30);
         nameLabel_.setBounds(nameArea);
         {
-            const float widthCap = std::clamp(8.5f + (static_cast<float>(getWidth()) - 44.0f) * 0.10f, 8.5f, 11.5f);
+            const float widthCap = std::clamp(10.0f + (static_cast<float>(getWidth()) - 44.0f) * 0.11f, 10.0f, 13.5f);
             nameLabel_.setFont(AppTheme::fitFontToWidth(nameLabel_.getText(),
                                                         static_cast<float>(std::max(1, nameArea.getWidth() - 2)),
                                                         widthCap,
-                                                        7.5f,
+                                                        8.0f,
                                                         true));
         }
-        inner.removeFromTop(3);
+        inner.removeFromTop(2);
         channelBox_.setBounds(inner.removeFromBottom(20));
         inner.removeFromBottom(3);
         auto msRow = inner.removeFromBottom(18);
@@ -1853,6 +1854,12 @@ TransportComponent::TransportComponent(AudioEngine& audioEngine)
         applyMixerMuteAndSoloStates();
     };
 
+    quarterClickSubLabel_.setFont(juce::Font(juce::FontOptions(9.5f, juce::Font::bold)));
+    quarterClickSubLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted.brighter(0.25f));
+    quarterClickSubLabel_.setJustificationType(juce::Justification::centred);
+    quarterClickSubLabel_.setBorderSize(juce::BorderSize<int>(0));
+    addChildComponent(quarterClickSubLabel_);
+
     clickMuteButton_.setWantsKeyboardFocus(false);
     clickMuteButton_.onClick = [this]() { toggleClickMute(); };
     addChildComponent(clickMuteButton_);
@@ -2761,6 +2768,7 @@ bool TransportComponent::shouldShowSixteenthsFader() const {
 void TransportComponent::updateSubdivisionFaderVisibility() {
     const bool showEighths = shouldShowEighthsFader();
     const bool showSixteenths = shouldShowSixteenthsFader();
+    quarterClickSubLabel_.setVisible(layoutMode_ == LayoutMode::ExpandedPanel);
     eighthClickSlider_.setVisible(showEighths);
     eighthClickLabel_.setVisible(showEighths);
     sixteenthClickSlider_.setVisible(showSixteenths);
@@ -3267,6 +3275,7 @@ void TransportComponent::applyMixerMuteAndSoloStates() {
     else audioEngine_.setClickGain(clickLinear);
     styleMuteSoloButtons(clickMuteButton_, clickSoloButton_, clickMuted_, clickSoloed_, anySolo);
     const float subAlpha = clickSilenced ? 0.45f : 1.0f;
+    quarterClickSubLabel_.setAlpha(subAlpha);
     eighthClickSlider_.setAlpha(subAlpha);
     eighthClickLabel_.setAlpha(subAlpha);
     sixteenthClickSlider_.setAlpha(subAlpha);
@@ -3764,8 +3773,9 @@ void TransportComponent::setLayoutMode(LayoutMode mode) {
     configureFader(sixteenthClickSlider_, sixteenthClickLabel_);
     configureFader(guideSlider_, guideLabel_);
 
-    eighthClickLabel_.setText(expanded ? "8th Click" : "8th", juce::dontSendNotification);
-    sixteenthClickLabel_.setText(expanded ? "16th Click" : "16th", juce::dontSendNotification);
+    eighthClickLabel_.setText("8th", juce::dontSendNotification);
+    sixteenthClickLabel_.setText("16th", juce::dontSendNotification);
+    quarterClickSubLabel_.setVisible(expanded);
 
     clickChannelBox_.setVisible(expanded);
     guideChannelBox_.setVisible(expanded);
@@ -4459,19 +4469,20 @@ void TransportComponent::resized() {
                                   juce::TextButton* soloBtn,
                                   juce::Slider& slider) {
             auto inner = strip.reduced(3, 4);
-            auto lblArea = inner.removeFromTop(16);
+            // 30px header + 2px gap = 32px total (exact match to Click's 2-line header so all dB dashes align)
+            auto lblArea = inner.removeFromTop(30);
             lbl.setBounds(lblArea);
             lbl.setBorderSize(juce::BorderSize<int>(0, 1, 0, 1));
             lbl.setMinimumHorizontalScale(1.0f);
             {
-                const float widthCap = std::clamp(8.5f + (static_cast<float>(strip.getWidth()) - 44.0f) * 0.10f, 8.5f, 11.5f);
+                const float widthCap = std::clamp(10.0f + (static_cast<float>(strip.getWidth()) - 44.0f) * 0.11f, 10.0f, 13.5f);
                 lbl.setFont(AppTheme::fitFontToWidth(lbl.getText(),
                                                      static_cast<float>(std::max(1, lblArea.getWidth() - 2)),
                                                      widthCap,
-                                                     7.5f,
+                                                     8.0f,
                                                      true));
             }
-            inner.removeFromTop(3);
+            inner.removeFromTop(2);
             auto chArea = inner.removeFromBottom(20);
             if (chBox != nullptr) {
                 chBox->setBounds(chArea);
@@ -4488,25 +4499,76 @@ void TransportComponent::resized() {
             slider.setBounds(inner);
         };
 
-        struct FixedStripDef {
-            juce::Label* label;
-            juce::ComboBox* chBox;
-            juce::TextButton* muteBtn;
-            juce::TextButton* soloBtn;
-            juce::Slider* slider;
-        };
-        std::vector<FixedStripDef> fixedStrips;
-        fixedStrips.push_back({ &masterLabel_, nullptr, nullptr, nullptr, &masterSlider_ });
-        fixedStrips.push_back({ &clickLabel_, &clickChannelBox_, &clickMuteButton_, &clickSoloButton_, &clickSlider_ });
-        if (showEighths) {
-            fixedStrips.push_back({ &eighthClickLabel_, nullptr, nullptr, nullptr, &eighthClickSlider_ });
-        }
-        if (showSixteenths) {
-            fixedStrips.push_back({ &sixteenthClickLabel_, nullptr, nullptr, nullptr, &sixteenthClickSlider_ });
-        }
-        fixedStrips.push_back({ &guideLabel_, &guideChannelBox_, &guideMuteButton_, &guideSoloButton_, &guideSlider_ });
+        auto layoutClickStrip = [&](juce::Rectangle<int> strip) {
+            auto inner = strip.reduced(3, 4);
+            auto titleArea = inner.removeFromTop(16);
+            clickLabel_.setBounds(titleArea);
+            clickLabel_.setBorderSize(juce::BorderSize<int>(0, 1, 0, 1));
+            clickLabel_.setMinimumHorizontalScale(1.0f);
+            {
+                const float widthCap = std::clamp(8.5f + (static_cast<float>(strip.getWidth()) - 44.0f) * 0.10f, 8.5f, 11.5f);
+                clickLabel_.setFont(AppTheme::fitFontToWidth(clickLabel_.getText(),
+                                                             static_cast<float>(std::max(1, titleArea.getWidth() - 2)),
+                                                             widthCap,
+                                                             7.5f,
+                                                             true));
+            }
+            inner.removeFromTop(1);
+            auto subTitleRow = inner.removeFromTop(13);
+            inner.removeFromTop(2);
 
-        const int fixedCount = static_cast<int>(fixedStrips.size());
+            auto chArea = inner.removeFromBottom(20);
+            clickChannelBox_.setBounds(chArea);
+            inner.removeFromBottom(3);
+            auto msRow = inner.removeFromBottom(18);
+            {
+                const int halfW = std::max(14, (msRow.getWidth() - 3) / 2);
+                clickMuteButton_.setBounds(msRow.removeFromLeft(halfW));
+                msRow.removeFromLeft(3);
+                clickSoloButton_.setBounds(msRow);
+            }
+            inner.removeFromBottom(3);
+
+            struct SubFader {
+                juce::Label* subLabel;
+                juce::Slider* slider;
+            };
+            std::vector<SubFader> subs;
+            subs.push_back({ &quarterClickSubLabel_, &clickSlider_ });
+            if (showEighths) subs.push_back({ &eighthClickLabel_, &eighthClickSlider_ });
+            if (showSixteenths) subs.push_back({ &sixteenthClickLabel_, &sixteenthClickSlider_ });
+
+            const int nSub = static_cast<int>(subs.size());
+            const int subGap = (nSub > 1) ? 2 : 0;
+            const int availSubW = std::max(1, inner.getWidth() - subGap * (nSub - 1));
+            const int colW = availSubW / nSub;
+            const int remSub = availSubW - colW * nSub;
+
+            for (int i = 0; i < nSub; ++i) {
+                const int w = colW + (i < remSub ? 1 : 0);
+                auto lblCell = (i == nSub - 1) ? subTitleRow : subTitleRow.removeFromLeft(w);
+                auto slCell = (i == nSub - 1) ? inner : inner.removeFromLeft(w);
+                if (i < nSub - 1) {
+                    subTitleRow.removeFromLeft(subGap);
+                    inner.removeFromLeft(subGap);
+                }
+
+                auto* lbl = subs[static_cast<size_t>(i)].subLabel;
+                lbl->setBounds(lblCell);
+                lbl->setBorderSize(juce::BorderSize<int>(0, 1, 0, 1));
+                lbl->setMinimumHorizontalScale(1.0f);
+                lbl->setJustificationType(juce::Justification::centred);
+                lbl->setColour(juce::Label::textColourId, AppTheme::textMuted.brighter(0.25f));
+                lbl->setFont(AppTheme::fitFontToWidth(lbl->getText(),
+                                                      static_cast<float>(std::max(1, lblCell.getWidth() - 2)),
+                                                      9.5f,
+                                                      7.0f,
+                                                      true));
+                subs[static_cast<size_t>(i)].slider->setBounds(slCell);
+            }
+        };
+
+        const int fixedCount = 3; // Master, Click (unified Quart / 8th / 16th), Guide
         const int stripGap = drawerOpen ? 4 : 6;
         const int meterChannels = std::max(2, lastDeviceChannelCount_);
         const int totalW = area.getWidth();
@@ -4576,42 +4638,81 @@ void TransportComponent::resized() {
         fadersAndMetersBounds_ = leftBlock;
         auto mixerArea = leftBlock;
         faderStripBounds_.clear();
-        faderStripBounds_.reserve(fixedStrips.size());
+        faderStripBounds_.reserve(fixedCount);
 
         const int trackCount = hasTrackStrips ? static_cast<int>(trackStrips_.size()) : 0;
-        const int totalStrips = std::max(1, fixedCount + trackCount);
+        const int totalStrips = fixedCount + trackCount;
         const int availForStrips = std::max(0, mixerArea.getWidth() - stripGap * (totalStrips - 1));
         const int minStripW = hasTrackStrips ? 48 : 36;
+
+        const int numClickFaders = 1 + (showEighths ? 1 : 0) + (showSixteenths ? 1 : 0);
+        constexpr int kMinSubFaderW = 36;
+        const int minClickBoxW = (numClickFaders == 1)
+                                     ? minStripW
+                                     : std::max(minStripW, 6 + numClickFaders * kMinSubFaderW + (numClickFaders - 1) * 2);
+
         const int evenW = availForStrips / totalStrips;
-        const bool needsScroll = hasTrackStrips && (evenW < minStripW);
-        const int equalStripW = needsScroll ? minStripW : std::max(minStripW, evenW);
-        const int remainderPx = needsScroll ? 0 : std::max(0, availForStrips - equalStripW * totalStrips);
+        int masterW = 0;
+        int clickBoxW = 0;
+        int guideW = 0;
+        int trackStripW = 0;
+        int trackRemPx = 0;
 
-        if (!hasTrackStrips) {
-            for (int i = 0; i < fixedCount; ++i) {
-                const int w = equalStripW + (i < remainderPx ? 1 : 0);
-                auto rect = (i == fixedCount - 1) ? mixerArea : mixerArea.removeFromLeft(w);
-                if (i < fixedCount - 1) mixerArea.removeFromLeft(stripGap);
-                faderStripBounds_.push_back(rect);
-                const auto& def = fixedStrips[static_cast<size_t>(i)];
-                layoutBaseStrip(rect, *def.label, def.chBox, def.muteBtn, def.soloBtn, *def.slider);
-            }
+        if (evenW >= minClickBoxW) {
+            // All fader boxes (Master, Click, Guide, and Tracks) share the exact same width
+            const int baseW = std::max(minStripW, evenW);
+            const int totalRem = std::max(0, availForStrips - baseW * totalStrips);
+            masterW = baseW + (0 < totalRem ? 1 : 0);
+            clickBoxW = baseW + (1 < totalRem ? 1 : 0);
+            guideW = baseW + (2 < totalRem ? 1 : 0);
+            trackStripW = baseW;
+            trackRemPx = std::max(0, totalRem - 3);
         } else {
-            for (int i = 0; i < fixedCount; ++i) {
-                const int w = equalStripW + (i < remainderPx ? 1 : 0);
-                auto rect = mixerArea.removeFromLeft(w);
-                mixerArea.removeFromLeft(stripGap);
-                faderStripBounds_.push_back(rect);
-                const auto& def = fixedStrips[static_cast<size_t>(i)];
-                layoutBaseStrip(rect, *def.label, def.chBox, def.muteBtn, def.soloBtn, *def.slider);
-            }
+            // Only widen Click box when its 2-3 sub-faders physically cannot fit in evenW
+            clickBoxW = hasTrackStrips
+                            ? minClickBoxW
+                            : std::min(minClickBoxW, std::max(minStripW, availForStrips - (fixedCount - 1) * minStripW));
+            const int otherCount = std::max(1, totalStrips - 1);
+            const int otherAvail = std::max(0, availForStrips - clickBoxW);
+            const int otherEvenW = otherAvail / otherCount;
+            const bool needsScroll = hasTrackStrips && (otherEvenW < minStripW);
+            const int otherBaseW = needsScroll ? minStripW : std::max(minStripW, otherEvenW);
+            const int otherRem = needsScroll ? 0 : std::max(0, otherAvail - otherBaseW * otherCount);
+            masterW = otherBaseW + (0 < otherRem ? 1 : 0);
+            guideW = otherBaseW + (1 < otherRem ? 1 : 0);
+            trackStripW = otherBaseW;
+            trackRemPx = std::max(0, otherRem - 2);
+        }
 
+        // 1. Master strip
+        {
+            auto rect = mixerArea.removeFromLeft(masterW);
+            mixerArea.removeFromLeft(stripGap);
+            faderStripBounds_.push_back(rect);
+            layoutBaseStrip(rect, masterLabel_, nullptr, nullptr, nullptr, masterSlider_);
+        }
+        // 2. Unified Click strip (Quart + optional 8th & 16th)
+        {
+            auto rect = mixerArea.removeFromLeft(clickBoxW);
+            mixerArea.removeFromLeft(stripGap);
+            faderStripBounds_.push_back(rect);
+            layoutClickStrip(rect);
+        }
+        // 3. Guide strip
+        {
+            auto rect = hasTrackStrips ? mixerArea.removeFromLeft(guideW) : mixerArea;
+            if (hasTrackStrips) mixerArea.removeFromLeft(stripGap);
+            faderStripBounds_.push_back(rect);
+            layoutBaseStrip(rect, guideLabel_, &guideChannelBox_, &guideMuteButton_, &guideSoloButton_, guideSlider_);
+        }
+
+        if (hasTrackStrips) {
             trackStripsViewport_.setBounds(mixerArea);
             layoutTrackStrips(mixerArea.getWidth(),
                               mixerArea.getHeight(),
                               stripGap,
-                              equalStripW,
-                              std::max(0, remainderPx - fixedCount));
+                              trackStripW,
+                              trackRemPx);
         }
         return;
     }

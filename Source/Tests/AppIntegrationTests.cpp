@@ -5072,6 +5072,30 @@ void testAmbientPadDualRightDrawerAndStoppedAudio() {
         pad.setFollowSongKey(true, false);
         require(pad.getActiveKeyName() == "Eb", "Re-enabling Follow Song Key crossfades back to active song key");
 
+        // Verify unified Click strip holds Quart, 8th, and 16th inside a single fader box
+        // matching Master width when room allows, and only widening when sub-faders cannot fit
+        transport.setActiveRightDrawer(TransportComponent::RightDrawerTab::None, false);
+        transport.syncClickSubdivisions(std::nullopt, true, true, 0.8f, 0.7f, true);
+        transport.resized();
+        {
+            const auto masterBox = transport.getMasterStripBounds();
+            const auto clickBox = transport.getClickStripBounds();
+            require(std::abs(clickBox.getWidth() - masterBox.getWidth()) <= 1,
+                    "Unified Click box matches Master box width when space permits (even with Quart+8th+16th)");
+            require(clickBox.contains(transport.getClickSliderBounds()) &&
+                        clickBox.contains(transport.getEighthClickSliderBounds()) &&
+                        clickBox.contains(transport.getSixteenthClickSliderBounds()),
+                    "Quart, 8th, and 16th sliders all sit inside the single Click fader box");
+            require(transport.getClickSliderBounds().getRight() <= transport.getEighthClickSliderBounds().getX() &&
+                        transport.getEighthClickSliderBounds().getRight() <= transport.getSixteenthClickSliderBounds().getX(),
+                    "Quart, 8th, and 16th sliders sit side-by-side without overlapping");
+            require(transport.getMasterSliderBounds().getY() == transport.getClickSliderBounds().getY() &&
+                        transport.getMasterSliderBounds().getHeight() == transport.getClickSliderBounds().getHeight() &&
+                        transport.getGuideSliderBounds().getY() == transport.getClickSliderBounds().getY() &&
+                        transport.getGuideSliderBounds().getHeight() == transport.getClickSliderBounds().getHeight(),
+                    "Master, Click, and Guide fader tracks align horizontally so dB dashes are level across all faders");
+        }
+
         // Paint all 4 drawer states (Pads, Lyrics, Meters, Collapsed) + verify channel-adaptive Meters width
         require(OutputMeterComponent::getPreferredDrawerWidth(2) < OutputMeterComponent::getPreferredDrawerWidth(8),
                 "Meters drawer widens for 8 channels vs 2 channels");

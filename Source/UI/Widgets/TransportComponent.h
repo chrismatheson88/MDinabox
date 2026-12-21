@@ -99,6 +99,13 @@ public:
     std::string getTimeSignatureTooltip() { return timeSigBox_.getTooltip().toStdString(); }
     bool isEighthsFaderVisible() const { return eighthClickSlider_.isVisible(); }
     bool isSixteenthsFaderVisible() const { return sixteenthClickSlider_.isVisible(); }
+    juce::Rectangle<int> getMasterStripBounds() const { return faderStripBounds_.size() >= 1 ? faderStripBounds_[0] : juce::Rectangle<int>{}; }
+    juce::Rectangle<int> getClickStripBounds() const { return faderStripBounds_.size() >= 2 ? faderStripBounds_[1] : juce::Rectangle<int>{}; }
+    juce::Rectangle<int> getMasterSliderBounds() const { return masterSlider_.getBounds(); }
+    juce::Rectangle<int> getClickSliderBounds() const { return clickSlider_.getBounds(); }
+    juce::Rectangle<int> getGuideSliderBounds() const { return guideSlider_.getBounds(); }
+    juce::Rectangle<int> getEighthClickSliderBounds() const { return eighthClickSlider_.getBounds(); }
+    juce::Rectangle<int> getSixteenthClickSliderBounds() const { return sixteenthClickSlider_.getBounds(); }
     bool isEighthsToggleOn() const { return eighthsToggle_.getToggleState(); }
     bool isSixteenthsToggleOn() const { return sixteenthsToggle_.getToggleState(); }
     const NowNextBannerInfo& getNowNextBanner() const { return nowNextBanner_; }
@@ -273,6 +280,7 @@ private:
 
     ConsoleFaderSlider clickSlider_;
     juce::Label clickLabel_{{}, "Click"};
+    juce::Label quarterClickSubLabel_{{}, "Quart"};
     juce::TextButton clickMuteButton_{"M"};
     juce::TextButton clickSoloButton_{"S"};
     bool clickMuted_ = false;
@@ -280,10 +288,10 @@ private:
     juce::ComboBox clickChannelBox_;
 
     ConsoleFaderSlider eighthClickSlider_;
-    juce::Label eighthClickLabel_{{}, "8th Click"};
+    juce::Label eighthClickLabel_{{}, "8th"};
 
     ConsoleFaderSlider sixteenthClickSlider_;
-    juce::Label sixteenthClickLabel_{{}, "16th Click"};
+    juce::Label sixteenthClickLabel_{{}, "16th"};
 
     ConsoleFaderSlider guideSlider_;
     juce::Label guideLabel_{{}, "Guide"};
