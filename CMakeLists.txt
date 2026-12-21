@@ -56,7 +56,12 @@ add_library(MDinaboxData STATIC
     Source/Models/MidiBinding.h
     Source/Models/StageViewPreset.h
     Source/Database/DatabaseService.h
+    Source/Database/SqliteStatementGuard.h
     Source/Database/DatabaseService.cpp
+    Source/Database/DatabaseSchema.cpp
+    Source/Database/DatabaseSongs.cpp
+    Source/Database/DatabaseRouting.cpp
+    Source/Database/DatabaseSetlists.cpp
 )
 target_link_libraries(MDinaboxData PUBLIC SQLite3::SQLite3)
 
