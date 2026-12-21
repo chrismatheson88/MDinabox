@@ -78,6 +78,11 @@ add_library(MDinaboxAppCore STATIC
     Source/Common/MacSleepAssertion.mm
     Source/Audio/AudioEngine.h
     Source/Audio/AudioEngine.cpp
+    Source/Audio/AudioEngineDevice.cpp
+    Source/Audio/AudioEngineGuideAndTts.cpp
+    Source/Audio/AudioEngineLoader.cpp
+    Source/Audio/AudioEngineNavigation.cpp
+    Source/Audio/AudioEngineAmbientPad.cpp
     Source/Audio/StreamingAudioTrack.h
     Source/Audio/StreamingAudioTrack.cpp
     Source/Audio/Metronome.h
@@ -160,6 +165,7 @@ target_include_directories(MDinaboxAppCore PUBLIC
 if(NOT MSVC)
     set_source_files_properties(
         Source/Audio/AudioEngine.cpp
+        Source/Audio/AudioEngineAmbientPad.cpp
         Source/Audio/StreamingAudioTrack.cpp
         Source/Audio/Metronome.cpp
         PROPERTIES COMPILE_OPTIONS "-O3"
