@@ -291,7 +291,7 @@ public:
 
     void paintListBoxItem(int rowNumber, juce::Graphics& g, int width, int height, bool) override {
         if (items_.empty()) {
-            g.setFont(juce::Font(11.5f, juce::Font::italic));
+            g.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::italic)));
             g.setColour(AppTheme::textMuted);
             g.drawText("No matching songs", 8, 0, width - 16, height, juce::Justification::centredLeft, true);
             return;
@@ -305,7 +305,7 @@ public:
         }
 
         const auto& item = items_[static_cast<size_t>(rowNumber)];
-        g.setFont(juce::Font(12.0f, isHighlighted ? juce::Font::bold : juce::Font::plain));
+        g.setFont(juce::Font(juce::FontOptions(12.0f, isHighlighted ? juce::Font::bold : juce::Font::plain)));
         g.setColour(isHighlighted ? juce::Colours::white : AppTheme::textLight);
         g.drawText(item.displayLabel, 8, 0, width - 16, height, juce::Justification::centredLeft, true);
     }
@@ -497,15 +497,15 @@ public:
 
         if (subtitle.isNotEmpty()) {
             auto titleArea = content.removeFromTop(17);
-            g.setFont(juce::Font(12.5f, item.isTicked ? juce::Font::bold : juce::Font::plain));
+            g.setFont(juce::Font(juce::FontOptions(12.5f, item.isTicked ? juce::Font::bold : juce::Font::plain)));
             g.setColour(isHighlighted ? juce::Colours::white : AppTheme::textLight);
             g.drawText(item.text, titleArea, juce::Justification::centredLeft, true);
 
-            g.setFont(juce::Font(10.0f, juce::Font::plain));
+            g.setFont(juce::Font(juce::FontOptions(10.0f, juce::Font::plain)));
             g.setColour(isHighlighted ? AppTheme::textLight.withAlpha(0.72f) : AppTheme::textMuted);
             g.drawText(subtitle, content, juce::Justification::centredLeft, true);
         } else {
-            g.setFont(juce::Font(12.5f, item.isTicked ? juce::Font::bold : juce::Font::plain));
+            g.setFont(juce::Font(juce::FontOptions(12.5f, item.isTicked ? juce::Font::bold : juce::Font::plain)));
             g.setColour(isHighlighted ? juce::Colours::white : AppTheme::textLight);
             g.drawText(item.text, content, juce::Justification::centredLeft, true);
         }
@@ -523,7 +523,7 @@ OpenSetView::OpenSetView(DatabaseService& db, AudioEngine& audioEngine)
     setOpaque(true);
 
     // Left sidebar set controls (Setlist picker, Date, Time, New/Delete)
-    setSelectLabel_.setFont(juce::Font(12.0f, juce::Font::bold));
+    setSelectLabel_.setFont(juce::Font(juce::FontOptions(12.0f, juce::Font::bold)));
     setSelectLabel_.setColour(juce::Label::textColourId, AppTheme::textLight);
     setSelectLabel_.setJustificationType(juce::Justification::centredLeft);
     setSelectLabel_.setBorderSize(juce::BorderSize<int>(0, 0, 0, 4));
@@ -1164,7 +1164,7 @@ void OpenSetView::paintListBoxItem(int rowNumber, juce::Graphics& g, int width, 
     }
 
     // Order number
-    g.setFont(juce::Font(11.5f, juce::Font::bold));
+    g.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::bold)));
     g.setColour(AppTheme::primaryBlue);
     g.drawText(juce::String(rowNumber + 1) + ".", 11, 4, 18, 16, juce::Justification::centredLeft);
 
@@ -1202,8 +1202,8 @@ void OpenSetView::paintListBoxItem(int rowNumber, juce::Graphics& g, int width, 
     }
     int titleW = contentW;
     if (transBadge.isNotEmpty()) {
-        juce::Font tagFont(9.5f, juce::Font::bold);
-        const int tagW = tagFont.getStringWidth(transBadge) + 10;
+        const juce::Font tagFont(juce::FontOptions(9.5f, juce::Font::bold));
+        const int tagW = juce::GlyphArrangement::getStringWidthInt(tagFont, transBadge) + 10;
         juce::Rectangle<float> tagRect(static_cast<float>(contentX + contentW - tagW), 4.0f,
                                        static_cast<float>(tagW), 15.0f);
         const juce::Colour tagCol(0xff38bdf8);
@@ -1216,7 +1216,7 @@ void OpenSetView::paintListBoxItem(int rowNumber, juce::Graphics& g, int width, 
         g.drawText(transBadge, tagRect, juce::Justification::centred, false);
         titleW = std::max(0, contentW - tagW - 6);
     }
-    g.setFont(juce::Font(12.5f, juce::Font::bold));
+    g.setFont(juce::Font(juce::FontOptions(12.5f, juce::Font::bold)));
     g.setColour(AppTheme::textLight);
     g.drawFittedText(titleDisplay, contentX, 4, titleW, 30, juce::Justification::topLeft, 2, 1.0f);
 
@@ -1229,15 +1229,15 @@ void OpenSetView::paintListBoxItem(int rowNumber, juce::Graphics& g, int width, 
     } else {
         g.setColour(AppTheme::textMuted);
     }
-    juce::Font detailsFont(10.0f, juce::Font::bold);
+    const juce::Font detailsFont(juce::FontOptions(10.0f, juce::Font::bold));
     g.setFont(detailsFont);
-    const int detailsW = std::min(contentW, detailsFont.getStringWidth(details) + 4);
+    const int detailsW = std::min(contentW, juce::GlyphArrangement::getStringWidthInt(detailsFont, details) + 4);
     g.drawText(details, contentX + contentW - detailsW, bottomRowY, detailsW, 14, juce::Justification::centredRight, true);
 
     // Artist (bottom left, remaining space)
     const int artistW = contentW - detailsW - 4;
     if (artistW > 20 && !songArtist.empty()) {
-        g.setFont(juce::Font(10.5f, juce::Font::plain));
+        g.setFont(juce::Font(juce::FontOptions(10.5f, juce::Font::plain)));
         g.setColour(AppTheme::textMuted);
         g.drawText(songArtist, contentX, bottomRowY, artistW, 14, juce::Justification::centredLeft, true);
     }

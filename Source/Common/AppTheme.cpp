@@ -471,7 +471,7 @@ void AppTheme::drawTableHeaderColumn(juce::Graphics& g, juce::TableHeaderCompone
     g.drawVerticalLine(width - 1, 0.0f, static_cast<float>(height));
 
     g.setColour(textMuted);
-    g.setFont(juce::Font(12.0f, juce::Font::bold));
+    g.setFont(juce::Font(juce::FontOptions(12.0f, juce::Font::bold)));
     g.drawText(columnName, area.reduced(6, 0), juce::Justification::centredLeft, true);
 }
 

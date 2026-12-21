@@ -303,7 +303,7 @@ LibraryView::LibraryView(DatabaseService& db, AudioEngine& audioEngine)
     notesEditor_.setReturnKeyStartsNewLine(true);
 
     // Chord Sheets (ChordPro) row
-    chordSheetLabel_.setFont(juce::Font(12.0f, juce::Font::bold));
+    chordSheetLabel_.setFont(juce::Font(juce::FontOptions(12.0f, juce::Font::bold)));
     chordSheetLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
     addAndMakeVisible(chordSheetLabel_);
 
@@ -346,7 +346,7 @@ LibraryView::LibraryView(DatabaseService& db, AudioEngine& audioEngine)
     addAndMakeVisible(removeChordSheetButton_);
 
     // Key ComboBox
-    keyLabel_.setFont(juce::Font(12.0f, juce::Font::bold));
+    keyLabel_.setFont(juce::Font(juce::FontOptions(12.0f, juce::Font::bold)));
     keyLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
     addAndMakeVisible(keyLabel_);
 
@@ -365,7 +365,7 @@ LibraryView::LibraryView(DatabaseService& db, AudioEngine& audioEngine)
     addAndMakeVisible(keyBox_);
 
     // Time Signature ComboBox
-    timeSigLabel_.setFont(juce::Font(12.0f, juce::Font::bold));
+    timeSigLabel_.setFont(juce::Font(juce::FontOptions(12.0f, juce::Font::bold)));
     timeSigLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
     addAndMakeVisible(timeSigLabel_);
 
@@ -383,7 +383,7 @@ LibraryView::LibraryView(DatabaseService& db, AudioEngine& audioEngine)
     addAndMakeVisible(timeSigBox_);
 
     // Arrangements header & controls
-    attachmentHeader_.setFont(juce::Font(14.0f, juce::Font::bold));
+    attachmentHeader_.setFont(juce::Font(juce::FontOptions(14.0f, juce::Font::bold)));
     attachmentHeader_.setColour(juce::Label::textColourId, AppTheme::textLight);
     addAndMakeVisible(attachmentHeader_);
 
@@ -428,7 +428,7 @@ LibraryView::LibraryView(DatabaseService& db, AudioEngine& audioEngine)
     attachmentWarningBox_.setReadOnly(true);
     attachmentWarningBox_.setScrollbarsShown(true);
     attachmentWarningBox_.setCaretVisible(false);
-    attachmentWarningBox_.setFont(juce::Font(11.5f, juce::Font::plain));
+    attachmentWarningBox_.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::plain)));
     attachmentWarningBox_.setColour(juce::TextEditor::textColourId, AppTheme::warningAmber);
     attachmentWarningBox_.setColour(juce::TextEditor::backgroundColourId, AppTheme::warningAmber.withAlpha(0.10f));
     attachmentWarningBox_.setColour(juce::TextEditor::outlineColourId, AppTheme::warningAmber.withAlpha(0.55f));
@@ -633,7 +633,7 @@ void LibraryView::paintListBoxItem(int rowNumber, juce::Graphics& g, int width, 
     const int actionRightMargin = 29; // space for right-edge '+' add-to-set button
     const int titleRightMargin = actionRightMargin + (hasChart ? 50 : 4);
 
-    g.setFont(juce::Font(13.0f, juce::Font::bold));
+    g.setFont(juce::Font(juce::FontOptions(13.0f, juce::Font::bold)));
     g.setColour(AppTheme::textLight);
     g.drawText(s.title, 12, 4, std::max(40, width - 12 - titleRightMargin), 16, juce::Justification::centredLeft, true);
 
@@ -643,12 +643,12 @@ void LibraryView::paintListBoxItem(int rowNumber, juce::Graphics& g, int width, 
         g.fillRoundedRectangle(pill, 4.0f);
         g.setColour(AppTheme::primaryBlue.withAlpha(0.75f));
         g.drawRoundedRectangle(pill, 4.0f, 1.0f);
-        g.setFont(juce::Font(9.5f, juce::Font::bold));
+        g.setFont(juce::Font(juce::FontOptions(9.5f, juce::Font::bold)));
         g.setColour(AppTheme::primaryBlue.brighter(0.55f));
         g.drawText("CHART", pill.toNearestInt(), juce::Justification::centred, false);
     }
 
-    g.setFont(juce::Font(11.0f, juce::Font::plain));
+    g.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::plain)));
     g.setColour(AppTheme::textMuted);
     juce::String subtitle = juce::String(s.artist) + " (" + juce::String(s.tempo) + " BPM, " + juce::String(s.key) + ", " + juce::String(s.timeSignature) + ")";
     g.drawText(subtitle, 12, 20, std::max(40, width - 12 - actionRightMargin - 4), 14, juce::Justification::centredLeft, true);
@@ -1044,7 +1044,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
               onConfirm_(std::move(onConfirm)) {
             sortAndReindexTempoPoints();
             auto setupLbl = [this](juce::Label& l) {
-                l.setFont(juce::Font(12.0f, juce::Font::bold));
+                l.setFont(juce::Font(juce::FontOptions(12.0f, juce::Font::bold)));
                 l.setColour(juce::Label::textColourId, AppTheme::textLight);
                 addAndMakeVisible(l);
             };
@@ -1231,7 +1231,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
             statusBox_.setReadOnly(true);
             statusBox_.setScrollbarsShown(true);
             statusBox_.setCaretVisible(false);
-            statusBox_.setFont(juce::Font(11.5f, juce::Font::plain));
+            statusBox_.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::plain)));
             addAndMakeVisible(statusBox_);
             restoreDefaultTrackStatusAndWaveform();
 
@@ -1245,13 +1245,13 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
             anchorTabButton_.onClick = [this]() { setActiveTab(2); };
             addAndMakeVisible(anchorTabButton_);
 
-            summaryLabel_.setFont(juce::Font(11.5f, juce::Font::bold));
+            summaryLabel_.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::bold)));
             summaryLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
             summaryLabel_.setJustificationType(juce::Justification::centredRight);
             addAndMakeVisible(summaryLabel_);
 
             auto setupColHdr = [this](juce::Label& l, juce::Justification just) {
-                l.setFont(juce::Font(11.0f, juce::Font::bold));
+                l.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::bold)));
                 l.setColour(juce::Label::textColourId, AppTheme::textMuted);
                 l.setJustificationType(just);
                 addAndMakeVisible(l);
@@ -1294,16 +1294,16 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
             };
             addAndMakeVisible(anchorWaveform_.get());
 
-            anchorHintLabel_.setFont(juce::Font(10.5f, juce::Font::italic));
+            anchorHintLabel_.setFont(juce::Font(juce::FontOptions(10.5f, juce::Font::italic)));
             anchorHintLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted.withAlpha(0.85f));
             anchorHintLabel_.setJustificationType(juce::Justification::centredLeft);
             addAndMakeVisible(anchorHintLabel_);
 
-            sectionErrorLabel_.setFont(juce::Font(11.0f, juce::Font::plain));
+            sectionErrorLabel_.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::plain)));
             sectionErrorLabel_.setColour(juce::Label::textColourId, AppTheme::dangerRed);
             addAndMakeVisible(sectionErrorLabel_);
 
-            tempoStatusLabel_.setFont(juce::Font(11.0f, juce::Font::plain));
+            tempoStatusLabel_.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::plain)));
             tempoStatusLabel_.setColour(juce::Label::textColourId, AppTheme::dangerRed);
             addAndMakeVisible(tempoStatusLabel_);
 
@@ -1333,7 +1333,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
             importChordProButton_.onClick = [this]() { handleImportSectionsFromChordPro(); };
             addAndMakeVisible(importChordProButton_);
 
-            sectionHintLabel_.setFont(juce::Font(11.0f, juce::Font::italic));
+            sectionHintLabel_.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::italic)));
             sectionHintLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted.withAlpha(0.8f));
             sectionHintLabel_.setJustificationType(juce::Justification::centredRight);
             addAndMakeVisible(sectionHintLabel_);
@@ -1369,7 +1369,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
             };
             addAndMakeVisible(clearTempoButton_);
 
-            tempoHintLabel_.setFont(juce::Font(11.0f, juce::Font::italic));
+            tempoHintLabel_.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::italic)));
             tempoHintLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted.withAlpha(0.8f));
             tempoHintLabel_.setJustificationType(juce::Justification::centredRight);
             addAndMakeVisible(tempoHintLabel_);
@@ -1773,7 +1773,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
 
             void paintListBoxItem(int rowNumber, juce::Graphics& g, int width, int height, bool) override {
                 if (items_.empty()) {
-                    g.setFont(juce::Font(11.5f, juce::Font::italic));
+                    g.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::italic)));
                     g.setColour(AppTheme::textMuted);
                     g.drawText("No matching sections", 8, 0, width - 16, height, juce::Justification::centredLeft, true);
                     return;
@@ -1786,7 +1786,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
                     g.fillRect(0, 0, width, height);
                 }
 
-                g.setFont(juce::Font(12.0f, isHighlighted ? juce::Font::bold : juce::Font::plain));
+                g.setFont(juce::Font(juce::FontOptions(12.0f, isHighlighted ? juce::Font::bold : juce::Font::plain)));
                 g.setColour(isHighlighted ? juce::Colours::white : AppTheme::textLight);
                 g.drawText(items_[static_cast<size_t>(rowNumber)], 8, 0, width - 16, height,
                            juce::Justification::centredLeft, true);
@@ -1938,7 +1938,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
                 barsDownBtn_.onClick = [this]() { stepBars(-1); };
                 addAndMakeVisible(barsDownBtn_);
 
-                barsUnitLabel_.setFont(juce::Font(11.0f, juce::Font::plain));
+                barsUnitLabel_.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::plain)));
                 barsUnitLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
                 barsUnitLabel_.setJustificationType(juce::Justification::centredLeft);
                 addAndMakeVisible(barsUnitLabel_);
@@ -2339,7 +2339,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
                         g.fillEllipse(8.0f, dy, 2.0f, 2.0f);
                     }
 
-                    g.setFont(juce::Font(12.0f, juce::Font::bold));
+                    g.setFont(juce::Font(juce::FontOptions(12.0f, juce::Font::bold)));
                     g.setColour(isEditingThis ? AppTheme::accentGreen : AppTheme::primaryBlue);
                     g.drawText(juce::String(i + 1) + ".", 16, y, 24, kRowHeight, juce::Justification::centredLeft);
 
@@ -2355,7 +2355,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
                         const int dirColX = textRegionX + nameColW + splitGap;
                         const int dirColW = std::max(40, textRegionW - nameColW - splitGap);
 
-                        g.setFont(juce::Font(12.5f, juce::Font::bold));
+                        g.setFont(juce::Font(juce::FontOptions(12.5f, juce::Font::bold)));
                         const juce::Colour nameCol = sec.isPreSongSection()
                                                          ? AppTheme::tabLiveAccent.brighter(0.30f)
                                                          : (sec.isCountSection() ? AppTheme::warningAmber : AppTheme::textLight);
@@ -2392,7 +2392,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
                             g.setColour(midiCol.brighter(0.25f));
                             g.drawText(parsedMidi.shortBadge(), mPill, juce::Justification::centred, true);
                         } else {
-                            g.setFont(juce::Font(11.5f, juce::Font::plain));
+                            g.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::plain)));
                             g.setColour(AppTheme::textMuted.withAlpha(0.35f));
                             g.drawText(juce::String::fromUTF8("\xE2\x80\x94"), midiColX, y, midiColW, kRowHeight,
                                        juce::Justification::centred, false);
@@ -2423,7 +2423,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
                             g.fillRoundedRectangle(pill, 4.0f);
                             g.setColour(badgeCol.withAlpha(0.75f));
                             g.drawRoundedRectangle(pill, 4.0f, 1.0f);
-                            g.setFont(juce::Font(10.5f, juce::Font::bold));
+                            g.setFont(juce::Font(juce::FontOptions(10.5f, juce::Font::bold)));
                             g.setColour(badgeCol.brighter(0.2f));
                             g.drawText(badgeTxt, pill, juce::Justification::centred, false);
                         } else if (hasExplicitChange) {
@@ -2442,12 +2442,12 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
                                 inheritTxt += "Qtr";
                                 inheritCol = AppTheme::textMuted;
                             }
-                            g.setFont(juce::Font(10.0f, juce::Font::plain));
+                            g.setFont(juce::Font(juce::FontOptions(10.0f, juce::Font::plain)));
                             g.setColour(inheritCol.withAlpha(0.58f));
                             g.drawText(inheritTxt, clickColX, y, clickColW, kRowHeight,
                                        juce::Justification::centred, false);
                         } else {
-                            g.setFont(juce::Font(11.5f, juce::Font::plain));
+                            g.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::plain)));
                             g.setColour(AppTheme::textMuted.withAlpha(0.45f));
                             g.drawText(juce::String::fromUTF8("\xE2\x80\x94"), clickColX, y, clickColW, kRowHeight,
                                        juce::Justification::centred, false);
@@ -2455,7 +2455,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
 
                         juce::String barInfo = juce::String(len) + (len == 1 ? " bar" : " bars") +
                                                "  (Bars " + juce::String(startBar) + "-" + juce::String(endBar) + ")";
-                        g.setFont(juce::Font(11.5f, juce::Font::plain));
+                        g.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::plain)));
                         g.setColour(AppTheme::textMuted);
                         g.drawText(barInfo, w - 172, y, 162, kRowHeight, juce::Justification::centredRight, true);
                     }
@@ -2471,11 +2471,11 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
                 const bool editorAtBottom = (owner_.editingRow_ < 0 || owner_.editingRow_ >= n);
                 g.setColour(AppTheme::primaryBlue.withAlpha(editorAtBottom ? 0.08f : 0.04f));
                 g.fillRect(0, nextY, w, kRowHeight);
-                g.setFont(juce::Font(12.0f, juce::Font::bold));
+                g.setFont(juce::Font(juce::FontOptions(12.0f, juce::Font::bold)));
                 g.setColour(AppTheme::primaryBlue.brighter(0.2f));
                 g.drawText(juce::String(n + 1) + ".", 16, nextY, 24, kRowHeight, juce::Justification::centredLeft);
                 if (!editorAtBottom) {
-                    g.setFont(juce::Font(11.5f, juce::Font::italic));
+                    g.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::italic)));
                     g.setColour(AppTheme::textMuted.withAlpha(0.8f));
                     g.drawText("Click here to add a new section...", 42, nextY, w - 52, kRowHeight,
                                juce::Justification::centredLeft, true);
@@ -2634,7 +2634,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
         public:
             explicit TempoRowsContainer(ArrangementDialogContent& owner) : owner_(owner) {
                 auto setupTinyLbl = [this](juce::Label& l) {
-                    l.setFont(juce::Font(11.0f, juce::Font::plain));
+                    l.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::plain)));
                     l.setColour(juce::Label::textColourId, AppTheme::textMuted);
                     l.setJustificationType(juce::Justification::centredRight);
                     addAndMakeVisible(l);
@@ -2702,7 +2702,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
                 };
                 addAndMakeVisible(rampBarsEd_);
 
-                barsUnitLbl_.setFont(juce::Font(11.0f, juce::Font::plain));
+                barsUnitLbl_.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::plain)));
                 barsUnitLbl_.setColour(juce::Label::textColourId, AppTheme::textMuted);
                 barsUnitLbl_.setJustificationType(juce::Justification::centredLeft);
                 addAndMakeVisible(barsUnitLbl_);
@@ -2883,23 +2883,23 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
                         g.fillRect(0, y, w, kRowHeight);
                     }
 
-                    g.setFont(juce::Font(12.0f, juce::Font::bold));
+                    g.setFont(juce::Font(juce::FontOptions(12.0f, juce::Font::bold)));
                     g.setColour(isEditingThis ? AppTheme::accentGreen : AppTheme::primaryBlue);
                     g.drawText(juce::String(i + 1) + ".", 8, y, 26, kRowHeight, juce::Justification::centredLeft);
 
                     if (!isEditingThis) {
                         juce::String posText = "Bar " + juce::String(pt.bar) + ", Beat " + formatCleanDecimal(pt.beat);
-                        g.setFont(juce::Font(12.0f, juce::Font::bold));
+                        g.setFont(juce::Font(juce::FontOptions(12.0f, juce::Font::bold)));
                         g.setColour(AppTheme::textLight);
                         g.drawText(posText, 34, y, 134, kRowHeight, juce::Justification::centredLeft, true);
 
                         if (pt.hasTempoChange()) {
                             juce::String bpmText = juce::String::fromUTF8("\xE2\x86\x92 ") + formatCleanDecimal(pt.bpm) + " BPM";
-                            g.setFont(juce::Font(12.0f, juce::Font::bold));
+                            g.setFont(juce::Font(juce::FontOptions(12.0f, juce::Font::bold)));
                             g.setColour(AppTheme::warningAmber);
                             g.drawText(bpmText, 168, y, 102, kRowHeight, juce::Justification::centredLeft, true);
                         } else {
-                            g.setFont(juce::Font(12.0f, juce::Font::plain));
+                            g.setFont(juce::Font(juce::FontOptions(12.0f, juce::Font::plain)));
                             g.setColour(AppTheme::textMuted.withAlpha(0.55f));
                             g.drawText(juce::String::fromUTF8("\xE2\x80\x94"), 168, y, 102, kRowHeight, juce::Justification::centredLeft, true);
                         }
@@ -2910,11 +2910,11 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
                             g.fillRoundedRectangle(pill, 4.0f);
                             g.setColour(meterAccent.withAlpha(0.75f));
                             g.drawRoundedRectangle(pill, 4.0f, 1.0f);
-                            g.setFont(juce::Font(11.5f, juce::Font::bold));
+                            g.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::bold)));
                             g.setColour(meterAccent.brighter(0.2f));
                             g.drawText(juce::String::fromUTF8(pt.timeSignature.c_str()), pill, juce::Justification::centred, true);
                         } else {
-                            g.setFont(juce::Font(12.0f, juce::Font::plain));
+                            g.setFont(juce::Font(juce::FontOptions(12.0f, juce::Font::plain)));
                             g.setColour(AppTheme::textMuted.withAlpha(0.55f));
                             g.drawText(juce::String::fromUTF8("\xE2\x80\x94"), 270, y, 72, kRowHeight, juce::Justification::centredLeft, true);
                         }
@@ -2933,7 +2933,7 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
                             transText = "Bar downbeat";
                             g.setColour(meterAccent.withAlpha(0.85f));
                         }
-                        g.setFont(juce::Font(11.5f, juce::Font::plain));
+                        g.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::plain)));
                         g.drawText(transText, 342, y, std::max(0, w - 352), kRowHeight, juce::Justification::centredRight, true);
                     }
 
@@ -2946,11 +2946,11 @@ void LibraryView::openArrangementDialog(std::optional<int> editIndex,
                 const bool editorAtBottom = (owner_.editingTempoRow_ < 0 || owner_.editingTempoRow_ >= n);
                 g.setColour(AppTheme::primaryBlue.withAlpha(editorAtBottom ? 0.08f : 0.04f));
                 g.fillRect(0, nextY, w, kRowHeight);
-                g.setFont(juce::Font(12.0f, juce::Font::bold));
+                g.setFont(juce::Font(juce::FontOptions(12.0f, juce::Font::bold)));
                 g.setColour(AppTheme::primaryBlue.brighter(0.2f));
                 g.drawText(juce::String(n + 1) + ".", 8, nextY, 26, kRowHeight, juce::Justification::centredLeft);
                 if (!editorAtBottom) {
-                    g.setFont(juce::Font(11.5f, juce::Font::italic));
+                    g.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::italic)));
                     g.setColour(AppTheme::textMuted.withAlpha(0.8f));
                     g.drawText("Click here to add a tempo or meter change...", 34, nextY, w - 44, kRowHeight,
                                juce::Justification::centredLeft, true);
@@ -4935,7 +4935,7 @@ void LibraryView::rebuildTrackWidgets() {
             g.drawRect(getLocalBounds(), 1);
 
             if (rows_.empty()) {
-                g.setFont(juce::Font(12.0f, juce::Font::plain));
+                g.setFont(juce::Font(juce::FontOptions(12.0f, juce::Font::plain)));
                 g.setColour(AppTheme::textMuted);
                 g.drawFittedText(emptyMessage_, getLocalBounds().reduced(12, 8),
                                  juce::Justification::topLeft, 4, 1.0f);
@@ -4948,7 +4948,7 @@ void LibraryView::rebuildTrackWidgets() {
                 int y = static_cast<int>(i) * rowHeight_;
                 const auto& row = rows_[i];
 
-                g.setFont(juce::Font(12.5f, juce::Font::plain));
+                g.setFont(juce::Font(juce::FontOptions(12.5f, juce::Font::plain)));
                 g.setColour(AppTheme::textLight);
                 g.drawText(row.fileName, 10, y, std::max(0, getWidth() - badgeW - 24), rowHeight_,
                            juce::Justification::centredLeft, true);
@@ -4969,7 +4969,7 @@ void LibraryView::rebuildTrackWidgets() {
                     g.setColour(badgeCol.withAlpha(0.65f));
                     g.drawRoundedRectangle(badgeRect, 4.0f, 1.0f);
 
-                    g.setFont(juce::Font(10.5f, juce::Font::bold));
+                    g.setFont(juce::Font(juce::FontOptions(10.5f, juce::Font::bold)));
                     g.setColour(row.numChannels == 2 ? AppTheme::primaryBlue.brighter(0.35f) : AppTheme::textLight);
                     g.drawText(badgeText, badgeRect, juce::Justification::centred, false);
                 }

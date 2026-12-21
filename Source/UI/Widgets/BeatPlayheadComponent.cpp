@@ -477,7 +477,7 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
 
     if (showTracksWaveform_ && isLoadingTracks_ && waveformPeaks_.empty()) {
         const float statusH = isExpanded ? 15.0f : 12.0f;
-        g.setFont(juce::Font(isExpanded ? 11.5f : 9.5f, juce::Font::bold));
+        g.setFont(juce::Font(juce::FontOptions(isExpanded ? 11.5f : 9.5f, juce::Font::bold)));
         g.setColour(AppTheme::warningAmber);
         g.drawText("LOADING TRACKS...", contentX, contentY, contentW, statusH,
                    isExpanded ? juce::Justification::centredLeft : juce::Justification::centred);
@@ -490,7 +490,7 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
         g.setColour(AppTheme::borderCol);
         g.drawRoundedRectangle(trackRect, 4.0f, 1.0f);
 
-        g.setFont(juce::Font(isExpanded ? 12.0f : 10.0f, juce::Font::plain));
+        g.setFont(juce::Font(juce::FontOptions(isExpanded ? 12.0f : 10.0f, juce::Font::plain)));
         g.setColour(AppTheme::textMuted);
         g.drawText("Decoding audio stems in background...", trackRect, juce::Justification::centred, true);
         return;
@@ -647,7 +647,7 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
     }
 
     if (!isExpanded) {
-        g.setFont(juce::Font(9.5f, juce::Font::bold));
+        g.setFont(juce::Font(juce::FontOptions(9.5f, juce::Font::bold)));
         if (showBadge) {
             g.setColour(queuedAccent);
             juce::String badgeText;
@@ -679,9 +679,9 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
         } else {
             badgeText = "START AT: BAR " + juce::String(selectedStartAudioBar_ + 1);
         }
-        juce::Font badgeFont(10.0f, juce::Font::bold);
+        juce::Font badgeFont(juce::FontOptions(10.0f, juce::Font::bold));
         g.setFont(badgeFont);
-        const float textW = badgeFont.getStringWidthFloat(badgeText);
+        const float textW = juce::GlyphArrangement::getStringWidth(badgeFont, badgeText);
         const float badgeW = std::min(contentW * 0.36f, textW + 14.0f);
         const float badgeH = waveformMode ? 18.0f : 14.0f;
         const float badgeY = waveformMode ? (contentY + 0.0f) : (contentY - 1.0f);
@@ -760,7 +760,7 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
         if (isExpanded) {
             const float secLabelY = contentY - 1.0f;
             const float secLabelH = 20.0f;
-            g.setFont(juce::Font(9.5f, juce::Font::bold));
+            g.setFont(juce::Font(juce::FontOptions(9.5f, juce::Font::bold)));
 
             if (hasPrependedCountIn) {
                 g.setColour(inPrependedCountIn ? AppTheme::warningAmber : AppTheme::textMuted.withAlpha(0.75f));
@@ -816,7 +816,7 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
                         g.drawVerticalLine(static_cast<int>(std::round(beatX)), trackY + 5.0f, trackY + trackH - 5.0f);
                     }
                     if (isExpanded && countInBeatW >= 18.0f) {
-                        g.setFont(juce::Font(isAccentBeat ? 11.0f : 9.5f, isAccentBeat ? juce::Font::bold : juce::Font::plain));
+                        g.setFont(juce::Font(juce::FontOptions(isAccentBeat ? 11.0f : 9.5f, isAccentBeat ? juce::Font::bold : juce::Font::plain)));
                         g.setColour((b == activeCountInBar && beat == activeBeatInBar)
                                         ? AppTheme::textLight
                                         : (hasActivePosition && !inPrependedCountIn ? AppTheme::textMuted.withAlpha(0.30f) : AppTheme::textMuted.withAlpha(0.75f)));
@@ -1022,7 +1022,7 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
                 }
 
                 if (sectionHeaderH > 0.0f && secW >= 16.0f) {
-                    g.setFont(juce::Font(9.5f, juce::Font::bold));
+                    g.setFont(juce::Font(juce::FontOptions(9.5f, juce::Font::bold)));
                     g.setColour(isQueuedSec
                                     ? juce::Colours::white
                                     : (isActiveSec
@@ -1044,7 +1044,7 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
                 g.fillRect(endX - 0.5f, trackY + 1.0f, 1.0f, trackH - 2.0f);
             }
         } else if (isExpanded && trackH >= 38.0f) {
-            g.setFont(juce::Font(8.5f, juce::Font::bold));
+            g.setFont(juce::Font(juce::FontOptions(8.5f, juce::Font::bold)));
             g.setColour(AppTheme::textMuted.withAlpha(0.65f));
             for (int b = 0; b < trackBarCount_; b += barLabelStep) {
                 const float bx = audioBarToX(static_cast<double>(b));
@@ -1241,7 +1241,7 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
     if (isExpanded) {
         const float secLabelY = contentY;
         const float secLabelH = 12.0f;
-        g.setFont(juce::Font(9.5f, juce::Font::bold));
+        g.setFont(juce::Font(juce::FontOptions(9.5f, juce::Font::bold)));
 
         const char* barTitles[3] = {
             "COUNT-IN 1",
@@ -1325,7 +1325,7 @@ void BeatPlayheadComponent::paint(juce::Graphics& g) {
 
             // Beat numbers when wide enough
             if (isExpanded && beatW >= 18.0f) {
-                g.setFont(juce::Font(isAccentBeat ? 11.5f : 10.0f, isAccentBeat ? juce::Font::bold : juce::Font::plain));
+                g.setFont(juce::Font(juce::FontOptions(isAccentBeat ? 11.5f : 10.0f, isAccentBeat ? juce::Font::bold : juce::Font::plain)));
                 if (isCurrentCell) {
                     g.setColour(AppTheme::textLight);
                 } else if (hasActivePosition && !inCountIn && b < 2) {

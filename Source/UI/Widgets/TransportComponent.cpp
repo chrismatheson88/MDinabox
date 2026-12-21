@@ -1565,19 +1565,19 @@ TransportComponent::TransportComponent(AudioEngine& audioEngine)
     addChildComponent(crossfadeBarsStepper_.get());
 
     // Docked bar header label ("CURRENT LIVE SET")
-    dockedHeaderLabel_.setFont(juce::Font(10.5f, juce::Font::bold));
+    dockedHeaderLabel_.setFont(juce::Font(juce::FontOptions(10.5f, juce::Font::bold)));
     dockedHeaderLabel_.setColour(juce::Label::textColourId, AppTheme::tabLiveAccent.brighter(0.32f));
     dockedHeaderLabel_.setJustificationType(juce::Justification::centredLeft);
     dockedHeaderLabel_.setBorderSize(juce::BorderSize<int>(0));
     addChildComponent(dockedHeaderLabel_);
 
     // Song info labels
-    songTitleLabel_.setFont(juce::Font(15.0f, juce::Font::bold));
+    songTitleLabel_.setFont(juce::Font(juce::FontOptions(15.0f, juce::Font::bold)));
     songTitleLabel_.setColour(juce::Label::textColourId, AppTheme::textLight);
     songTitleLabel_.setText("No Song Selected", juce::dontSendNotification);
     addAndMakeVisible(songTitleLabel_);
 
-    songArtistLabel_.setFont(juce::Font(12.0f, juce::Font::plain));
+    songArtistLabel_.setFont(juce::Font(juce::FontOptions(12.0f, juce::Font::plain)));
     songArtistLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
     songArtistLabel_.setText("Select a song from Live set", juce::dontSendNotification);
     addAndMakeVisible(songArtistLabel_);
@@ -1612,7 +1612,7 @@ TransportComponent::TransportComponent(AudioEngine& audioEngine)
     tempoDownButton_.onClick = [this]() { nudgeTempo(-1); };
     addChildComponent(tempoDownButton_);
 
-    tempoEditor_.setFont(juce::Font(11.5f, juce::Font::bold));
+    tempoEditor_.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::bold)));
     tempoEditor_.setJustification(juce::Justification::centred);
     tempoEditor_.setInputRestrictions(3, "0123456789");
     tempoEditor_.setText("120", false);
@@ -1629,7 +1629,7 @@ TransportComponent::TransportComponent(AudioEngine& audioEngine)
     tempoUpButton_.onClick = [this]() { nudgeTempo(1); };
     addChildComponent(tempoUpButton_);
 
-    bpmSuffixLabel_.setFont(juce::Font(11.0f, juce::Font::bold));
+    bpmSuffixLabel_.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::bold)));
     bpmSuffixLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
     bpmSuffixLabel_.setJustificationType(juce::Justification::centredLeft);
     addAndMakeVisible(bpmSuffixLabel_);
@@ -1641,7 +1641,7 @@ TransportComponent::TransportComponent(AudioEngine& audioEngine)
     tapTempoButton_.onClick = [this]() { handleTapTempo(); };
     addChildComponent(tapTempoButton_);
 
-    keyPrefixLabel_.setFont(juce::Font(11.0f, juce::Font::bold));
+    keyPrefixLabel_.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::bold)));
     keyPrefixLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
     keyPrefixLabel_.setJustificationType(juce::Justification::centredRight);
     addChildComponent(keyPrefixLabel_);
@@ -1850,7 +1850,7 @@ TransportComponent::TransportComponent(AudioEngine& audioEngine)
         if (initiallyVisible) addAndMakeVisible(s);
         else addChildComponent(s);
 
-        l.setFont(juce::Font(10.0f, juce::Font::plain));
+        l.setFont(juce::Font(juce::FontOptions(10.0f, juce::Font::plain)));
         l.setColour(juce::Label::textColourId, AppTheme::textMuted);
         l.setJustificationType(juce::Justification::centredLeft);
         l.setMinimumHorizontalScale(0.7f);
@@ -3883,13 +3883,13 @@ void TransportComponent::setLayoutMode(LayoutMode mode) {
         if (expanded) {
             s.setSliderStyle(juce::Slider::LinearVertical);
             s.setTextBoxStyle(juce::Slider::TextBoxBelow, true, 50, 18);
-            l.setFont(juce::Font(11.5f, juce::Font::bold));
+            l.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::bold)));
             l.setColour(juce::Label::textColourId, AppTheme::textLight);
             l.setJustificationType(juce::Justification::centred);
         } else {
             s.setSliderStyle(juce::Slider::LinearHorizontal);
             s.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
-            l.setFont(juce::Font(10.0f, juce::Font::plain));
+            l.setFont(juce::Font(juce::FontOptions(10.0f, juce::Font::plain)));
             l.setColour(juce::Label::textColourId, AppTheme::textMuted);
             l.setJustificationType(juce::Justification::centredLeft);
         }
@@ -3958,19 +3958,19 @@ void TransportComponent::paintNowNextBanner(juce::Graphics& g, juce::Rectangle<i
         g.setColour(nowAccent.withAlpha(0.28f));
         g.fillRoundedRectangle(tagPill, 4.0f);
         g.setColour(nowAccent.brighter(0.45f));
-        g.setFont(juce::Font(9.5f, juce::Font::bold));
+        g.setFont(juce::Font(juce::FontOptions(9.5f, juce::Font::bold)));
         g.drawText("NOW", tagPill.toNearestInt(), juce::Justification::centred, false);
 
         inner.removeFromLeft(8);
         if (!nowNextBanner_.nowSubtext.empty() && inner.getWidth() > 150) {
             auto subArea = inner.removeFromRight(std::min(126, inner.getWidth() / 3));
-            g.setFont(juce::Font(12.0f, juce::Font::bold));
+            g.setFont(juce::Font(juce::FontOptions(12.0f, juce::Font::bold)));
             g.setColour(AppTheme::textLight.withAlpha(0.75f));
             g.drawText(nowNextBanner_.nowSubtext, subArea, juce::Justification::centredRight, true);
             inner.removeFromRight(6);
         }
 
-        g.setFont(juce::Font(20.0f, juce::Font::bold));
+        g.setFont(juce::Font(juce::FontOptions(20.0f, juce::Font::bold)));
         g.setColour(nowNextBanner_.isCountIn ? AppTheme::warningAmber.brighter(0.35f) : juce::Colours::white);
         g.drawText(nowNextBanner_.nowLabel.empty() ? "Ready" : nowNextBanner_.nowLabel,
                    inner,
@@ -4053,7 +4053,7 @@ void TransportComponent::paintNowNextBanner(juce::Graphics& g, juce::Rectangle<i
         g.setColour(nextAccent.withAlpha(0.28f));
         g.fillRoundedRectangle(tagPill, 4.0f);
         g.setColour(nextAccent.brighter(0.45f));
-        g.setFont(juce::Font(9.5f, juce::Font::bold));
+        g.setFont(juce::Font(juce::FontOptions(9.5f, juce::Font::bold)));
         g.drawText(tagText, tagPill.toNearestInt(), juce::Justification::centred, false);
 
         inner.removeFromLeft(8);
@@ -4071,7 +4071,7 @@ void TransportComponent::paintNowNextBanner(juce::Graphics& g, juce::Rectangle<i
                 g.drawRoundedRectangle(cdPill, 5.0f, 1.0f);
                 g.setColour(nextAccent.brighter(0.40f));
             }
-            g.setFont(juce::Font(12.5f, juce::Font::bold));
+            g.setFont(juce::Font(juce::FontOptions(12.5f, juce::Font::bold)));
             g.drawText(nowNextBanner_.nextCountdown, cdPill.toNearestInt(), juce::Justification::centred, true);
             inner.removeFromRight(8);
         }
@@ -4080,14 +4080,14 @@ void TransportComponent::paintNowNextBanner(juce::Graphics& g, juce::Rectangle<i
             const juce::String lenText = juce::String(nowNextBanner_.nextSectionBars) +
                                          (nowNextBanner_.nextSectionBars == 1 ? " bar" : " bars");
             auto lenArea = inner.removeFromRight(std::min(62, inner.getWidth() / 3));
-            g.setFont(juce::Font(12.0f, juce::Font::bold));
+            g.setFont(juce::Font(juce::FontOptions(12.0f, juce::Font::bold)));
             g.setColour(AppTheme::textLight.withAlpha(0.75f));
             g.drawText(lenText, lenArea, juce::Justification::centredRight, true);
             inner.removeFromRight(6);
         }
 
         // Same 20pt bold high-contrast white visibility as the NOW section name
-        g.setFont(juce::Font(20.0f, juce::Font::bold));
+        g.setFont(juce::Font(juce::FontOptions(20.0f, juce::Font::bold)));
         g.setColour(juce::Colours::white);
         g.drawText(displayNext, inner, juce::Justification::centredLeft, true);
     }

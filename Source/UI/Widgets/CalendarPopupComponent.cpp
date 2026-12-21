@@ -37,7 +37,7 @@ CalendarPopupComponent::CalendarPopupComponent(const juce::String& initialDateSt
     addAndMakeVisible(nextMonthButton_);
 
     // Month & Year Label
-    monthYearLabel_.setFont(juce::Font(13.0f, juce::Font::bold));
+    monthYearLabel_.setFont(juce::Font(juce::FontOptions(13.0f, juce::Font::bold)));
     monthYearLabel_.setColour(juce::Label::textColourId, AppTheme::textLight);
     monthYearLabel_.setJustificationType(juce::Justification::centred);
     addAndMakeVisible(monthYearLabel_);
@@ -152,7 +152,7 @@ void CalendarPopupComponent::paint(juce::Graphics& g) {
     g.fillAll(AppTheme::bgPanel);
 
     // Days of week header
-    g.setFont(juce::Font(10.0f, juce::Font::bold));
+    g.setFont(juce::Font(juce::FontOptions(10.0f, juce::Font::bold)));
     g.setColour(AppTheme::textMuted);
 
     const char* days[] = { "Su", "Mo", "Tu", "We", "Th", "Fr", "Sa" };

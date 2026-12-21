@@ -44,28 +44,11 @@ juce_add_binary_data(AudioBinaryData
         assets/help/user_guide.html
 )
 
-juce_add_gui_app(MDinabox
-    PRODUCT_NAME "MDinabox"
-    COMPANY_NAME "MDinabox"
-    BUNDLE_ID "com.mdinabox.desktop"
-    ICON_BIG assets/icon/MDinaboxIcon.png
-)
-
-target_sources(MDinabox PRIVATE
-    Source/Main.cpp
-    Source/MainComponent.h
-    Source/MainComponent.cpp
-    Source/Common/AppTheme.h
-    Source/Common/AppTheme.cpp
-    Source/Common/QrCodeGenerator.h
-    Source/Common/MacDockIcon.h
-    Source/Common/MacDockIcon.mm
-    Source/Common/MacPrintHelper.h
-    Source/Common/MacPrintHelper.mm
-    Source/Common/MacSleepAssertion.h
-    Source/Common/MacSleepAssertion.mm
+# Pure C++17 data & persistence layer (no JUCE dependency; shared by app & all test targets)
+add_library(MDinaboxData STATIC
     Source/Models/AvailableSections.h
     Source/Models/ChordProParser.h
+    Source/Models/ChordProParser.cpp
     Source/Models/Song.h
     Source/Models/SongTrack.h
     Source/Models/Setlist.h
@@ -74,6 +57,20 @@ target_sources(MDinabox PRIVATE
     Source/Models/StageViewPreset.h
     Source/Database/DatabaseService.h
     Source/Database/DatabaseService.cpp
+)
+target_link_libraries(MDinaboxData PUBLIC SQLite3::SQLite3)
+
+# Shared engine, services, and UI core (compiled once and linked by MDinabox & test targets)
+add_library(MDinaboxAppCore STATIC
+    Source/MainComponent.h
+    Source/MainComponent.cpp
+    Source/Common/AppTheme.h
+    Source/Common/AppTheme.cpp
+    Source/Common/QrCodeGenerator.h
+    Source/Common/MacPrintHelper.h
+    Source/Common/MacPrintHelper.mm
+    Source/Common/MacSleepAssertion.h
+    Source/Common/MacSleepAssertion.mm
     Source/Audio/AudioEngine.h
     Source/Audio/AudioEngine.cpp
     Source/Audio/StreamingAudioTrack.h
@@ -108,7 +105,6 @@ target_sources(MDinabox PRIVATE
     Source/UI/Widgets/AmbientPadPanelComponent.h
     Source/UI/Widgets/AmbientPadPanelComponent.cpp
     Source/UI/Widgets/AnchorWaveformComponent.h
-    Source/UI/Widgets/AmbientPadPanelComponent.cpp
     Source/UI/Widgets/AnchorWaveformComponent.cpp
     Source/UI/Widgets/BatchChordProImportDialog.h
     Source/UI/Widgets/BatchChordProImportDialog.cpp
@@ -143,12 +139,10 @@ target_sources(MDinabox PRIVATE
     Source/UI/Views/SettingsView.h
     Source/UI/Views/SettingsView.cpp
 )
-
-target_include_directories(MDinabox PRIVATE
+target_include_directories(MDinaboxAppCore PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty"
     "${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/signalsmith-stretch"
 )
-
 if(NOT MSVC)
     set_source_files_properties(
         Source/Audio/AudioEngine.cpp
@@ -157,11 +151,10 @@ if(NOT MSVC)
         PROPERTIES COMPILE_OPTIONS "-O3"
     )
 endif()
-
-target_link_libraries(MDinabox
-    PRIVATE
+target_link_libraries(MDinaboxAppCore
+    PUBLIC
+        MDinaboxData
         AudioBinaryData
-        SQLite3::SQLite3
         juce::juce_core
         juce::juce_data_structures
         juce::juce_events
@@ -174,100 +167,48 @@ target_link_libraries(MDinabox
         juce::juce_audio_processors
         juce::juce_audio_utils
 )
-
 if(APPLE)
-    target_link_libraries(MDinabox PRIVATE "-framework IOKit")
+    target_link_libraries(MDinaboxAppCore PUBLIC "-framework IOKit")
 endif()
 
+# Main Desktop Application
+juce_add_gui_app(MDinabox
+    PRODUCT_NAME "MDinabox"
+    COMPANY_NAME "MDinabox"
+    BUNDLE_ID "com.mdinabox.desktop"
+    ICON_BIG assets/icon/MDinaboxIcon.png
+)
+target_sources(MDinabox PRIVATE
+    Source/Main.cpp
+    Source/Common/MacDockIcon.h
+    Source/Common/MacDockIcon.mm
+)
+target_link_libraries(MDinabox PRIVATE MDinaboxAppCore)
 juce_generate_juce_header(MDinabox)
 
 # Unit / Integration Tests
 add_executable(DatabaseTests
     Source/Tests/DatabaseTests.cpp
-    Source/Database/DatabaseService.cpp
 )
-target_link_libraries(DatabaseTests PRIVATE SQLite3::SQLite3)
+target_link_libraries(DatabaseTests PRIVATE MDinaboxData)
 if(NOT MSVC)
     target_compile_options(DatabaseTests PRIVATE -UNDEBUG)
 endif()
 
 add_executable(AudioEngineTests
     Source/Tests/AudioEngineTests.cpp
-    Source/Audio/Metronome.cpp
-    Source/Audio/StreamingAudioTrack.cpp
-    Source/Database/DatabaseService.cpp
-    Source/Services/AudioAttachmentService.cpp
-    Source/Services/ChordProService.cpp
-    Source/Services/LibraryBackupService.cpp
-    Source/Services/MidiOutputService.cpp
-    Source/Services/PadPackService.cpp
-    Source/Services/StageDisplayServer.cpp
-    Source/Services/YouTubeStemService.cpp
-)
-target_include_directories(AudioEngineTests PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty"
-    "${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/signalsmith-stretch"
 )
 if(NOT MSVC)
     set_source_files_properties(
         Source/Tests/AudioEngineTests.cpp
-        Source/Audio/Metronome.cpp
         PROPERTIES COMPILE_OPTIONS "-O3"
     )
     target_compile_options(AudioEngineTests PRIVATE -UNDEBUG)
 endif()
-
-target_link_libraries(AudioEngineTests
-    PRIVATE
-        SQLite3::SQLite3
-        juce::juce_core
-        juce::juce_events
-        juce::juce_graphics
-        juce::juce_gui_basics
-        juce::juce_audio_basics
-        juce::juce_audio_devices
-        juce::juce_audio_formats
-)
+target_link_libraries(AudioEngineTests PRIVATE MDinaboxAppCore)
 
 add_executable(AppIntegrationTests
     Source/Tests/AppIntegrationTests.cpp
-    Source/MainComponent.cpp
-    Source/Common/AppTheme.cpp
-    Source/Common/MacPrintHelper.mm
-    Source/Common/MacSleepAssertion.mm
-    Source/Database/DatabaseService.cpp
-    Source/Audio/AudioEngine.cpp
-    Source/Audio/Metronome.cpp
-    Source/Audio/StreamingAudioTrack.cpp
-    Source/Services/AudioAttachmentService.cpp
-    Source/Services/ChordProService.cpp
-    Source/Services/LibraryBackupService.cpp
-    Source/Services/ControlSurfaceService.cpp
-    Source/Services/MidiOutputService.cpp
-    Source/Services/PadPackService.cpp
-    Source/Services/StageDisplayServer.cpp
-    Source/Services/YouTubeStemService.cpp
-    Source/UI/Widgets/AmbientPadPanelComponent.cpp
-    Source/UI/Widgets/AnchorWaveformComponent.cpp
-    Source/UI/Widgets/BatchChordProImportDialog.cpp
-    Source/UI/Widgets/BeatPlayheadComponent.cpp
-    Source/UI/Widgets/OutputMeterComponent.cpp
-    Source/UI/Widgets/TransportComponent.cpp
-    Source/UI/Widgets/CalendarPopupComponent.cpp
-    Source/UI/Widgets/ChordSheetViewerComponent.cpp
-    Source/UI/Widgets/SetlistPrintDialogComponent.cpp
-    Source/UI/Widgets/HelpDialogComponent.cpp
-    Source/UI/Widgets/LiveChordPanelComponent.cpp
-    Source/UI/Widgets/OnboardingTourOverlay.cpp
-    Source/UI/Widgets/TimePopupComponent.cpp
-    Source/UI/Widgets/VisualChordEditorComponent.cpp
-    Source/UI/Views/LibraryView.cpp
-    Source/UI/Views/OpenSetView.cpp
-    Source/UI/Views/SettingsView.cpp
-)
-target_include_directories(AppIntegrationTests PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty"
-    "${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/signalsmith-stretch"
 )
 target_compile_definitions(AppIntegrationTests PRIVATE
     JUCE_MODAL_LOOPS_PERMITTED=1
@@ -275,24 +216,4 @@ target_compile_definitions(AppIntegrationTests PRIVATE
 if(NOT MSVC)
     target_compile_options(AppIntegrationTests PRIVATE -UNDEBUG)
 endif()
-target_link_libraries(AppIntegrationTests
-    PRIVATE
-        AudioBinaryData
-        SQLite3::SQLite3
-        juce::juce_core
-        juce::juce_data_structures
-        juce::juce_events
-        juce::juce_graphics
-        juce::juce_gui_basics
-        juce::juce_gui_extra
-        juce::juce_audio_basics
-        juce::juce_audio_devices
-        juce::juce_audio_formats
-        juce::juce_audio_processors
-        juce::juce_audio_utils
-)
-
-if(APPLE)
-    target_link_libraries(AppIntegrationTests PRIVATE "-framework IOKit")
-endif()
-
+target_link_libraries(AppIntegrationTests PRIVATE MDinaboxAppCore)

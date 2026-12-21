@@ -35,7 +35,7 @@ void AnchorWaveformComponent::WaveformCanvas::paint(juce::Graphics& g) {
     g.drawRoundedRectangle(bounds.reduced(0.5f), 4.0f, 1.0f);
 
     if (owner_.durationSeconds_ <= 0.0 || owner_.waveformPeaks_.empty()) {
-        g.setFont(juce::Font(12.0f, juce::Font::italic));
+        g.setFont(juce::Font(juce::FontOptions(12.0f, juce::Font::italic)));
         g.setColour(AppTheme::textMuted);
         g.drawText("Attach an audio folder or extract YouTube stems to view the waveform and set a beat-grid anchor.",
                    bounds.reduced(16.0f), juce::Justification::centred, true);
@@ -140,7 +140,7 @@ void AnchorWaveformComponent::WaveformCanvas::paint(juce::Graphics& g) {
             }
 
             // Bar lines + bar number labels + meter change badges in top ruler
-            g.setFont(juce::Font(9.5f, juce::Font::bold));
+            g.setFont(juce::Font(juce::FontOptions(9.5f, juce::Font::bold)));
             const juce::Colour meterCol(0xff38bdf8);
             for (int mb = firstMusicalBar; mb <= lastMusicalBar; ++mb) {
                 const double t = owner_.musicalBarToSeconds(mb);
@@ -221,7 +221,7 @@ void AnchorWaveformComponent::WaveformCanvas::paint(juce::Graphics& g) {
             }
 
             // Bar lines + bar number labels in top ruler
-            g.setFont(juce::Font(9.5f, juce::Font::bold));
+            g.setFont(juce::Font(juce::FontOptions(9.5f, juce::Font::bold)));
             for (int rb = firstRelBar; rb <= lastRelBar; ++rb) {
                 const int musicalBar = owner_.anchorBar_ + rb;
                 const double t = owner_.anchorSeconds_ + static_cast<double>(rb) * secPerBar;
@@ -300,7 +300,7 @@ void AnchorWaveformComponent::WaveformCanvas::paint(juce::Graphics& g) {
         }
         const int firstTick = static_cast<int>(std::ceil(viewStart / tickStep));
         const int lastTick = static_cast<int>(std::floor(viewEnd / tickStep));
-        g.setFont(juce::Font(9.5f, juce::Font::plain));
+        g.setFont(juce::Font(juce::FontOptions(9.5f, juce::Font::plain)));
         for (int k = firstTick; k <= lastTick; ++k) {
             const double t = static_cast<double>(k) * tickStep;
             if (t < 0.0 || t > owner_.durationSeconds_) continue;
@@ -356,8 +356,8 @@ void AnchorWaveformComponent::WaveformCanvas::paint(juce::Graphics& g) {
         // Floating pill badge showing current timestamp
         juce::String pillText = "Bar " + juce::String(owner_.anchorBar_) + " @ " +
                                 AnchorWaveformComponent::formatTimestamp(owner_.anchorSeconds_);
-        g.setFont(juce::Font(10.0f, juce::Font::bold));
-        const float pillW = std::min(155.0f, g.getCurrentFont().getStringWidthFloat(pillText) + 12.0f);
+        g.setFont(juce::Font(juce::FontOptions(10.0f, juce::Font::bold)));
+        const float pillW = std::min(155.0f, juce::GlyphArrangement::getStringWidth(g.getCurrentFont(), pillText) + 12.0f);
         const float pillH = 16.0f;
         float pillX = anchorX + 6.0f;
         if (pillX + pillW > waveArea.getRight() - 4.0f) {
@@ -471,7 +471,7 @@ void AnchorWaveformComponent::WaveformCanvas::mouseWheelMove(const juce::MouseEv
 AnchorWaveformComponent::AnchorWaveformComponent(AudioEngine& audioEngine)
     : audioEngine_(audioEngine) {
     auto setupLbl = [this](juce::Label& l, juce::Justification j = juce::Justification::centredRight) {
-        l.setFont(juce::Font(11.0f, juce::Font::bold));
+        l.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::bold)));
         l.setColour(juce::Label::textColourId, AppTheme::textMuted);
         l.setJustificationType(j);
         addAndMakeVisible(l);
@@ -500,7 +500,7 @@ AnchorWaveformComponent::AnchorWaveformComponent(AudioEngine& audioEngine)
     zoomFitBtn_.onClick = [this]() { setZoomFactor(1.0, 0.0); };
     addAndMakeVisible(zoomFitBtn_);
 
-    zoomLabel_.setFont(juce::Font(10.5f, juce::Font::plain));
+    zoomLabel_.setFont(juce::Font(juce::FontOptions(10.5f, juce::Font::plain)));
     zoomLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
     zoomLabel_.setJustificationType(juce::Justification::centred);
     addAndMakeVisible(zoomLabel_);

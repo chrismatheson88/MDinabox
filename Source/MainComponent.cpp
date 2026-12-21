@@ -80,7 +80,7 @@ public:
             g.strokePath(strokePath, juce::PathStrokeType(1.0f));
 
             // Label
-            g.setFont(juce::Font(13.0f, juce::Font::bold));
+            g.setFont(juce::Font(juce::FontOptions(13.0f, juce::Font::bold)));
             g.setColour(AppTheme::textLight);
             g.drawText(getButtonText(),
                        r.withTrimmedTop(3.0f).toNearestInt(),
@@ -111,7 +111,7 @@ public:
             g.setColour(AppTheme::borderCol.withAlpha(highlighted ? 0.80f : 0.42f));
             g.strokePath(strokePath, juce::PathStrokeType(1.0f));
 
-            g.setFont(juce::Font(12.5f, juce::Font::bold));
+            g.setFont(juce::Font(juce::FontOptions(12.5f, juce::Font::bold)));
             g.setColour(highlighted ? AppTheme::textLight : AppTheme::textMuted);
             g.drawText(getButtonText(),
                        r.withTrimmedTop(2.0f).toNearestInt(),
@@ -149,8 +149,8 @@ public:
     }
 
     int getIdealWidth(int maxWidth) const {
-        juce::Font f(11.0f, juce::Font::bold);
-        const int textW = f.getStringWidth(label_);
+        const juce::Font f(juce::FontOptions(11.0f, juce::Font::bold));
+        const int textW = juce::GlyphArrangement::getStringWidthInt(f, label_);
         return std::clamp(textW + 28, 72, maxWidth);
     }
 
@@ -182,7 +182,7 @@ public:
         g.fillEllipse(dotX, dotY, dotSize, dotSize);
 
         // Label
-        g.setFont(juce::Font(11.0f, juce::Font::bold));
+        g.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::bold)));
         g.setColour(warningHighlight_ ? AppTheme::warningAmber.brighter(0.35f) : AppTheme::textLight.withAlpha(0.92f));
         g.drawText(label_,
                    juce::Rectangle<int>(static_cast<int>(dotX + dotSize + 6.0f),

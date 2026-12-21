@@ -185,7 +185,7 @@ public:
           onLearnClicked_(std::move(onLearnClicked)),
           onClearClicked_(std::move(onClearClicked)) {
         nameLabel_.setText(meta.displayName, juce::dontSendNotification);
-        nameLabel_.setFont(juce::Font(11.5f, juce::Font::bold));
+        nameLabel_.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::bold)));
         nameLabel_.setColour(juce::Label::textColourId, AppTheme::textLight);
         nameLabel_.setJustificationType(juce::Justification::centredLeft);
         nameLabel_.setMinimumHorizontalScale(0.75f);
@@ -334,7 +334,7 @@ SettingsView::SettingsView(DatabaseService& db,
     : db_(db), audioEngine_(audioEngine), controlSurface_(controlSurface), stageDisplayServer_(stageDisplayServer) {
     setOpaque(true);
 
-    titleLabel_.setFont(juce::Font(18.0f, juce::Font::bold));
+    titleLabel_.setFont(juce::Font(juce::FontOptions(18.0f, juce::Font::bold)));
     titleLabel_.setColour(juce::Label::textColourId, AppTheme::textLight);
     addAndMakeVisible(titleLabel_);
 
@@ -349,13 +349,13 @@ SettingsView::SettingsView(DatabaseService& db,
     setupSubTab(stageTabButton_, SettingsTab::StageDisplay);
 
     auto setupSection = [this](juce::Label& lbl) {
-        lbl.setFont(juce::Font(12.0f, juce::Font::bold));
+        lbl.setFont(juce::Font(juce::FontOptions(12.0f, juce::Font::bold)));
         lbl.setColour(juce::Label::textColourId, AppTheme::tabSettingsAccent.interpolatedWith(AppTheme::textLight, 0.28f));
         addAndMakeVisible(lbl);
     };
 
     auto setupField = [this](juce::Label& lbl) {
-        lbl.setFont(juce::Font(11.0f, juce::Font::bold));
+        lbl.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::bold)));
         lbl.setColour(juce::Label::textColourId, AppTheme::textMuted);
         addAndMakeVisible(lbl);
     };
@@ -391,7 +391,7 @@ SettingsView::SettingsView(DatabaseService& db,
     };
     addAndMakeVisible(refreshDevicesButton_);
 
-    channelCountLabel_.setFont(juce::Font(11.0f, juce::Font::plain));
+    channelCountLabel_.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::plain)));
     channelCountLabel_.setColour(juce::Label::textColourId, AppTheme::accentGreen);
     addAndMakeVisible(channelCountLabel_);
 
@@ -532,13 +532,13 @@ SettingsView::SettingsView(DatabaseService& db,
 
     // Audio Storage & Lossless FLAC section
     setupSection(storageSectionLabel_);
-    storagePathLabel_.setFont(juce::Font(11.0f, juce::Font::bold));
+    storagePathLabel_.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::bold)));
     storagePathLabel_.setColour(juce::Label::textColourId, AppTheme::textLight);
     storagePathLabel_.setJustificationType(juce::Justification::centredLeft);
     storagePathLabel_.setMinimumHorizontalScale(0.75f);
     addAndMakeVisible(storagePathLabel_);
 
-    storageStatsLabel_.setFont(juce::Font(11.0f, juce::Font::plain));
+    storageStatsLabel_.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::plain)));
     storageStatsLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
     storageStatsLabel_.setJustificationType(juce::Justification::centredLeft);
     addAndMakeVisible(storageStatsLabel_);
@@ -561,7 +561,7 @@ SettingsView::SettingsView(DatabaseService& db,
     compressWavsButton_.onClick = [this]() { handleCompressWavsToFlac(); };
     addAndMakeVisible(compressWavsButton_);
 
-    storageStatusLabel_.setFont(juce::Font(11.0f, juce::Font::plain));
+    storageStatusLabel_.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::plain)));
     storageStatusLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
     storageStatusLabel_.setJustificationType(juce::Justification::topLeft);
     addAndMakeVisible(storageStatusLabel_);
@@ -598,7 +598,7 @@ SettingsView::SettingsView(DatabaseService& db,
 
     // Library Backup & Restore section
     setupSection(backupSectionLabel_);
-    backupInfoLabel_.setFont(juce::Font(11.5f, juce::Font::plain));
+    backupInfoLabel_.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::plain)));
     backupInfoLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
     backupInfoLabel_.setJustificationType(juce::Justification::topLeft);
     backupInfoLabel_.setText("Create a compressed .zip backup of your library, songs, arrangements, audio tracks, chord sheets, and setlists, or restore from an existing backup file.",
@@ -613,7 +613,7 @@ SettingsView::SettingsView(DatabaseService& db,
     importBackupButton_.onClick = [this]() { handleImportBackup(); };
     addAndMakeVisible(importBackupButton_);
 
-    backupStatusLabel_.setFont(juce::Font(11.5f, juce::Font::plain));
+    backupStatusLabel_.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::plain)));
     backupStatusLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
     backupStatusLabel_.setJustificationType(juce::Justification::topLeft);
     addAndMakeVisible(backupStatusLabel_);
@@ -745,7 +745,7 @@ SettingsView::SettingsView(DatabaseService& db,
     };
     addAndMakeVisible(midiOutputTestButton_);
 
-    midiStatusLabel_.setFont(juce::Font(11.0f, juce::Font::plain));
+    midiStatusLabel_.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::plain)));
     midiStatusLabel_.setColour(juce::Label::textColourId, AppTheme::textMuted);
     midiStatusLabel_.setJustificationType(juce::Justification::centredLeft);
     addAndMakeVisible(midiStatusLabel_);
