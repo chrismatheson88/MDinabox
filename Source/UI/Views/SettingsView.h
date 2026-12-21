@@ -60,7 +60,9 @@ public:
 
 private:
     class MidiMappingRowComponent;
+    struct MidiRowDeleter { void operator()(MidiMappingRowComponent* p) const; };
     class StageQrCodeComponent;
+    struct StageQrCodeDeleter { void operator()(StageQrCodeComponent* p) const; };
 
     DatabaseService& db_;
     AudioEngine& audioEngine_;
@@ -157,7 +159,7 @@ private:
     juce::Label stageRemotePinLabel_{{}, "PIN:"};
     juce::TextEditor stageRemotePinEditor_;
     juce::Label stageRemoteHintLabel_{{}, "(optional 4-digit PIN)"};
-    std::unique_ptr<StageQrCodeComponent> stageQrCode_;
+    std::unique_ptr<StageQrCodeComponent, StageQrCodeDeleter> stageQrCode_;
     std::vector<StageViewPreset> stagePresets_;
     std::unique_ptr<juce::DialogWindow> stagePresetEditorWindow_;
 
@@ -189,7 +191,7 @@ private:
     juce::ComboBox addControlBox_;
     juce::Viewport midiRowsViewport_;
     std::unique_ptr<juce::Component> midiRowsContainer_;
-    std::vector<std::unique_ptr<MidiMappingRowComponent>> midiRows_;
+    std::vector<std::unique_ptr<MidiMappingRowComponent, MidiRowDeleter>> midiRows_;
     std::set<ControlAction> addedOptionalActions_;
     std::vector<MidiInputDeviceInfo> cachedMidiDevices_;
     std::vector<MidiOutputDeviceInfo> cachedMidiOutputs_;
@@ -200,6 +202,20 @@ private:
     std::thread storageWorker_;
     std::atomic<bool> backupBusy_{false};
     std::atomic<bool> storageBusy_{false};
+
+    void styleSectionLabel(juce::Label& lbl);
+    void styleFieldLabel(juce::Label& lbl);
+    void initAudioTab();
+    void initStorageAndBackupTab();
+    void initMidiAndShortcutsTab();
+    void initStageDisplayTab();
+    void refreshAudioSettings();
+    void refreshStageDisplaySettings();
+    void setStageQrCodeVisible(bool visible);
+    void layoutAudioTab(juce::Rectangle<int> fullArea);
+    void layoutStorageAndBackupTab(juce::Rectangle<int> fullArea);
+    void layoutMidiAndShortcutsTab(juce::Rectangle<int> fullArea);
+    void layoutStageDisplayTab(juce::Rectangle<int> fullArea);
 
     void updateTabVisibility();
     void populateGuideVoiceBox(const std::string& preferredVoiceId = "");

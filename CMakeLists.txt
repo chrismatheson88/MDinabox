@@ -140,6 +140,10 @@ add_library(MDinaboxAppCore STATIC
     Source/UI/Views/OpenSetView.cpp
     Source/UI/Views/SettingsView.h
     Source/UI/Views/SettingsView.cpp
+    Source/UI/Views/SettingsViewAudioTab.cpp
+    Source/UI/Views/SettingsViewStorageTab.cpp
+    Source/UI/Views/SettingsViewMidiTab.cpp
+    Source/UI/Views/SettingsViewStageTab.cpp
 )
 target_include_directories(MDinaboxAppCore PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty"
